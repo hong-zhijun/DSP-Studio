@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { toast } from '@/components/ui';
 import { getSolarSystemPlanetById } from '@/data/starterPlanet';
-import type { TechId } from '@/data/techTree';
+import { TECH_BY_ID, type TechId } from '@/data/techTree';
 import type { EngineStateSnapshot } from '@/engine/protocol';
 import {
   fetchMySave,
@@ -106,9 +106,17 @@ export function useEngineSync(): void {
               : [...currentUnlocked, event.notice.techId];
             lastSyncedTechKeyRef.current = merged.join(',');
             syncUnlockedPlanetsForTechs(merged);
-            toast.success(`科技研究完成：${event.notice.techName}`, {
-              description: '已解锁全新建筑与配方，可在科技树中选择下一项研究。',
-            });
+            const unlockedTechDef = TECH_BY_ID[event.notice.techId];
+            if (unlockedTechDef?.isVictoryTech) {
+              toast.success(`★ ${event.notice.techName}`, {
+                description:
+                  '恭喜完成主脑戴森球终极工程使命！全星系采集 2.5× 与物流机船运力 2.0× 已全面激活！',
+              });
+            } else {
+              toast.success(`科技研究完成：${event.notice.techName}`, {
+                description: '已解锁全新建筑与配方，可在科技树中选择下一项研究。',
+              });
+            }
           }
           break;
         case 'ENGINE_ERROR':
