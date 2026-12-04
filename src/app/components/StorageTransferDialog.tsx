@@ -1,4 +1,11 @@
-import { ArrowDownToLine, ArrowUpFromLine, Backpack, Box } from 'lucide-react';
+import {
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  Backpack,
+  Box,
+  Droplets,
+  Trash2,
+} from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
   AppButton,
@@ -7,9 +14,9 @@ import {
   GameIcon,
   StateTag,
   toast,
+  useConfirm,
 } from '@/components/ui';
 import {
-  BACKPACK_SLOT_LIMIT,
   ITEMS_BY_ID,
   ITEMS_LIST,
   calcSlotHeadroom,
@@ -17,11 +24,13 @@ import {
   type ItemId,
 } from '@/data/items';
 import { cn } from '@/lib/cn';
+import { engineClient } from '@/services/engineClient';
 import {
-  transferFromBackpackToStorage,
-  transferFromStorageToBackpack,
-} from '@/services/factoryActions';
-import { useAuthStore, useNodeRuntime, useRuntimeStore } from '@/stores';
+  useAuthStore,
+  useGraphStore,
+  useNodeRuntime,
+  useRuntimeStore,
+} from '@/stores';
 
 export interface StorageTransferDialogProps {
   open: boolean;
@@ -41,11 +50,27 @@ export function StorageTransferDialog({
   const [tab, setTab] = useState<TransferTab>('withdraw');
   const [customAmounts, setCustomAmounts] = useState<Record<string, string>>({});
 
+  const confirm = useConfirm();
   const runtime = useNodeRuntime(nodeId);
   const warehouse = useRuntimeStore((s) => s.global.warehouse);
   const backpackUsedSlots = useRuntimeStore((s) => s.global.backpackUsedSlots);
   const backpackSlotLimit = useRuntimeStore((s) => s.global.backpackSlotLimit);
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
+  const graphs = useGraphStore((s) => s.graphs);
+  const activeBoardId = useGraphStore((s) => s.activeBoardId);
+
+  const targetNode = useMemo(() => {
+    const inActive = graphs[activeBoardId]?.nodes.find((n) => n.id === nodeId);
+    if (inActive) return inActive;
+    for (const g of Object.values(graphs)) {
+      const found = g.nodes.find((n) => n.id === nodeId);
+      if (found) return found;
+    }
+    return undefined;
+  }, [activeBoardId, graphs, nodeId]);
+
+  const isFluidTank = targetNode?.data.buildingId === 'fluid_tank';
+  const containerName = isFluidTank ? '储液罐' : '储物仓';
 
   const storageEntries = useMemo(() => {
     return (runtime?.storageSummary ?? [])
@@ -54,15 +79,31 @@ export function StorageTransferDialog({
   }, [runtime?.storageSummary]);
 
   const backpackEntries = useMemo(() => {
-    return ITEMS_LIST.map((item) => ({
+    const list = ITEMS_LIST.map((item) => ({
       itemId: item.id,
       amount: Math.floor(warehouse[item.id] ?? 0),
+      isFluid: item.state === 'fluid',
     })).filter((e) => e.amount > 0);
-  }, [warehouse]);
+
+    if (isFluidTank) {
+      // Float fluids to the top when transferring into a fluid tank
+      list.sort((a, b) => Number(b.isFluid) - Number(a.isFluid));
+    }
+    return list;
+  }, [isFluidTank, warehouse]);
+
+  const depositableCount = useMemo(
+    () =>
+      isFluidTank
+        ? backpackEntries.filter((e) => e.isFluid).length
+        : backpackEntries.length,
+    [backpackEntries, isFluidTank],
+  );
 
   const storageUsedSlots = runtime?.storageUsedSlots ?? 0;
-  const storageSlotLimit = runtime?.storageSlotLimit ?? 20;
-  const storageAutoLimitSlots = runtime?.storageAutoLimitSlots ?? storageSlotLimit;
+  const storageSlotLimit = runtime?.storageSlotLimit ?? (isFluidTank ? 50 : 20);
+  const storageAutoLimitSlots =
+    runtime?.storageAutoLimitSlots ?? storageSlotLimit;
 
   const storageMap = useMemo(() => {
     const map: Partial<Record<ItemId, number>> = {};
@@ -73,42 +114,126 @@ export function StorageTransferDialog({
   }, [runtime?.storageSummary]);
 
   const handleWithdraw = (itemId: ItemId, amount: number) => {
-    const item = ITEMS_BY_ID[itemId];
-    if (transferFromStorageToBackpack(nodeId, itemId, amount)) {
-      toast.success(`已取出 ${item.name} 到背包`, {
-        description: `请求数量 ×${Math.floor(amount)}`,
-      });
+    if (isVisitor) {
+      toast.warning('只读观摩模式不可存取物品');
+      return;
     }
+    const item = ITEMS_BY_ID[itemId];
+    const headroom = Math.floor(
+      calcSlotHeadroom(warehouse, itemId, backpackSlotLimit),
+    );
+    if (headroom <= 0) {
+      toast.warning('背包格位已满，无法继续取出', {
+        description: `当前背包上限 ${backpackSlotLimit} 格，请先销毁或存入部分物品。`,
+      });
+      return;
+    }
+    const actual = Math.min(Math.floor(amount), headroom);
+    if (actual <= 0) return;
+
+    useRuntimeStore.getState().applyOptimisticWarehouseDelta({
+      [itemId]: actual,
+    });
+    engineClient.send({
+      type: 'TRANSFER_STORAGE_TO_BACKPACK',
+      nodeId,
+      itemId,
+      amount: actual,
+    });
+    toast.success(`已从${containerName}取出 ${item.name} 到背包`, {
+      description: `取出数量 ×${actual}`,
+    });
   };
 
   const handleDeposit = (itemId: ItemId, amount: number) => {
+    if (isVisitor) {
+      toast.warning('只读观摩模式不可存取物品');
+      return;
+    }
     const item = ITEMS_BY_ID[itemId];
+    if (isFluidTank && item.state !== 'fluid') {
+      toast.warning('储液罐仅允许存入流体物品', {
+        description: `${item.name} 为固体物料，无法存入储液罐。`,
+      });
+      return;
+    }
     const storageHeadroom = Math.floor(
       calcSlotHeadroom(storageMap, itemId, storageSlotLimit),
     );
     if (storageHeadroom <= 0) {
-      toast.warning('该储物仓格位已满，无法继续存入');
+      toast.warning(`该${containerName}格位已满，无法继续存入`);
       return;
     }
-    const actual = Math.min(Math.floor(amount), storageHeadroom);
-    if (transferFromBackpackToStorage(nodeId, itemId, actual)) {
-      toast.success(`已存入 ${item.name} 到储物仓`, {
-        description: `存入数量 ×${actual}`,
+    const have = Math.floor(warehouse[itemId] ?? 0);
+    const actual = Math.min(Math.floor(amount), have, storageHeadroom);
+    if (actual <= 0) return;
+
+    useRuntimeStore.getState().applyOptimisticWarehouseDelta({
+      [itemId]: -actual,
+    });
+    engineClient.send({
+      type: 'TRANSFER_BACKPACK_TO_STORAGE',
+      nodeId,
+      itemId,
+      amount: actual,
+    });
+    toast.success(`已存入 ${item.name} 到${containerName}`, {
+      description: `存入数量 ×${actual}`,
+    });
+  };
+
+  const handleDiscardBackpack = (itemId: ItemId, availableAmount: number) => {
+    if (isVisitor || availableAmount <= 0) return;
+    const item = ITEMS_BY_ID[itemId];
+    void confirm({
+      title: 'DISCARD ITEM',
+      subtitle: '销毁背包物品',
+      tone: 'danger',
+      confirmText: `确认销毁 (${availableAmount.toLocaleString()})`,
+      message: (
+        <span>
+          确定要永久销毁背包中全部{' '}
+          <strong className="text-fg-primary">{item.name}</strong>（共{' '}
+          <strong className="text-danger tabular-nums">
+            {availableAmount.toLocaleString()}
+          </strong>{' '}
+          个）以释放背包格位吗？
+        </span>
+      ),
+    }).then((ok) => {
+      if (!ok) return;
+      const latestHave = Math.floor(
+        useRuntimeStore.getState().global.warehouse[itemId] ?? 0,
+      );
+      const actual = Math.min(availableAmount, latestHave);
+      if (actual <= 0) return;
+      engineClient.send({
+        type: 'DISCARD_BACKPACK_ITEM',
+        itemId,
+        amount: actual,
       });
-    }
+      useRuntimeStore.getState().applyOptimisticWarehouseDelta({
+        [itemId]: -actual,
+      });
+      toast.warning(`已销毁背包中的 ${item.name} ×${actual.toLocaleString()}`, {
+        description: '对应背包格位已立即释放。',
+      });
+    });
   };
 
   return (
     <AppDialog
       open={open}
       onOpenChange={onOpenChange}
-      title="STORAGE TRANSFER"
-      subtitle={`${nodeLabel} · 存取物品`}
+      title={isFluidTank ? 'FLUID TANK TRANSFER' : 'STORAGE TRANSFER'}
+      subtitle={`${nodeLabel} · ${containerName}存取`}
       size="lg"
       footer={
         <div className="flex w-full items-center justify-between gap-2">
           <span className="text-[12px] text-fg-muted">
-            从储物仓取出到背包后，即可用于建造设施与手搓合成
+            {isFluidTank
+              ? '储液罐仅限流体存取；取出多余副产物后可在背包页签直接销毁腾格'
+              : '从储物仓取出到背包后可用于建造与手搓；多余物品可在背包页签直接销毁'}
           </span>
           <AppButton size="sm" onClick={() => onOpenChange(false)}>
             关闭
@@ -121,8 +246,12 @@ export function StorageTransferDialog({
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <div className="flex items-center justify-between gap-2 rounded-[3px] border border-subtle bg-header px-3 py-2 tabular-nums">
             <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-fg-primary">
-              <Box className="h-4 w-4 text-sky" />
-              <span>当前储物仓</span>
+              {isFluidTank ? (
+                <Droplets className="h-4 w-4 text-sky" />
+              ) : (
+                <Box className="h-4 w-4 text-sky" />
+              )}
+              <span>当前{containerName}</span>
             </span>
             <span className="text-[12.5px] font-bold text-sky">
               {storageUsedSlots} / {storageSlotLimit} 格
@@ -170,7 +299,9 @@ export function StorageTransferDialog({
             className="w-full"
           >
             <ArrowUpFromLine className="h-3.5 w-3.5 text-teal" />
-            <span>从储物仓取出 → 背包 ({storageEntries.length})</span>
+            <span>
+              从{containerName}取出 → 背包 ({storageEntries.length})
+            </span>
           </AppButton>
           <AppButton
             size="sm"
@@ -179,7 +310,10 @@ export function StorageTransferDialog({
             className="w-full"
           >
             <ArrowDownToLine className="h-3.5 w-3.5 text-sky" />
-            <span>从背包存入 → 储物仓 ({backpackEntries.length})</span>
+            <span>
+              从背包存入 → {containerName} ({depositableCount}
+              {isFluidTank ? `/${backpackEntries.length}` : ''})
+            </span>
           </AppButton>
         </div>
 
@@ -192,7 +326,7 @@ export function StorageTransferDialog({
                 const stored = Math.floor(entry.amount);
                 const stackSize = getItemStackSize(entry.itemId);
                 const headroom = Math.floor(
-                  calcSlotHeadroom(warehouse, entry.itemId, BACKPACK_SLOT_LIMIT),
+                  calcSlotHeadroom(warehouse, entry.itemId, backpackSlotLimit),
                 );
                 const maxCanTake = Math.min(stored, headroom);
                 const customVal = customAmounts[`w-${entry.itemId}`] ?? '';
@@ -224,9 +358,13 @@ export function StorageTransferDialog({
                               {item.name}
                             </span>
                             <StateTag tone="blue">{stackSize}/格</StateTag>
+                            {item.state === 'fluid' ? (
+                              <StateTag tone="blue">流体</StateTag>
+                            ) : null}
                           </div>
                           <div className="text-[12px] text-fg-secondary tabular-nums">
-                            仓内 <strong className="text-sky">{stored}</strong> ·
+                            {isFluidTank ? '罐内' : '仓内'}{' '}
+                            <strong className="text-sky">{stored}</strong> ·
                             背包当前{' '}
                             <strong className="text-teal">
                               {Math.floor(warehouse[entry.itemId] ?? 0)}
@@ -241,7 +379,10 @@ export function StorageTransferDialog({
                           size="xs"
                           disabled={isVisitor || maxCanTake < 1}
                           onClick={() =>
-                            handleWithdraw(entry.itemId, Math.min(10, maxCanTake))
+                            handleWithdraw(
+                              entry.itemId,
+                              Math.min(10, maxCanTake),
+                            )
                           }
                         >
                           取 10
@@ -250,7 +391,10 @@ export function StorageTransferDialog({
                           size="xs"
                           disabled={isVisitor || maxCanTake < 1}
                           onClick={() =>
-                            handleWithdraw(entry.itemId, Math.min(50, maxCanTake))
+                            handleWithdraw(
+                              entry.itemId,
+                              Math.min(50, maxCanTake),
+                            )
                           }
                         >
                           取 50
@@ -271,7 +415,9 @@ export function StorageTransferDialog({
                           size="xs"
                           variant="primary"
                           disabled={isVisitor || maxCanTake < 1}
-                          onClick={() => handleWithdraw(entry.itemId, maxCanTake)}
+                          onClick={() =>
+                            handleWithdraw(entry.itemId, maxCanTake)
+                          }
                         >
                           全取 ({maxCanTake})
                         </AppButton>
@@ -279,7 +425,9 @@ export function StorageTransferDialog({
                     </div>
 
                     <div className="flex items-center justify-end gap-1.5 border-t border-subtle pt-1.5">
-                      <span className="text-[11.5px] text-fg-muted">自定义数量：</span>
+                      <span className="text-[11.5px] text-fg-muted">
+                        自定义数量：
+                      </span>
                       <div className="w-[100px]">
                         <AppInput
                           type="number"
@@ -320,23 +468,39 @@ export function StorageTransferDialog({
             </div>
           ) : (
             <div className="rounded-[3px] border border-subtle bg-header py-8 text-center text-[13px] text-fg-muted">
-              该储物仓目前为空，请先将上游产线传送带接入储物仓入口。
+              该{containerName}目前为空，请先将上游产线传送带接入{containerName}入口。
             </div>
           )
         ) : backpackEntries.length > 0 ? (
           <div className="space-y-2">
+            {isFluidTank ? (
+              <div className="flex items-center gap-2 rounded-[3px] border border-sky/40 bg-sky-soft px-2.5 py-1.5 text-[11.5px] text-sky">
+                <Droplets className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  储液罐仅支持存入<strong>流体</strong>物料（固体物品无法存入，但可直接点击 [销毁] 释放背包格位）。
+                </span>
+              </div>
+            ) : null}
             {backpackEntries.map((entry) => {
               const item = ITEMS_BY_ID[entry.itemId];
               const stackSize = getItemStackSize(entry.itemId);
-              const storageHeadroom = Math.floor(
-                calcSlotHeadroom(storageMap, entry.itemId, storageSlotLimit),
-              );
+              const allowedInContainer = !isFluidTank || item.state === 'fluid';
+              const storageHeadroom = allowedInContainer
+                ? Math.floor(
+                    calcSlotHeadroom(storageMap, entry.itemId, storageSlotLimit),
+                  )
+                : 0;
               const maxCanPut = Math.min(entry.amount, storageHeadroom);
 
               return (
                 <div
                   key={entry.itemId}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-subtle border-l-2 border-l-sky bg-header p-2.5"
+                  className={cn(
+                    'flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-subtle border-l-2 bg-header p-2.5',
+                    allowedInContainer
+                      ? 'border-l-sky'
+                      : 'border-l-subtle opacity-80',
+                  )}
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
                     <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[3px] border border-subtle bg-base">
@@ -350,14 +514,20 @@ export function StorageTransferDialog({
                       />
                     </div>
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span className="truncate text-[13.5px] font-bold text-fg-primary">
                           {item.name}
                         </span>
-                        <StateTag tone="muted">{stackSize}/格</StateTag>
+                        <StateTag tone={item.state === 'fluid' ? 'blue' : 'muted'}>
+                          {item.state === 'fluid' ? '流体' : '固体'} · {stackSize}/格
+                        </StateTag>
+                        {!allowedInContainer ? (
+                          <StateTag tone="orange">仅限流体</StateTag>
+                        ) : null}
                       </div>
                       <div className="text-[12px] text-fg-secondary tabular-nums">
-                        背包拥有 <strong className="text-teal">{entry.amount}</strong>
+                        背包拥有{' '}
+                        <strong className="text-teal">{entry.amount}</strong>
                       </div>
                     </div>
                   </div>
@@ -365,7 +535,7 @@ export function StorageTransferDialog({
                   <div className="flex flex-wrap items-center gap-1.5">
                     <AppButton
                       size="xs"
-                      disabled={isVisitor || maxCanPut < 1}
+                      disabled={isVisitor || !allowedInContainer || maxCanPut < 1}
                       onClick={() =>
                         handleDeposit(entry.itemId, Math.min(10, maxCanPut))
                       }
@@ -374,7 +544,7 @@ export function StorageTransferDialog({
                     </AppButton>
                     <AppButton
                       size="xs"
-                      disabled={isVisitor || maxCanPut < 1}
+                      disabled={isVisitor || !allowedInContainer || maxCanPut < 1}
                       onClick={() =>
                         handleDeposit(entry.itemId, Math.min(50, maxCanPut))
                       }
@@ -383,7 +553,7 @@ export function StorageTransferDialog({
                     </AppButton>
                     <AppButton
                       size="xs"
-                      disabled={isVisitor || maxCanPut < 1}
+                      disabled={isVisitor || !allowedInContainer || maxCanPut < 1}
                       onClick={() =>
                         handleDeposit(
                           entry.itemId,
@@ -396,10 +566,22 @@ export function StorageTransferDialog({
                     <AppButton
                       size="xs"
                       variant="primary"
-                      disabled={isVisitor || maxCanPut < 1}
+                      disabled={isVisitor || !allowedInContainer || maxCanPut < 1}
                       onClick={() => handleDeposit(entry.itemId, maxCanPut)}
                     >
                       全存 ({maxCanPut})
+                    </AppButton>
+                    <AppButton
+                      size="xs"
+                      variant="danger"
+                      disabled={isVisitor || entry.amount < 1}
+                      onClick={() =>
+                        handleDiscardBackpack(entry.itemId, entry.amount)
+                      }
+                      title={`销毁背包中全部 ${item.name}`}
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      <span>销毁</span>
                     </AppButton>
                   </div>
                 </div>

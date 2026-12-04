@@ -6,6 +6,8 @@ import {
   Layers,
   Lock,
   Pickaxe,
+  Trash2,
+  Zap,
 } from 'lucide-react';
 import { useMemo } from 'react';
 import {
@@ -14,6 +16,8 @@ import {
   GameIcon,
   ModuleBox,
   StateTag,
+  toast,
+  useConfirm,
 } from '@/components/ui';
 import { BELT_TIER_LIST } from '@/data/belts';
 import {
@@ -38,6 +42,7 @@ import {
   getUnlockedRecipes,
 } from '@/data/techTree';
 import { cn } from '@/lib/cn';
+import { engineClient } from '@/services/engineClient';
 import { enqueueManualCraft } from '@/services/factoryActions';
 import { useAuthStore, useRuntimeStore } from '@/stores';
 
@@ -51,9 +56,9 @@ export interface ItemDetailDialogProps {
 function getFacilityBuildingIds(facility: RecipeFacility): BuildingId[] {
   switch (facility) {
     case 'arc_smelter':
-      return ['arc_smelter'];
+      return ['arc_smelter', 'plane_smelter'];
     case 'assembler':
-      return ['assembler_mk1', 'assembler_mk2'];
+      return ['assembler_mk1', 'assembler_mk2', 'assembler_mk3'];
     case 'oil_refinery':
       return ['oil_refinery'];
     case 'chemical_plant':
@@ -74,6 +79,7 @@ export function ItemDetailDialog({
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
   const nodesById = useRuntimeStore((s) => s.nodesById);
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
+  const confirm = useConfirm();
 
   const item = itemId ? ITEMS_BY_ID[itemId] : null;
 
@@ -174,6 +180,47 @@ export function ItemDetailDialog({
     }
   };
 
+  const executeDiscard = (rawAmount: number) => {
+    if (isVisitor || totalStock <= 0) return;
+    const actual = Math.min(Math.floor(rawAmount), totalStock);
+    if (actual <= 0) return;
+    engineClient.send({
+      type: 'DISCARD_BACKPACK_ITEM',
+      itemId: item.id,
+      amount: actual,
+    });
+    useRuntimeStore.getState().applyOptimisticWarehouseDelta({
+      [item.id]: -actual,
+    });
+    toast.warning(`已丢弃销毁 ${item.name} ×${actual.toLocaleString()}`, {
+      description: '已永久清除该部分库存并释放对应背包格位。',
+    });
+  };
+
+  const handleDiscardAll = () => {
+    if (isVisitor || totalStock <= 0) return;
+    void confirm({
+      title: 'DISCARD ITEM',
+      subtitle: '永久销毁背包物品',
+      tone: 'danger',
+      confirmText: `确认销毁全部 (${totalStock.toLocaleString()})`,
+      message: (
+        <span>
+          确定要永久销毁背包中全部{' '}
+          <strong className="text-fg-primary">{item.name}</strong>（共{' '}
+          <strong className="text-danger tabular-nums">
+            {totalStock.toLocaleString()}
+          </strong>{' '}
+          个）吗？销毁后无法找回，但会立即腾出对应背包格位。
+        </span>
+      ),
+    }).then((ok) => {
+      if (ok) {
+        executeDiscard(totalStock);
+      }
+    });
+  };
+
   return (
     <AppDialog
       open={Boolean(item)}
@@ -234,6 +281,9 @@ export function ItemDetailDialog({
                 {item.fuelBurnRatePerMin ? (
                   <StateTag tone="orange">火力燃料</StateTag>
                 ) : null}
+                {item.id === 'deuteron_fuel_rod' ? (
+                  <StateTag tone="blue">聚变燃料</StateTag>
+                ) : null}
               </div>
 
               {item.fuelBurnRatePerMin ? (
@@ -243,12 +293,19 @@ export function ItemDetailDialog({
                     火力发电厂燃料：消耗 {item.fuelBurnRatePerMin}/m → 输出 +2.16 MW
                   </span>
                 </div>
-              ) : (
-                <div className="text-[12px] text-fg-secondary tabular-nums">
-                  堆叠上限 {item.stackSize}/格 · 储物仓在仓：{storageBreakdown.storage}
-                  {storageBreakdown.storage > 0 ? '（右键储物仓可取出）' : ''}
+              ) : item.id === 'deuteron_fuel_rod' ? (
+                <div className="inline-flex items-center gap-1 text-[12px] text-sky tabular-nums">
+                  <Zap className="h-3.5 w-3.5" />
+                  <span>
+                    微型聚变发电站燃料：消耗 2/m → 输出 +15.00 MW
+                  </span>
                 </div>
-              )}
+              ) : null}
+
+              <div className="text-[12px] text-fg-secondary tabular-nums">
+                堆叠上限 {item.stackSize}/格 · 仓/塔在仓：{storageBreakdown.storage.toLocaleString()}
+                {storageBreakdown.storage > 0 ? '（右键储物仓/储液罐可取出）' : ''}
+              </div>
             </div>
           </div>
 
@@ -264,6 +321,43 @@ export function ItemDetailDialog({
             </div>
           </div>
         </div>
+
+        {/* Backpack Discard / Destroy Action Bar */}
+        {totalStock > 0 && !isVisitor ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-danger/40 border-l-2 border-l-danger bg-header px-3 py-2">
+            <div className="flex items-center gap-2 text-[12px]">
+              <Trash2 className="h-3.5 w-3.5 shrink-0 text-danger" />
+              <span className="font-semibold text-fg-primary">
+                DISCARD // 背包丢弃销毁
+              </span>
+              <span className="text-[11px] text-fg-muted">
+                清理多余副产物或废料以腾出背包格位
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <AppButton
+                size="xs"
+                onClick={() => executeDiscard(Math.min(10, totalStock))}
+              >
+                丢弃 ×{Math.min(10, totalStock)}
+              </AppButton>
+              <AppButton
+                size="xs"
+                onClick={() => executeDiscard(Math.min(item.stackSize, totalStock))}
+              >
+                丢弃 1 组 ({Math.min(item.stackSize, totalStock)})
+              </AppButton>
+              <AppButton
+                size="xs"
+                variant="danger"
+                onClick={handleDiscardAll}
+              >
+                <Trash2 className="h-3 w-3" />
+                <span>全部销毁</span>
+              </AppButton>
+            </div>
+          </div>
+        ) : null}
 
         {/* Section 1: Hand-Crafting (Replicator) */}
         <ModuleBox
@@ -416,31 +510,55 @@ export function ItemDetailDialog({
           title="ACQUISITION // 获取与自动化产线来源"
           status={<Cpu className="h-3.5 w-3.5 text-sky" />}
         >
-          {item.category === 'raw' ? (
-            <div className="space-y-2">
-              {isSolidOre ? (
-                <div className="flex items-center gap-2.5 rounded-[3px] border border-subtle bg-panel px-3 py-2 text-[12.5px]">
-                  <GameIcon
-                    kind="building"
-                    id="miner_mk1"
-                    size={26}
-                    alt="采矿机 Mk.I"
-                    fallbackCode="MIN"
-                    fallbackTone="blue"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="font-bold text-fg-primary">
-                      [MIN] 采矿机 Mk.I · 自动开采
-                    </div>
-                    <div className="text-[12px] text-fg-secondary tabular-nums">
-                      连接画布上的「{item.name}」矿脉，产出{' '}
-                      <strong className="text-teal">
-                        {(180 * miningBonus).toFixed(0)}/m
-                      </strong>
-                      ；也可直接在矿脉节点上点击 [手采 +5]。
+          <div className="space-y-2">
+            {item.category === 'raw' ? (
+              isSolidOre ? (
+                <>
+                  <div className="flex items-center gap-2.5 rounded-[3px] border border-subtle bg-panel px-3 py-2 text-[12.5px]">
+                    <GameIcon
+                      kind="building"
+                      id="miner_mk1"
+                      size={26}
+                      alt="采矿机 Mk.I"
+                      fallbackCode="MIN"
+                      fallbackTone="blue"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-bold text-fg-primary">
+                        [MIN] 采矿机 Mk.I · 自动开采
+                      </div>
+                      <div className="text-[12px] text-fg-secondary tabular-nums">
+                        连接画布上的「{item.name}」矿脉，产出{' '}
+                        <strong className="text-teal">
+                          {(180 * miningBonus).toFixed(0)}/m
+                        </strong>
+                        ；也可直接在矿脉节点上点击 [手采 +5]。
+                      </div>
                     </div>
                   </div>
-                </div>
+                  <div className="flex items-center gap-2.5 rounded-[3px] border border-subtle border-l-2 border-l-sky bg-panel px-3 py-2 text-[12.5px]">
+                    <GameIcon
+                      kind="building"
+                      id="miner_mk2"
+                      size={26}
+                      alt="大型采矿机"
+                      fallbackCode="MN2"
+                      fallbackTone="blue"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-bold text-fg-primary">
+                        [MN2] 大型采矿机 · 重型高速开采
+                      </div>
+                      <div className="text-[12px] text-fg-secondary tabular-nums">
+                        解锁「位面超工业与极速集装 III」后部署于「{item.name}」矿脉，产出{' '}
+                        <strong className="text-sky">
+                          {(360 * miningBonus).toFixed(0)}/m
+                        </strong>
+                        （基准 360/m × 采矿科技加成）。
+                      </div>
+                    </div>
+                  </div>
+                </>
               ) : item.id === 'water' ? (
                 <div className="flex items-center gap-2.5 rounded-[3px] border border-subtle bg-panel px-3 py-2 text-[12.5px]">
                   <GameIcon
@@ -487,11 +605,104 @@ export function ItemDetailDialog({
                     </div>
                   </div>
                 </div>
-              )}
-            </div>
-          ) : producedByRecipes.length > 0 ? (
-            <div className="space-y-2">
-              {producedByRecipes.map((recipe) => {
+              )
+            ) : null}
+
+            {/* Special V2 Acquisition Cards: Deuterium, Hydrogen (Orbital Collector), Accumulator Full */}
+            {item.id === 'deuterium' ? (
+              <>
+                <div className="flex items-center gap-2.5 rounded-[3px] border border-subtle border-l-2 border-l-quantum bg-panel px-3 py-2 text-[12.5px]">
+                  <GameIcon
+                    kind="building"
+                    id="fractionator"
+                    size={26}
+                    alt="分馏塔"
+                    fallbackCode="FRC"
+                    fallbackTone="purple"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-bold text-fg-primary">
+                      [FRC] 分馏塔 · 氢循环分馏
+                    </div>
+                    <div className="text-[12px] text-fg-secondary tabular-nums">
+                      左口输入「氢」，按过氢流量的{' '}
+                      <strong className="text-quantum">1% × 并联数</strong>{' '}
+                      在侧口分馏产出重氢，主路回流剩余氢（解锁科技：重氢分馏、储能与微型聚变）。
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2.5 rounded-[3px] border border-subtle border-l-2 border-l-sky bg-panel px-3 py-2 text-[12.5px]">
+                  <GameIcon
+                    kind="building"
+                    id="orbital_collector"
+                    size={26}
+                    alt="轨道采集器"
+                    fallbackCode="ORB"
+                    fallbackTone="purple"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-bold text-fg-primary">
+                      [ORB] 轨道采集器 · [04] 环带气态巨星直采
+                    </div>
+                    <div className="text-[12px] text-fg-secondary tabular-nums">
+                      部署于 <strong className="text-sky">[04] 环带气态巨星</strong>{' '}
+                      赤道轨道点，免电持续产出{' '}
+                      <strong className="text-quantum">重氢 40/m</strong> + 氢 240/m，自带{' '}
+                      5000 上限星际供应池供星际运输船直取。
+                    </div>
+                  </div>
+                </div>
+              </>
+            ) : null}
+
+            {item.id === 'hydrogen' ? (
+              <div className="flex items-center gap-2.5 rounded-[3px] border border-subtle border-l-2 border-l-quantum bg-panel px-3 py-2 text-[12.5px]">
+                <GameIcon
+                  kind="building"
+                  id="orbital_collector"
+                  size={26}
+                  alt="轨道采集器"
+                  fallbackCode="ORB"
+                  fallbackTone="purple"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="font-bold text-fg-primary">
+                    [ORB] 轨道采集器 · [04] 环带气态巨星直采
+                  </div>
+                  <div className="text-[12px] text-fg-secondary tabular-nums">
+                    在 <strong className="text-sky">[04] 环带气态巨星</strong>{' '}
+                    部署轨道采集器，免电持续产出{' '}
+                    <strong className="text-teal">氢 240/m</strong>（与重氢 40/m），星际运输船可直接跨星拉取。
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {item.id === 'accumulator_full' ? (
+              <div className="flex items-center gap-2.5 rounded-[3px] border border-subtle border-l-2 border-l-teal bg-panel px-3 py-2 text-[12.5px]">
+                <GameIcon
+                  kind="building"
+                  id="energy_exchanger"
+                  size={26}
+                  alt="能量枢纽"
+                  fallbackCode="EXC"
+                  fallbackTone="orange"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="font-bold text-fg-primary">
+                    [EXC] 能量枢纽 · 充电模式产出
+                  </div>
+                  <div className="text-[12px] text-fg-secondary tabular-nums">
+                    将能量枢纽设为 <strong className="text-teal">充电 (CHARGE)</strong>{' '}
+                    模式，输入空「蓄电器」并以峰值 -45.0 MW 充入{' '}
+                    <strong className="text-teal">90 MJ</strong>（最快 2s/颗 = 30/m）产出满蓄电器；可跨星运输至缺电星球放电释放 +45.0 MW。
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {producedByRecipes.length > 0 ? (
+              producedByRecipes.map((recipe) => {
                 const unlocked = unlockedRecipes.has(recipe.id);
                 const reqTech = !unlocked
                   ? getRequiredTechForRecipe(recipe.id)
@@ -513,7 +724,7 @@ export function ItemDetailDialog({
                         <span className="text-[13px] font-bold text-fg-primary">
                           {recipe.name}
                         </span>
-                        <div className="flex items-center gap-1">
+                        <div className="flex flex-wrap items-center gap-1">
                           {buildingIds.map((bId) => {
                             const bDef = BUILDINGS_BY_ID[bId];
                             return (
@@ -614,9 +825,9 @@ export function ItemDetailDialog({
                     </div>
                   </div>
                 );
-              })}
-            </div>
-          ) : null}
+              })
+            ) : null}
+          </div>
         </ModuleBox>
 
         {/* Section 3: Used In (Downstream Recipes, Buildings & Belts) */}
