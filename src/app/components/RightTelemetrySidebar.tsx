@@ -73,6 +73,7 @@ import {
   getMaxBeltTier,
   getMaxStackCount,
   getRequiredTechForBuilding,
+  getRequiredTechMatrices,
   getUnlockedBuildings,
   getUnlockedRecipes,
   isReceiverPhotonUnlocked,
@@ -549,6 +550,9 @@ function SelectedNodeInspector({
 }) {
   const runtime = useNodeRuntime(nodeId);
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
+  const activeTechId = useRuntimeStore((s) => s.global.activeTechId);
+  const techProgress = useRuntimeStore((s) => s.global.techProgress);
+  const researchQueue = useRuntimeStore((s) => s.global.researchQueue);
   const warehouse = useRuntimeStore((s) => s.global.warehouse);
   const backpackSlotLimit = useRuntimeStore((s) => s.global.backpackSlotLimit);
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
@@ -2286,51 +2290,157 @@ function SelectedNodeInspector({
       ) : null}
 
       {/* Matrix Lab Research Mode: 6-Color Matrix Buffer Slots (matrix_lab & matrix_lab_mk2) */}
-      {isMatrixLab && data.labMode === 'research' ? (
-        <div className="space-y-1.5 rounded-[3px] border border-sky/40 bg-panel p-2">
-          <div className="flex items-center justify-between text-[11px] font-semibold text-sky">
-            <span>六色矩阵科研缓冲槽</span>
-            <span className="text-[10px] tabular-nums text-fg-muted">
-              上传 {Math.round(20 * buildingDef.speedMultiplier * data.stackCount)}/m
-            </span>
-          </div>
-          <div className="space-y-1.5">
-            {RESEARCH_MATRIX_PORTS.map((port) => {
-              const buf = runtime?.inputBuffers.find(
-                (b) => b.handleId === port.handleId,
-              );
-              const amount = buf?.amount ?? 0;
-              const capacity = buf?.capacity ?? 20;
-              const item = ITEMS_BY_ID[port.itemId];
-              return (
-                <div key={port.handleId} className="space-y-0.5 tabular-nums">
-                  <div className="flex items-center justify-between text-[10.5px]">
-                    <span className="inline-flex items-center gap-1 text-fg-primary">
-                      <GameIcon
-                        kind="item"
-                        id={port.itemId}
-                        size={13}
-                        fallbackCode={item.shortCode}
-                        fallbackTone={item.tone}
-                      />
-                      <span>
-                        [{port.handleId}] {port.shortLabel}
+      {isMatrixLab && data.labMode === 'research' ? (() => {
+        const activeTech = activeTechId ? TECH_BY_ID[activeTechId] : null;
+        const requiredSpecs = activeTech
+          ? getRequiredTechMatrices(activeTech)
+          : [];
+        const progressEntry = activeTech ? techProgress[activeTech.id] : undefined;
+        const missingSet = new Set<ItemId>(
+          runtime?.missingResearchMatrices ?? [],
+        );
+
+        const requiredInfoByItem = new Map<
+          ItemId,
+          { cost: number; done: number; remaining: number; weight: number }
+        >();
+        let maxRemaining = 0;
+        for (const spec of requiredSpecs) {
+          const done = Math.min(
+            spec.cost,
+            Math.max(0, progressEntry?.[spec.itemId] ?? 0),
+          );
+          const remaining = Math.max(0, spec.cost - done);
+          if (remaining > maxRemaining) {
+            maxRemaining = remaining;
+          }
+          requiredInfoByItem.set(spec.itemId, {
+            cost: spec.cost,
+            done,
+            remaining,
+            weight: 0,
+          });
+        }
+        for (const info of requiredInfoByItem.values()) {
+          info.weight = maxRemaining > 1e-4 ? info.remaining / maxRemaining : 0;
+        }
+
+        const queueList = researchQueue ?? [];
+        const nextTechId = queueList.length > 1 ? queueList[1] : null;
+        const nextTechName = nextTechId
+          ? (TECH_BY_ID[nextTechId]?.name ?? nextTechId)
+          : '';
+
+        return (
+          <div className="space-y-2 rounded-[3px] border border-sky/40 bg-panel p-2">
+            <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-sky">
+              <span>六色矩阵科研缓冲槽</span>
+              <span className="shrink-0 text-[10px] text-fg-muted tabular-nums">
+                上传 {Math.round(20 * buildingDef.speedMultiplier * data.stackCount)}/m
+              </span>
+            </div>
+
+            <KvRow
+              label="当前课题"
+              value={activeTech ? `[${activeTech.code}] ${activeTech.name}` : '未选定课题'}
+              tone={activeTech ? 'blue' : 'muted'}
+            />
+
+            <div className="space-y-1.5 border-t border-subtle pt-1.5">
+              {RESEARCH_MATRIX_PORTS.map((port) => {
+                const buf = runtime?.inputBuffers.find(
+                  (b) => b.handleId === port.handleId,
+                );
+                const amount = buf?.amount ?? 0;
+                const capacity = buf?.capacity ?? 20;
+                const item = ITEMS_BY_ID[port.itemId];
+                const reqInfo = requiredInfoByItem.get(port.itemId);
+                const isRequired = Boolean(reqInfo);
+                const isMissing = isRequired && missingSet.has(port.itemId);
+
+                return (
+                  <div
+                    key={port.handleId}
+                    className={cn(
+                      'space-y-0.5 tabular-nums',
+                      !isRequired && 'opacity-55',
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[10.5px]">
+                      <span className="inline-flex min-w-0 items-center gap-1 text-fg-primary">
+                        <GameIcon
+                          kind="item"
+                          id={port.itemId}
+                          size={13}
+                          fallbackCode={item.shortCode}
+                          fallbackTone={item.tone}
+                        />
+                        <span
+                          className={cn(
+                            'truncate',
+                            isMissing && 'font-semibold text-danger',
+                          )}
+                        >
+                          [{port.handleId}] {port.shortLabel}
+                        </span>
+                        {isMissing ? (
+                          <StateTag tone="red">缺料</StateTag>
+                        ) : !isRequired ? (
+                          <span className="shrink-0 text-[9.5px] text-fg-muted">
+                            当前无需
+                          </span>
+                        ) : null}
                       </span>
-                    </span>
-                    <span className="font-semibold text-fg-secondary">
-                      {amount}/{capacity}
-                    </span>
+                      <span
+                        className={cn(
+                          'shrink-0 font-semibold',
+                          isMissing ? 'text-danger' : 'text-fg-secondary',
+                        )}
+                      >
+                        {amount}/{capacity}
+                      </span>
+                    </div>
+                    {isRequired && reqInfo ? (
+                      <div className="flex items-center justify-between gap-1 text-[9.5px] tabular-nums">
+                        <span className="text-fg-muted">
+                          课题进度 {Math.floor(reqInfo.done)}/{reqInfo.cost}
+                        </span>
+                        {reqInfo.remaining > 1e-4 ? (
+                          <span className="rounded-[2px] border border-sky/40 bg-sky-soft px-1 font-semibold text-sky">
+                            配比 {reqInfo.weight.toFixed(2)}×
+                          </span>
+                        ) : (
+                          <span className="rounded-[2px] border border-teal/40 bg-teal-soft px-1 font-semibold text-teal">
+                            已满额
+                          </span>
+                        )}
+                      </div>
+                    ) : null}
+                    <SegmentedBar
+                      value={capacity > 0 ? amount / capacity : 0}
+                      tone={isMissing ? 'red' : isRequired ? port.tone : 'muted'}
+                    />
                   </div>
-                  <SegmentedBar
-                    value={capacity > 0 ? amount / capacity : 0}
-                    tone={port.tone}
-                  />
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
+
+            {queueList.length > 1 ? (
+              <div className="border-t border-subtle pt-1.5">
+                <KvRow
+                  label="待研队列"
+                  value={`共 ${queueList.length} 项（下一项: ${nextTechName}）`}
+                  tone="purple"
+                />
+              </div>
+            ) : null}
+
+            <p className="border-t border-subtle pt-1.5 text-[10px] leading-relaxed text-fg-muted">
+              原版同步规则：必需各色矩阵须经左侧传送带端子同时供货，按剩余成本配比同步扣减；缺任一色将停机等待。
+            </p>
           </div>
-        </div>
-      ) : null}
+        );
+      })() : null}
 
       {/* Underground Tunnel Pair Controls */}
       {data.buildingId === 'underground_tunnel' && data.tunnelPairId ? (

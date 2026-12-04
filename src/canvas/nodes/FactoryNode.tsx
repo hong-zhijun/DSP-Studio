@@ -82,6 +82,22 @@ const TONE_TEXT_CLASS: Record<SemanticTone, string> = {
   muted: 'text-fg-muted',
 };
 
+const RESEARCH_MATRIX_CHANNELS: ReadonlyArray<{
+  id: ItemId;
+  handleId: string;
+  name: string;
+  shortLabel: string;
+  code: string;
+  tone: SemanticTone;
+}> = [
+  { id: 'em_matrix', handleId: 'in-0', name: '电磁矩阵', shortLabel: '蓝糖', code: 'EM', tone: 'blue' },
+  { id: 'energy_matrix', handleId: 'in-1', name: '能量矩阵', shortLabel: '红糖', code: 'EN', tone: 'red' },
+  { id: 'structure_matrix', handleId: 'in-2', name: '结构矩阵', shortLabel: '黄糖', code: 'YLW', tone: 'orange' },
+  { id: 'information_matrix', handleId: 'in-3', name: '信息矩阵', shortLabel: '紫糖', code: 'PRP', tone: 'purple' },
+  { id: 'gravity_matrix', handleId: 'in-4', name: '引力矩阵', shortLabel: '绿糖', code: 'GRN', tone: 'teal' },
+  { id: 'universe_matrix', handleId: 'in-5', name: '宇宙矩阵', shortLabel: '白糖', code: 'WHT', tone: 'blue' },
+];
+
 function resolveStatusTone(
   status: EngineNodeStatus,
   fallback: SemanticTone,
@@ -171,6 +187,7 @@ export const FactoryNode = memo(function FactoryNode({
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
   const activeTechId = useRuntimeStore((s) => s.global.activeTechId);
+  const queuedCount = useRuntimeStore((s) => s.global.researchQueue?.length ?? 0);
   const confirm = useConfirm();
   const updateNodeInternals = useUpdateNodeInternals();
   const [recipePickerOpen, setRecipePickerOpen] = useState(false);
@@ -1800,54 +1817,85 @@ export const FactoryNode = memo(function FactoryNode({
     // 11. Matrix Lab / Self-Evolution Lab — 6-Color Research Mode (xl: 272px)
     if (isMatrixLab && data.labMode === 'research') {
       const activeTech = activeTechId ? TECH_BY_ID[activeTechId] : null;
-      const matrixChannels: Array<{
-        id: ItemId;
-        name: string;
-        code: string;
-        tone: SemanticTone;
-      }> = [
-        { id: 'em_matrix', name: '电磁矩阵', code: 'EM', tone: 'blue' },
-        { id: 'energy_matrix', name: '能量矩阵', code: 'EN', tone: 'red' },
-        { id: 'structure_matrix', name: '结构矩阵', code: 'YLW', tone: 'orange' },
-        { id: 'information_matrix', name: '信息矩阵', code: 'PRP', tone: 'purple' },
-        { id: 'gravity_matrix', name: '引力矩阵', code: 'GRN', tone: 'teal' },
-        { id: 'universe_matrix', name: '宇宙矩阵', code: 'WHT', tone: 'blue' },
-      ];
+      const missingList = runtime?.missingResearchMatrices ?? [];
+      const missingSet = new Set<ItemId>(missingList);
       const perStackRate = Math.round(20 * buildingDef.speedMultiplier);
+      const isSyncStarved =
+        runtime?.status === 'STARVED' && missingList.length > 0;
+      const missingChannels = isSyncStarved
+        ? RESEARCH_MATRIX_CHANNELS.filter((ch) => missingSet.has(ch.id))
+        : [];
+      const missingSummary =
+        missingChannels.length === 1
+          ? `缺 ${missingChannels[0].name}`
+          : missingChannels.length > 1
+            ? `缺 ${missingChannels.map((ch) => ch.shortLabel).join('+')}`
+            : '';
+      const missingDetailTitle =
+        missingChannels.length > 0
+          ? `同步缺料停机，请从左侧传送带接入：${missingChannels
+              .map((ch) => `${ch.name}[${ch.handleId}]`)
+              .join('、')}`
+          : undefined;
+
       return (
         <div className="flex w-full flex-col gap-1.5">
           <div className="flex items-center justify-between gap-2">
-            <span
-              className={cn(
-                'truncate text-[11.5px] font-bold leading-tight',
-                activeTech ? 'text-fg-primary' : 'text-fg-muted',
-              )}
-            >
-              {activeTech ? activeTech.name : '未选定科研课题'}
-            </span>
+            <div className="flex min-w-0 items-center gap-1">
+              <span
+                className={cn(
+                  'truncate text-[11.5px] font-bold leading-tight',
+                  activeTech ? 'text-fg-primary' : 'text-fg-muted',
+                )}
+              >
+                {activeTech ? activeTech.name : '未选定科研课题'}
+              </span>
+              {queuedCount > 1 ? (
+                <span
+                  title={`科研队列共 ${queuedCount} 项（后续 ${queuedCount - 1} 项自动续研）`}
+                  className="shrink-0 rounded-[2px] border border-quantum/40 bg-quantum-soft px-1 text-[9px] font-bold text-quantum tabular-nums"
+                >
+                  +{queuedCount - 1}
+                </span>
+              ) : null}
+            </div>
             <span className="shrink-0 text-[10px] font-semibold text-fg-muted tabular-nums">
               {perStackRate}/m/层
             </span>
           </div>
 
           <div className="grid grid-cols-6 gap-1">
-            {matrixChannels.map((ch, idx) => {
-              const buf = runtime?.inputBuffers[idx];
+            {RESEARCH_MATRIX_CHANNELS.map((ch, idx) => {
+              const buf =
+                runtime?.inputBuffers.find((b) => b.handleId === ch.handleId) ??
+                runtime?.inputBuffers[idx];
               const buffered = Math.floor(buf?.amount ?? 0);
-              const required =
-                activeTech &&
-                (activeTech.cost[ch.id as keyof typeof activeTech.cost] ?? 0) > 0;
+              const costVal = activeTech
+                ? (activeTech.cost[ch.id as keyof typeof activeTech.cost] ?? 0)
+                : 0;
+              const required = Boolean(activeTech && costVal > 0);
+              const isMissing = required && missingSet.has(ch.id);
+              const slotTitle = isMissing
+                ? `${ch.name} · 缺料停机（请从左侧 ${ch.handleId} 接入传送带）`
+                : buffered > 0
+                  ? `${ch.name} [${ch.handleId}] · 缓冲 ${buffered}`
+                  : required
+                    ? `${ch.name} [${ch.handleId}] · 课题必需 · 缓冲 0`
+                    : `${ch.name} [${ch.handleId}] · 当前课题无需`;
+
               return (
                 <div
                   key={ch.id}
-                  title={`${ch.name} · 缓冲 ${buffered}`}
+                  title={slotTitle}
                   className={cn(
                     'flex flex-col items-center justify-center rounded-[2px] border py-0.5 tabular-nums',
                     buffered > 0
                       ? 'border-teal/55 bg-teal-soft/35'
-                      : required
-                        ? 'border-amber/55 bg-amber-soft/30'
-                        : 'border-subtle bg-cell opacity-65',
+                      : isMissing
+                        ? 'border-danger bg-danger-soft text-danger'
+                        : required
+                          ? 'border-amber/55 bg-amber-soft/30'
+                          : 'border-subtle bg-cell opacity-45',
                   )}
                 >
                   <GameIcon
@@ -1858,26 +1906,51 @@ export const FactoryNode = memo(function FactoryNode({
                     fallbackCode={ch.code}
                     fallbackTone={ch.tone}
                   />
-                  <span className="text-[9px] font-bold leading-tight text-fg-secondary">
-                    {buffered}
+                  <span
+                    className={cn(
+                      'text-[9px] leading-tight',
+                      buffered > 0
+                        ? 'font-bold text-fg-secondary'
+                        : isMissing
+                          ? 'font-extrabold text-danger'
+                          : required
+                            ? 'font-bold text-amber'
+                            : 'font-bold text-fg-muted',
+                    )}
+                  >
+                    {buffered > 0 ? buffered : isMissing ? '!' : required ? '0' : '-'}
                   </span>
                 </div>
               );
             })}
           </div>
 
-          <div className="flex items-baseline justify-between gap-1">
-            <span className="text-[10.5px] text-fg-muted">上传速率</span>
-            <span
-              className={cn(
-                'text-[14.5px] font-extrabold leading-tight tabular-nums',
-                throughput > 0 ? 'text-sky' : 'text-fg-muted',
-              )}
+          {isSyncStarved && missingSummary ? (
+            <div
+              title={missingDetailTitle}
+              className="flex items-baseline justify-between gap-1.5"
             >
-              {throughput.toFixed(1)}{' '}
-              <span className="text-[10px] font-semibold">/m 矩阵</span>
-            </span>
-          </div>
+              <span className="shrink-0 text-[10.5px] font-semibold text-danger">
+                同步缺料
+              </span>
+              <span className="truncate text-[11px] font-bold text-danger">
+                {missingSummary}
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-baseline justify-between gap-1">
+              <span className="text-[10.5px] text-fg-muted">上传速率</span>
+              <span
+                className={cn(
+                  'text-[14.5px] font-extrabold leading-tight tabular-nums',
+                  throughput > 0 ? 'text-sky' : 'text-fg-muted',
+                )}
+              >
+                {throughput.toFixed(1)}{' '}
+                <span className="text-[10px] font-semibold">/m 矩阵</span>
+              </span>
+            </div>
+          )}
         </div>
       );
     }
