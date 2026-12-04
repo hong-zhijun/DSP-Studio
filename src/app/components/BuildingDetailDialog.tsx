@@ -737,16 +737,21 @@ export function BuildingDetailDialog({
           {recipes.length > 0 ? (
             <div className="space-y-2">
               {building.id === 'matrix_lab' || building.id === 'matrix_lab_mk2' ? (
-                <div className="rounded-[3px] border border-sky/40 bg-sky-soft/40 px-2.5 py-1.5 text-[11px] text-fg-secondary tabular-nums">
-                  科研上传模式支持蓝 / 红 / 黄 / 紫 / 绿 / 白六色矩阵并行上传，每层速率{' '}
-                  <strong className="text-sky">
-                    {Math.round(20 * building.speedMultiplier)}/m
-                  </strong>
-                  （当前最高堆叠 ×{maxStack} 层 ={' '}
-                  <strong className="text-teal">
-                    {Math.round(20 * building.speedMultiplier * maxStack)}/m
-                  </strong>
-                  ）。
+                <div className="space-y-1 rounded-[3px] border border-sky/40 bg-sky-soft/40 px-2.5 py-1.5 text-[11px] leading-relaxed text-fg-secondary tabular-nums">
+                  <div>
+                    科研上传模式通过左侧 6 个传送带端子（<span className="font-semibold text-fg-primary">in-0 ~ in-5</span>）分别接入蓝 / 红 / 黄 / 紫 / 绿 / 白六色矩阵，每层基准速率{' '}
+                    <strong className="text-sky">
+                      {Math.round(20 * building.speedMultiplier)}/m
+                    </strong>
+                    （当前最高堆叠 ×{maxStack} 层 ={' '}
+                    <strong className="text-teal">
+                      {Math.round(20 * building.speedMultiplier * maxStack)}/m
+                    </strong>
+                    ）。
+                  </div>
+                  <div className="text-[10.5px] text-fg-muted">
+                    原版同步机制：仅消费左侧传送带输入槽中的矩阵（不从储物仓或背包自动抽取），按当前课题各色剩余成本配比同步消耗；缺少任一必需矩阵将触发缺料停机等待。支持在科技树编排最多 16 项科研队列，完成后自动无缝续研下一项。
+                  </div>
                 </div>
               ) : null}
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
