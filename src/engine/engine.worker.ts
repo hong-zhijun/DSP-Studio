@@ -13,15 +13,24 @@ const engine = new FixedTimestepEngine({ tickRateHz: TICK_RATE_HZ });
 
 let lastFrameMs = performance.now();
 let lastTelemetryMs = 0;
+let currentEpoch = 0;
 
 function emit(event: EngineEvent): void {
   self.postMessage(event);
 }
 
+function emitTelemetry(): void {
+  emit({
+    type: 'TICK_TELEMETRY',
+    telemetry: engine.getTelemetrySnapshot(),
+    epoch: currentEpoch,
+  });
+}
+
 function flushTechNotices(): void {
   const notices = engine.drainTechUnlockNotices();
   for (const notice of notices) {
-    emit({ type: 'TECH_UNLOCKED', notice });
+    emit({ type: 'TECH_UNLOCKED', notice, epoch: currentEpoch });
   }
 }
 
@@ -29,6 +38,9 @@ function handleCommand(cmd: EngineCommand): void {
   try {
     switch (cmd.type) {
       case 'INIT_SNAPSHOT': {
+        if (typeof cmd.epoch === 'number' && Number.isFinite(cmd.epoch)) {
+          currentEpoch = cmd.epoch;
+        }
         engine.initFromSnapshot(
           cmd.snapshot,
           cmd.engineState,
@@ -36,139 +48,97 @@ function handleCommand(cmd: EngineCommand): void {
           cmd.nowMs ?? Date.now(),
         );
         flushTechNotices();
-        emit({
-          type: 'TICK_TELEMETRY',
-          telemetry: engine.getTelemetrySnapshot(),
-        });
+        emitTelemetry();
         break;
       }
       case 'PATCH_GRAPH': {
-        engine.patchGraph(cmd.activeBoardId, cmd.nodes, cmd.edges, cmd.boards);
-        emit({
-          type: 'TICK_TELEMETRY',
-          telemetry: engine.getTelemetrySnapshot(),
-        });
+        if (typeof cmd.epoch === 'number' && cmd.epoch < currentEpoch) {
+          break;
+        }
+        engine.patchGraph(
+          cmd.activeBoardId,
+          cmd.nodes,
+          cmd.edges,
+          cmd.boards,
+          cmd.refundRemovedNodes === true,
+        );
+        emitTelemetry();
         break;
       }
       case 'SET_SPEED': {
         engine.setSpeed(cmd.speed);
-        emit({
-          type: 'TICK_TELEMETRY',
-          telemetry: engine.getTelemetrySnapshot(),
-        });
+        emitTelemetry();
         break;
       }
       case 'SET_ACTIVE_TECH': {
         engine.setActiveTech(cmd.techId);
-        emit({
-          type: 'TICK_TELEMETRY',
-          telemetry: engine.getTelemetrySnapshot(),
-        });
+        emitTelemetry();
         break;
       }
       case 'ENQUEUE_TECH': {
         engine.enqueueTech(cmd.techId, cmd.mode);
-        emit({
-          type: 'TICK_TELEMETRY',
-          telemetry: engine.getTelemetrySnapshot(),
-        });
+        emitTelemetry();
         break;
       }
       case 'REMOVE_TECH_FROM_QUEUE': {
         engine.removeTechFromQueue(cmd.techId);
-        emit({
-          type: 'TICK_TELEMETRY',
-          telemetry: engine.getTelemetrySnapshot(),
-        });
+        emitTelemetry();
         break;
       }
       case 'REORDER_RESEARCH_QUEUE': {
         engine.reorderResearchQueue(cmd.techId, cmd.direction);
-        emit({
-          type: 'TICK_TELEMETRY',
-          telemetry: engine.getTelemetrySnapshot(),
-        });
+        emitTelemetry();
         break;
       }
       case 'CLEAR_RESEARCH_QUEUE': {
         engine.clearResearchQueue();
-        emit({
-          type: 'TICK_TELEMETRY',
-          telemetry: engine.getTelemetrySnapshot(),
-        });
+        emitTelemetry();
         break;
       }
       case 'ADJUST_MATERIALS': {
         engine.adjustMaterials(cmd.deltas);
-        emit({
-          type: 'TICK_TELEMETRY',
-          telemetry: engine.getTelemetrySnapshot(),
-        });
+        emitTelemetry();
         break;
       }
       case 'HAND_MINE': {
         engine.handMine(cmd.itemId, cmd.amount);
-        emit({
-          type: 'TICK_TELEMETRY',
-          telemetry: engine.getTelemetrySnapshot(),
-        });
+        emitTelemetry();
         break;
       }
       case 'ENQUEUE_CRAFT': {
         engine.enqueueCraft(cmd.recipeId, cmd.count);
-        emit({
-          type: 'TICK_TELEMETRY',
-          telemetry: engine.getTelemetrySnapshot(),
-        });
+        emitTelemetry();
         break;
       }
       case 'CANCEL_CRAFT': {
         engine.cancelCraft(cmd.jobId);
-        emit({
-          type: 'TICK_TELEMETRY',
-          telemetry: engine.getTelemetrySnapshot(),
-        });
+        emitTelemetry();
         break;
       }
       case 'TRANSFER_STORAGE_TO_BACKPACK': {
         engine.transferStorageToBackpack(cmd.nodeId, cmd.itemId, cmd.amount);
-        emit({
-          type: 'TICK_TELEMETRY',
-          telemetry: engine.getTelemetrySnapshot(),
-        });
+        emitTelemetry();
         break;
       }
       case 'TRANSFER_BACKPACK_TO_STORAGE': {
         engine.transferBackpackToStorage(cmd.nodeId, cmd.itemId, cmd.amount);
-        emit({
-          type: 'TICK_TELEMETRY',
-          telemetry: engine.getTelemetrySnapshot(),
-        });
+        emitTelemetry();
         break;
       }
       case 'DISCARD_BACKPACK_ITEM': {
         engine.discardBackpackItem(cmd.itemId, cmd.amount);
-        emit({
-          type: 'TICK_TELEMETRY',
-          telemetry: engine.getTelemetrySnapshot(),
-        });
+        emitTelemetry();
         break;
       }
       case 'SET_LOGISTICS_VEHICLES': {
         engine.setLogisticsVehicles(cmd.nodeId, cmd.kind, cmd.delta);
-        emit({
-          type: 'TICK_TELEMETRY',
-          telemetry: engine.getTelemetrySnapshot(),
-        });
+        emitTelemetry();
         break;
       }
       case 'STEP_OFFLINE': {
         engine.settleOfflineDelta(cmd.elapsedMs);
         flushTechNotices();
-        emit({
-          type: 'TICK_TELEMETRY',
-          telemetry: engine.getTelemetrySnapshot(),
-        });
+        emitTelemetry();
         break;
       }
       case 'REQUEST_SAVE_PAYLOAD': {
@@ -176,6 +146,7 @@ function handleCommand(cmd: EngineCommand): void {
           type: 'SAVE_PAYLOAD_READY',
           requestId: cmd.requestId,
           payload: engine.exportStateSnapshot(Date.now()),
+          epoch: currentEpoch,
         });
         break;
       }
@@ -214,10 +185,7 @@ setInterval(() => {
 
   if (now - lastTelemetryMs >= TELEMETRY_INTERVAL_MS) {
     lastTelemetryMs = now;
-    emit({
-      type: 'TICK_TELEMETRY',
-      telemetry: engine.getTelemetrySnapshot(),
-    });
+    emitTelemetry();
   }
 }, Math.round(1000 / TICK_RATE_HZ));
 

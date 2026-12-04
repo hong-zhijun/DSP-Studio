@@ -177,8 +177,23 @@ export function findUserBySessionToken(
   };
 }
 
-function isSecureCookie(): boolean {
-  return process.env.NODE_ENV === 'production';
+export function shouldUseSecureCookie(c: Context<AppEnv>): boolean {
+  const envFlag = process.env.COOKIE_SECURE?.trim().toLowerCase();
+  if (envFlag === 'false') {
+    return false;
+  }
+  if (envFlag === 'true') {
+    return true;
+  }
+  const forwardedProto = c.req
+    .header('x-forwarded-proto')
+    ?.split(',')[0]
+    ?.trim()
+    .toLowerCase();
+  if (forwardedProto === 'https') {
+    return true;
+  }
+  return c.req.url.toLowerCase().startsWith('https://');
 }
 
 export function setSessionCookie(
@@ -190,7 +205,7 @@ export function setSessionCookie(
     httpOnly: true,
     sameSite: 'Lax',
     path: '/',
-    secure: isSecureCookie(),
+    secure: shouldUseSecureCookie(c),
     expires: new Date(expiresAt),
   });
 }
@@ -200,7 +215,7 @@ export function clearSessionCookie(c: Context<AppEnv>): void {
     httpOnly: true,
     sameSite: 'Lax',
     path: '/',
-    secure: isSecureCookie(),
+    secure: shouldUseSecureCookie(c),
   });
 }
 

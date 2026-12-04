@@ -330,7 +330,11 @@ export const TECH_TREE_LIST: TechDef[] = [
     name: '钛合金冶金与流体储罐',
     code: 'T18',
     description: '解锁钛合金、加力推进器与大容量垂直储液罐。',
-    prerequisites: ['planetary_exploration_1', 'structure_matrix_tech'],
+    prerequisites: [
+      'vertical_logistics_1',
+      'planetary_exploration_1',
+      'structure_matrix_tech',
+    ],
     cost: { em_matrix: 1400, energy_matrix: 1000, structure_matrix: 600 },
     unlockBuildings: ['fluid_tank'],
     unlockRecipes: ['smelt_titanium_alloy', 'craft_reinforced_thruster'],
@@ -359,7 +363,11 @@ export const TECH_TREE_LIST: TechDef[] = [
     name: '重氢分馏、储能与微型聚变',
     code: 'T20',
     description: '解锁分馏塔、氘核燃料棒、微型聚变电站 (+15 MW)、蓄电器阵列与能量枢纽 (±45 MW)。',
-    prerequisites: ['titanium_alloy_fluid', 'hyper_logistics_2'],
+    prerequisites: [
+      'titanium_alloy_fluid',
+      'hyper_logistics_2',
+      'information_matrix_tech',
+    ],
     cost: { em_matrix: 1800, energy_matrix: 1400, structure_matrix: 1200 },
     unlockBuildings: [
       'fractionator',
@@ -375,12 +383,13 @@ export const TECH_TREE_LIST: TechDef[] = [
     tier: 6,
     name: '信息矩阵 (紫糖)',
     code: 'T21',
-    description: '解锁碳纳米管、粒子宽带及信息矩阵（紫糖）合成配方。',
+    description: '解锁碳纳米管、框架材料、粒子宽带及信息矩阵（紫糖）合成配方。',
     prerequisites: ['graphene_mk2', 'titanium_alloy_fluid'],
     cost: { em_matrix: 2000, energy_matrix: 1600, structure_matrix: 1400 },
     unlockBuildings: [],
     unlockRecipes: [
       'chem_carbon_nanotube',
+      'craft_frame_material',
       'craft_particle_broadband',
       'matrix_purple',
     ],
@@ -430,7 +439,7 @@ export const TECH_TREE_LIST: TechDef[] = [
     tier: 7,
     name: '垂直发射与永久戴森球壳',
     code: 'T24',
-    description: '解锁框架材料、戴森球组件、小型运载火箭与垂直发射井，构筑永不衰减的恒星戴森壳。',
+    description: '解锁戴森球组件、小型运载火箭与垂直发射井，构筑永不衰减的恒星戴森壳。',
     prerequisites: [
       'dyson_swarm_tech',
       'deuterium_fusion',
@@ -444,7 +453,6 @@ export const TECH_TREE_LIST: TechDef[] = [
     },
     unlockBuildings: ['vertical_launching_silo'],
     unlockRecipes: [
-      'craft_frame_material',
       'craft_dyson_component',
       'craft_small_carrier_rocket',
     ],
@@ -513,6 +521,7 @@ export const TECH_TREE_LIST: TechDef[] = [
     code: 'T28',
     description: '解锁引力透镜、引力矩阵（绿糖）并开放射线接收站临界光子生成模式与透镜翻倍催化。',
     prerequisites: [
+      'ray_receiver_tech',
       'quantum_chemical_chip',
       'particle_collider_strange',
       'dyson_shell_rocket',

@@ -829,6 +829,27 @@ export function isBuildingMaterial(itemId: ItemId): itemId is BuildingMaterialId
   return Boolean(ITEMS_BY_ID[itemId]?.isBuildingMaterial);
 }
 
+/**
+ * Additional non-MaterialPool components consumed in building or belt buildCost
+ * (kept separate from BUILDING_MATERIAL_IDS to preserve the 16-item MaterialPool contract).
+ */
+export const EXTRA_CONSTRUCTION_MATERIAL_IDS: readonly ItemId[] = [
+  'glass',
+  'electromagnetic_turbine',
+  'graphene',
+  'carbon_nanotube',
+  'reinforced_thruster',
+  'frame_material',
+] as const;
+
+const EXTRA_CONSTRUCTION_MATERIAL_SET = new Set<ItemId>(
+  EXTRA_CONSTRUCTION_MATERIAL_IDS,
+);
+
+export function isConstructionMaterial(itemId: ItemId): boolean {
+  return isBuildingMaterial(itemId) || EXTRA_CONSTRUCTION_MATERIAL_SET.has(itemId);
+}
+
 export function isThermalFuel(itemId: ItemId): boolean {
   return ITEMS_BY_ID[itemId]?.fuelBurnRatePerMin !== undefined;
 }

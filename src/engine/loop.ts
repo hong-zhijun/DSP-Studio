@@ -14,7 +14,7 @@ import {
   calcInventoryUsedSlots,
   calcSlotHeadroom,
   getStorageSlotsPerStack,
-  isBuildingMaterial,
+  isConstructionMaterial,
   isFluidItem,
   isThermalFuel,
   type ItemId,
@@ -22,6 +22,7 @@ import {
 } from '@/data/items';
 import {
   RECIPES_BY_ID,
+  getFacilityForBuilding,
   getHandCraftDurationSec,
   type RecipeId,
 } from '@/data/recipes';
@@ -97,8 +98,6 @@ interface NodeSimState {
   energyKj: number;
   droneCount: number;
   vesselCount: number;
-  lastDescriptorDroneCount: number | undefined;
-  lastDescriptorVesselCount: number | undefined;
   logisticsLoadRatio: number;
   activeDrones: number;
   activeVessels: number;
@@ -194,6 +193,16 @@ function clampInt(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, Math.floor(val)));
 }
 
+function sanitizeNonNegFinite(val: unknown): number {
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function sanitizeStackCount(raw: unknown): number {
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 1;
+}
+
 function computeRecipeKey(node: InternalSimNode): string {
   return `${node.buildingId}|${node.recipeId ?? ''}|${node.labMode ?? ''}|${node.veinResource ?? ''}|${node.tunnelRole ?? ''}|${node.exchangerMode ?? ''}|${node.receiverMode ?? 'power'}|${node.stackCount}`;
 }
@@ -204,43 +213,25 @@ function getEffectiveLogisticsSlots(node: InternalSimNode): LogisticsSlotConfig[
   const maxCap = isIls ? ILS_SLOT_MAX_QUOTA : PLS_SLOT_MAX_QUOTA;
   const raw = Array.isArray(node.logisticsSlots) ? node.logisticsSlots : [];
   const out: LogisticsSlotConfig[] = [];
+  const seenItems = new Set<ItemId>();
   for (let i = 0; i < Math.min(raw.length, maxSlots); i++) {
     const s = raw[i];
     if (!s || !s.itemId || !ITEMS_BY_ID[s.itemId]) continue;
+    if (seenItems.has(s.itemId)) continue;
+    seenItems.add(s.itemId);
+    const parsedQuota =
+      s.maxQuota === undefined || s.maxQuota === null ? NaN : Number(s.maxQuota);
+    const maxQuota = Number.isFinite(parsedQuota)
+      ? Math.max(0, Math.min(maxCap, parsedQuota))
+      : maxCap;
     out.push({
       itemId: s.itemId,
       localMode: s.localMode ?? 'storage',
       remoteMode: isIls ? (s.remoteMode ?? 'storage') : undefined,
-      maxQuota: Math.max(0, Math.min(maxCap, Number(s.maxQuota) || maxCap)),
+      maxQuota,
     });
   }
   return out;
-}
-
-function syncVehicleCounts(node: InternalSimNode, state: NodeSimState): void {
-  if (
-    node.buildingId !== 'planetary_logistics_station' &&
-    node.buildingId !== 'interstellar_logistics_station'
-  ) {
-    return;
-  }
-  const maxVessels =
-    node.buildingId === 'interstellar_logistics_station' ? MAX_STATION_VESSELS : 0;
-
-  if (
-    node.droneCount !== undefined &&
-    node.droneCount !== state.lastDescriptorDroneCount
-  ) {
-    state.droneCount = clampInt(node.droneCount, 0, MAX_STATION_DRONES);
-    state.lastDescriptorDroneCount = node.droneCount;
-  }
-  if (
-    node.vesselCount !== undefined &&
-    node.vesselCount !== state.lastDescriptorVesselCount
-  ) {
-    state.vesselCount = clampInt(node.vesselCount, 0, maxVessels);
-    state.lastDescriptorVesselCount = node.vesselCount;
-  }
 }
 
 function buildInitialNodeState(
@@ -251,7 +242,6 @@ function buildInitialNodeState(
   const stack = Math.max(1, node.stackCount);
 
   if (prev && prev.recipeKey === key) {
-    syncVehicleCounts(node, prev);
     if (
       (node.buildingId !== 'matrix_lab' && node.buildingId !== 'matrix_lab_mk2') ||
       node.labMode !== 'research' ||
@@ -363,24 +353,26 @@ function buildInitialNodeState(
         const recipe = node.recipeId
           ? RECIPES_BY_ID[node.recipeId]
           : RECIPES_BY_ID.matrix_blue;
-        recipe.inputs.forEach((slot, idx) => {
-          const cap = Math.max(12, Math.ceil(slot.amount * 8 * stack * speedScale));
-          const prevSlot = prev?.inputs[`in-${idx}`];
-          const carry =
-            prevSlot && prevSlot.itemId === slot.itemId
-              ? Math.min(prevSlot.amount, cap)
-              : 0;
-          inputs[`in-${idx}`] = makeSlot(slot.itemId, cap, carry);
-        });
-        recipe.outputs.forEach((slot, idx) => {
-          const cap = Math.max(12, Math.ceil(slot.amount * 8 * stack * speedScale));
-          const prevSlot = prev?.outputs[`out-${idx}`];
-          const carry =
-            prevSlot && prevSlot.itemId === slot.itemId
-              ? Math.min(prevSlot.amount, cap)
-              : 0;
-          outputs[`out-${idx}`] = makeSlot(slot.itemId, cap, carry);
-        });
+        if (recipe && recipe.facility === 'matrix_lab') {
+          recipe.inputs.forEach((slot, idx) => {
+            const cap = Math.max(12, Math.ceil(slot.amount * 8 * stack * speedScale));
+            const prevSlot = prev?.inputs[`in-${idx}`];
+            const carry =
+              prevSlot && prevSlot.itemId === slot.itemId
+                ? Math.min(prevSlot.amount, cap)
+                : 0;
+            inputs[`in-${idx}`] = makeSlot(slot.itemId, cap, carry);
+          });
+          recipe.outputs.forEach((slot, idx) => {
+            const cap = Math.max(12, Math.ceil(slot.amount * 8 * stack * speedScale));
+            const prevSlot = prev?.outputs[`out-${idx}`];
+            const carry =
+              prevSlot && prevSlot.itemId === slot.itemId
+                ? Math.min(prevSlot.amount, cap)
+                : 0;
+            outputs[`out-${idx}`] = makeSlot(slot.itemId, cap, carry);
+          });
+        }
       }
       break;
     }
@@ -531,16 +523,12 @@ function buildInitialNodeState(
 
   const initDroneCount = isStation
     ? prev
-      ? node.droneCount !== undefined && node.droneCount !== prev.lastDescriptorDroneCount
-        ? clampInt(node.droneCount, 0, MAX_STATION_DRONES)
-        : prev.droneCount
+      ? clampInt(prev.droneCount, 0, MAX_STATION_DRONES)
       : clampInt(node.droneCount ?? 0, 0, MAX_STATION_DRONES)
     : 0;
   const initVesselCount = isStation
     ? prev
-      ? node.vesselCount !== undefined && node.vesselCount !== prev.lastDescriptorVesselCount
-        ? clampInt(node.vesselCount, 0, maxVessels)
-        : prev.vesselCount
+      ? clampInt(prev.vesselCount, 0, maxVessels)
       : clampInt(node.vesselCount ?? 0, 0, maxVessels)
     : 0;
 
@@ -564,8 +552,6 @@ function buildInitialNodeState(
     energyKj: initEnergyKj,
     droneCount: initDroneCount,
     vesselCount: initVesselCount,
-    lastDescriptorDroneCount: node.droneCount,
-    lastDescriptorVesselCount: node.vesselCount,
     logisticsLoadRatio: prev?.logisticsLoadRatio ?? 0,
     activeDrones: prev?.activeDrones ?? 0,
     activeVessels: prev?.activeVessels ?? 0,
@@ -676,8 +662,12 @@ export class FixedTimestepEngine {
     this.pendingTechUnlocks = [];
 
     if (engineState) {
-      this.tickCount = Math.max(0, Math.floor(engineState.tickCount || 0));
-      this.simTimeSec = Math.max(0, engineState.simTimeSec || 0);
+      this.tickCount = Number.isFinite(engineState.tickCount)
+        ? Math.max(0, Math.floor(engineState.tickCount))
+        : 0;
+      this.simTimeSec = Number.isFinite(engineState.simTimeSec)
+        ? Math.max(0, engineState.simTimeSec)
+        : 0;
       this.speed =
         speedOverride !== undefined
           ? this.sanitizeSpeed(speedOverride)
@@ -709,6 +699,7 @@ export class FixedTimestepEngine {
       }
 
       this.craftQueue = [];
+      let maxCraftSeq = 1;
       if (Array.isArray(engineState.craftQueue)) {
         for (const job of engineState.craftQueue) {
           if (
@@ -719,11 +710,22 @@ export class FixedTimestepEngine {
             job.totalCount > 0
           ) {
             const total = Math.max(1, Math.floor(job.totalCount));
-            const completed = Math.max(0, Math.min(total - 1, Math.floor(job.completedCount || 0)));
+            const completed = Math.max(
+              0,
+              Math.min(total - 1, Math.floor(job.completedCount || 0)),
+            );
             const dur = Math.max(
               0.2,
-              Number(job.durationSec) || getHandCraftDurationSec(RECIPES_BY_ID[job.recipeId]),
+              Number(job.durationSec) ||
+                getHandCraftDurationSec(RECIPES_BY_ID[job.recipeId]),
             );
+            const seqMatch = job.id.match(/(\d+)$/);
+            if (seqMatch) {
+              const parsedSeq = Number(seqMatch[1]);
+              if (Number.isFinite(parsedSeq) && parsedSeq > maxCraftSeq) {
+                maxCraftSeq = parsedSeq;
+              }
+            }
             this.craftQueue.push({
               id: job.id,
               recipeId: job.recipeId,
@@ -735,6 +737,7 @@ export class FixedTimestepEngine {
           }
         }
       }
+      this.craftJobSeq = Math.max(1, maxCraftSeq);
 
       if (
         Array.isArray(engineState.unlockedTechIds) &&
@@ -771,18 +774,22 @@ export class FixedTimestepEngine {
         for (const [tid, entry] of Object.entries(engineState.techProgress)) {
           if (entry && typeof entry === 'object') {
             this.techProgress[tid] = {
-              em_matrix: Math.max(0, Number(entry.em_matrix) || 0),
-              energy_matrix: Math.max(0, Number(entry.energy_matrix) || 0),
-              ...(typeof entry.structure_matrix === 'number'
+              em_matrix: sanitizeNonNegFinite(entry.em_matrix),
+              energy_matrix: sanitizeNonNegFinite(entry.energy_matrix),
+              ...(typeof entry.structure_matrix === 'number' &&
+              Number.isFinite(entry.structure_matrix)
                 ? { structure_matrix: Math.max(0, entry.structure_matrix) }
                 : {}),
-              ...(typeof entry.information_matrix === 'number'
+              ...(typeof entry.information_matrix === 'number' &&
+              Number.isFinite(entry.information_matrix)
                 ? { information_matrix: Math.max(0, entry.information_matrix) }
                 : {}),
-              ...(typeof entry.gravity_matrix === 'number'
+              ...(typeof entry.gravity_matrix === 'number' &&
+              Number.isFinite(entry.gravity_matrix)
                 ? { gravity_matrix: Math.max(0, entry.gravity_matrix) }
                 : {}),
-              ...(typeof entry.universe_matrix === 'number'
+              ...(typeof entry.universe_matrix === 'number' &&
+              Number.isFinite(entry.universe_matrix)
                 ? { universe_matrix: Math.max(0, entry.universe_matrix) }
                 : {}),
             };
@@ -810,6 +817,7 @@ export class FixedTimestepEngine {
       this.simTimeSec = 0;
       this.warehouse = cloneStarterWarehouse();
       this.craftQueue = [];
+      this.craftJobSeq = 1;
       this.unlockedTechIds = [...INITIAL_UNLOCKED_TECHS];
       this.researchQueue = ['thermal_power'];
       this.activeTechId = 'thermal_power';
@@ -851,7 +859,12 @@ export class FixedTimestepEngine {
         if (saved.storage) {
           state.storage = {};
           for (const [itemId, qty] of Object.entries(saved.storage)) {
-            if (typeof qty === 'number' && qty > 0 && ITEMS_BY_ID[itemId as ItemId]) {
+            if (
+              typeof qty === 'number' &&
+              Number.isFinite(qty) &&
+              qty > 0 &&
+              ITEMS_BY_ID[itemId as ItemId]
+            ) {
               state.storage[itemId as ItemId] = qty;
             }
           }
@@ -888,11 +901,26 @@ export class FixedTimestepEngine {
     return null;
   }
 
+  private refundItemToWarehouse(
+    itemId: ItemId | null | undefined,
+    rawQty: number,
+  ): number {
+    if (!itemId || !ITEMS_BY_ID[itemId] || !Number.isFinite(rawQty)) return 0;
+    const whole = Math.floor(rawQty);
+    if (whole <= 0) return 0;
+    const headroom = Math.floor(this.getBackpackHeadroom(itemId));
+    const accepted = Math.min(whole, headroom);
+    if (accepted <= 0) return 0;
+    this.warehouse[itemId] = (this.warehouse[itemId] ?? 0) + accepted;
+    return accepted;
+  }
+
   patchGraph(
     activeBoardId: string,
     nodes: EngineNodeDescriptor[],
     edges: EngineEdgeDescriptor[],
     boards?: EngineBoardDescriptor[],
+    refundRemovedNodes = false,
   ): void {
     this.activeBoardId = activeBoardId;
     if (boards) {
@@ -910,7 +938,11 @@ export class FixedTimestepEngine {
 
     const blueprintMap = new Map<string, EngineNodeDescriptor>();
 
-    for (const node of nodes) {
+    for (const rawNode of nodes) {
+      const node: EngineNodeDescriptor = {
+        ...rawNode,
+        stackCount: sanitizeStackCount(rawNode.stackCount),
+      };
       this.topLevelNodes.set(node.id, node);
       if (node.buildingId === 'blueprint_module' && node.blueprint) {
         blueprintMap.set(node.id, node);
@@ -921,7 +953,7 @@ export class FixedTimestepEngine {
             boardId: node.boardId,
             buildingId: inner.data.buildingId,
             enabled: node.enabled && inner.data.enabled,
-            stackCount: Math.max(1, inner.data.stackCount || 1),
+            stackCount: sanitizeStackCount(inner.data.stackCount),
             veinResource: inner.data.veinResource,
             veinPorts: inner.data.veinPorts,
             veinYieldRate: inner.data.veinYieldRate,
@@ -1003,10 +1035,81 @@ export class FixedTimestepEngine {
     const activeSimIds = new Set<string>(this.simNodes.keys());
     for (const [id, node] of this.simNodes.entries()) {
       const prev = this.nodeStates.get(id);
-      this.nodeStates.set(id, buildInitialNodeState(node, prev));
+      const nextState = buildInitialNodeState(node, prev);
+      if (refundRemovedNodes && prev && nextState !== prev) {
+        const leftover = new Map<ItemId, number>();
+        const collectUninherited = (
+          prevSlots: Record<string, SlotBuffer>,
+          nextSlots: Record<string, SlotBuffer>,
+        ) => {
+          for (const [handleId, prevSlot] of Object.entries(prevSlots)) {
+            if (
+              !prevSlot.itemId ||
+              !Number.isFinite(prevSlot.amount) ||
+              prevSlot.amount <= 0
+            ) {
+              continue;
+            }
+            const nextSlot = nextSlots[handleId];
+            const carried =
+              nextSlot && nextSlot.itemId === prevSlot.itemId
+                ? Math.min(prevSlot.amount, Math.max(0, nextSlot.amount))
+                : 0;
+            const lost = prevSlot.amount - carried;
+            if (lost > 0) {
+              leftover.set(prevSlot.itemId, (leftover.get(prevSlot.itemId) ?? 0) + lost);
+            }
+          }
+        };
+        collectUninherited(prev.inputs, nextState.inputs);
+        collectUninherited(prev.outputs, nextState.outputs);
+        for (const [itemId, qty] of leftover.entries()) {
+          this.refundItemToWarehouse(itemId, qty);
+        }
+      }
+      this.nodeStates.set(id, nextState);
     }
-    for (const id of this.nodeStates.keys()) {
+    for (const [id, removedState] of Array.from(this.nodeStates.entries())) {
       if (!activeSimIds.has(id)) {
+        if (refundRemovedNodes) {
+          if (removedState.droneCount > 0) {
+            this.refundItemToWarehouse('logistics_drone', removedState.droneCount);
+          }
+          if (removedState.vesselCount > 0) {
+            this.refundItemToWarehouse('logistics_vessel', removedState.vesselCount);
+          }
+          const itemsToRefund = new Map<ItemId, number>();
+          for (const [rawItemId, qty] of Object.entries(removedState.storage)) {
+            const itemId = rawItemId as ItemId;
+            if (
+              ITEMS_BY_ID[itemId] &&
+              typeof qty === 'number' &&
+              Number.isFinite(qty) &&
+              qty > 0
+            ) {
+              itemsToRefund.set(itemId, (itemsToRefund.get(itemId) ?? 0) + qty);
+            }
+          }
+          for (const slot of Object.values(removedState.inputs)) {
+            if (slot.itemId && Number.isFinite(slot.amount) && slot.amount > 0) {
+              itemsToRefund.set(
+                slot.itemId,
+                (itemsToRefund.get(slot.itemId) ?? 0) + slot.amount,
+              );
+            }
+          }
+          for (const slot of Object.values(removedState.outputs)) {
+            if (slot.itemId && Number.isFinite(slot.amount) && slot.amount > 0) {
+              itemsToRefund.set(
+                slot.itemId,
+                (itemsToRefund.get(slot.itemId) ?? 0) + slot.amount,
+              );
+            }
+          }
+          for (const [itemId, qty] of itemsToRefund.entries()) {
+            this.refundItemToWarehouse(itemId, qty);
+          }
+        }
         this.nodeStates.delete(id);
       }
     }
@@ -1280,13 +1383,14 @@ export class FixedTimestepEngine {
   }
 
   enqueueCraft(recipeId: RecipeId, rawCount: number): boolean {
+    if (!Number.isFinite(rawCount) || Math.floor(rawCount) <= 0) return false;
     const recipe = RECIPES_BY_ID[recipeId];
     if (!recipe || recipe.handCraftable !== true) return false;
 
     const unlocked = getUnlockedRecipes(this.unlockedTechIds);
     if (!unlocked.has(recipeId)) return false;
 
-    const count = Math.max(1, Math.min(100, Math.floor(rawCount || 1)));
+    const count = Math.min(100, Math.floor(rawCount));
     const slotLimit = this.getBackpackSlotLimit();
 
     // Verify all inputs are available in the Backpack
@@ -1297,11 +1401,21 @@ export class FixedTimestepEngine {
       }
     }
 
-    // Verify resulting output will fit in Backpack slots after inputs are deducted
+    // Verify resulting output (including all pending craftQueue outputs) will fit in Backpack slots
     const simulated: Partial<Record<ItemId, number>> = { ...this.warehouse };
     for (const slot of recipe.inputs) {
       const left = Math.max(0, (simulated[slot.itemId] ?? 0) - slot.amount * count);
       simulated[slot.itemId] = left <= 0.00001 ? 0 : left;
+    }
+    for (const queued of this.craftQueue) {
+      const qRecipe = RECIPES_BY_ID[queued.recipeId];
+      if (!qRecipe) continue;
+      const remaining = Math.max(0, queued.totalCount - queued.completedCount);
+      if (remaining <= 0) continue;
+      for (const outSlot of qRecipe.outputs) {
+        simulated[outSlot.itemId] =
+          (simulated[outSlot.itemId] ?? 0) + outSlot.amount * remaining;
+      }
     }
     for (const outSlot of recipe.outputs) {
       const headroom = calcSlotHeadroom(simulated, outSlot.itemId, slotLimit);
@@ -1310,6 +1424,9 @@ export class FixedTimestepEngine {
       }
       simulated[outSlot.itemId] =
         (simulated[outSlot.itemId] ?? 0) + outSlot.amount * count;
+    }
+    if (calcInventoryUsedSlots(simulated) > slotLimit) {
+      return false;
     }
 
     // Reserve inputs immediately from Backpack
@@ -1582,6 +1699,7 @@ export class FixedTimestepEngine {
    * Single deterministic factory simulation tick.
    */
   stepOnce(dtSec: number): void {
+    if (!Number.isFinite(dtSec) || dtSec <= 0) return;
     this.tickCount += 1;
     this.simTimeSec += dtSec;
 
@@ -1853,8 +1971,14 @@ export class FixedTimestepEngine {
               state.status = 'STARVED';
               state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
             } else {
-              state.powerKw = -ENERGY_EXCHANGER_POWER_KW;
-              bAcc.reqKw += ENERGY_EXCHANGER_POWER_KW;
+              const maxPotential = Math.min(
+                inSlot.amount,
+                outSlot.capacity - outSlot.amount,
+                (ENERGY_EXCHANGER_POWER_KW / ACCUMULATOR_CAPACITY_KJ) * dtSec,
+              );
+              const reqKw = (maxPotential * ACCUMULATOR_CAPACITY_KJ) / dtSec;
+              state.powerKw = -reqKw;
+              bAcc.reqKw += reqKw;
               activeChargingExchangers.push(node);
             }
           } else {
@@ -1895,6 +2019,7 @@ export class FixedTimestepEngine {
     let rayReceivedKw = 0;
     if (enabledReceivers.length > 0) {
       const photonUnlocked = isReceiverPhotonUnlocked(this.unlockedTechIds);
+      const hasDysonPower = this.dysonOrbitPowerKw > 0.1;
       interface ActiveReceiverEntry {
         node: InternalSimNode;
         state: NodeSimState;
@@ -1920,9 +2045,10 @@ export class FixedTimestepEngine {
           }
           const lensSlot = state.inputs['in-0'];
           const hasLens = Boolean(
-            lensSlot &&
+            hasDysonPower &&
+              lensSlot &&
               lensSlot.itemId === 'graviton_lens' &&
-              lensSlot.amount > 0.0001,
+              lensSlot.amount > 1e-5,
           );
           const lensBoost = hasLens ? 2 : 1;
           totalMaxDraw += RAY_RECEIVER_PHOTON_DRAW_KW * lensBoost;
@@ -1930,9 +2056,10 @@ export class FixedTimestepEngine {
         } else {
           const lensSlot = state.inputs['in-0'];
           const hasLens = Boolean(
-            lensSlot &&
+            hasDysonPower &&
+              lensSlot &&
               lensSlot.itemId === 'graviton_lens' &&
-              lensSlot.amount > 0.0001,
+              lensSlot.amount > 1e-5,
           );
           const lensBoost = hasLens ? 2 : 1;
           totalMaxDraw += RAY_RECEIVER_MAX_DRAW_KW * lensBoost;
@@ -1941,19 +2068,21 @@ export class FixedTimestepEngine {
       }
 
       const ratio =
-        totalMaxDraw > 0 ? Math.min(1, this.dysonOrbitPowerKw / totalMaxDraw) : 0;
+        hasDysonPower && totalMaxDraw > 0
+          ? Math.min(1, this.dysonOrbitPowerKw / totalMaxDraw)
+          : 0;
 
       for (const entry of activeEntries) {
         const { node: rec, state, isPhoton, lensBoost } = entry;
-        if (ratio > 0.001 && lensBoost === 2) {
+        if (hasDysonPower && lensBoost === 2) {
           const lensSlot = state.inputs['in-0'];
-          if (lensSlot && lensSlot.amount > 0) {
+          if (lensSlot && lensSlot.amount > 1e-5) {
             const lensTake = Math.min(
               lensSlot.amount,
               (RAY_RECEIVER_LENS_BURN_PER_MIN / 60) * dtSec,
             );
             lensSlot.amount = Math.max(0, lensSlot.amount - lensTake);
-            if (lensSlot.amount <= 0.00001) lensSlot.amount = 0;
+            if (lensSlot.amount <= 1e-5) lensSlot.amount = 0;
             recordCons(rec.boardId, 'graviton_lens', lensTake);
           }
         }
@@ -1962,7 +2091,7 @@ export class FixedTimestepEngine {
           state.powerKw = 0;
           state.activeItemId = 'critical_photon';
           const outSlot = state.outputs['out-0'];
-          if (this.dysonOrbitPowerKw <= 0.1 || !outSlot) {
+          if (!hasDysonPower || !outSlot) {
             state.status = 'IDLE';
             state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
           } else {
@@ -1975,15 +2104,14 @@ export class FixedTimestepEngine {
             if (produced > 0) {
               recordProd(rec.boardId, 'critical_photon', produced);
             }
-            state.status = ratio > 0.01 ? 'RUN' : 'IDLE';
+            state.status = produced > 0 ? 'RUN' : 'IDLE';
             state.smoothedOutputPerMin +=
               ((produced / dtSec) * 60 - state.smoothedOutputPerMin) * emaAlpha;
           }
         } else {
           const genKw = RAY_RECEIVER_MAX_OUT_KW * lensBoost * ratio;
           state.powerKw = genKw;
-          state.status =
-            this.dysonOrbitPowerKw > 0.1 && genKw > 1 ? 'RUN' : 'IDLE';
+          state.status = hasDysonPower && genKw > 1 ? 'RUN' : 'IDLE';
           state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
           rayReceivedKw += genKw;
           ensureBoardAcc(rec.boardId).genKw += genKw;
@@ -2115,8 +2243,12 @@ export class FixedTimestepEngine {
       const inSlot = state.inputs['in-0'];
       const outSlot = state.outputs['out-0'];
       if (!inSlot || !outSlot) continue;
+      const allocatedPowerKw = Math.min(
+        ENERGY_EXCHANGER_POWER_KW,
+        Math.abs(state.powerKw),
+      );
       const maxUnits =
-        (ENERGY_EXCHANGER_POWER_KW / ACCUMULATOR_CAPACITY_KJ) * eta * dtSec;
+        (allocatedPowerKw / ACCUMULATOR_CAPACITY_KJ) * eta * dtSec;
       const processed = Math.min(
         inSlot.amount,
         outSlot.capacity - outSlot.amount,
@@ -2200,6 +2332,8 @@ export class FixedTimestepEngine {
             available = qty;
           }
         } else {
+          let blockedCandidate: ItemId | null = null;
+          let blockedQty = 0;
           for (const [storedId, qty] of Object.entries(srcState.storage)) {
             if (typeof qty === 'number' && qty > 0.00001) {
               const candidate = storedId as ItemId;
@@ -2208,7 +2342,18 @@ export class FixedTimestepEngine {
                 available = qty;
                 break;
               }
+              if (
+                !blockedCandidate &&
+                this.isTargetPortCompatibleWithItem(tgt, tgtState, tgtHandle, candidate)
+              ) {
+                blockedCandidate = candidate;
+                blockedQty = qty;
+              }
             }
+          }
+          if (!itemId && blockedCandidate) {
+            itemId = blockedCandidate;
+            available = blockedQty;
           }
         }
       } else if (src.buildingId === 'storage_mk2' || src.buildingId === 'fluid_tank') {
@@ -2221,6 +2366,8 @@ export class FixedTimestepEngine {
             available = qty;
           }
         } else {
+          let blockedCandidate: ItemId | null = null;
+          let blockedQty = 0;
           for (const [storedId, qty] of Object.entries(srcState.storage)) {
             if (typeof qty === 'number' && qty > 0.00001) {
               const candidate = storedId as ItemId;
@@ -2229,7 +2376,18 @@ export class FixedTimestepEngine {
                 available = qty;
                 break;
               }
+              if (
+                !blockedCandidate &&
+                this.isTargetPortCompatibleWithItem(tgt, tgtState, tgtHandle, candidate)
+              ) {
+                blockedCandidate = candidate;
+                blockedQty = qty;
+              }
             }
+          }
+          if (!itemId && blockedCandidate) {
+            itemId = blockedCandidate;
+            available = blockedQty;
           }
         }
       } else if (
@@ -2967,7 +3125,7 @@ export class FixedTimestepEngine {
           moved += moveTo(out0, inBuf.amount);
         }
         const rem = inBuf.amount - moved;
-        if (rem > 0.00001 && canTo1) {
+        if (rem > 0.00001 && canTo1 && hasOut1Edge) {
           moved += moveTo(out1, rem);
         }
       } else if (mode === 'bottom_priority') {
@@ -2975,7 +3133,7 @@ export class FixedTimestepEngine {
           moved += moveTo(out1, inBuf.amount);
         }
         const rem = inBuf.amount - moved;
-        if (rem > 0.00001 && canTo0) {
+        if (rem > 0.00001 && canTo0 && hasOut0Edge) {
           moved += moveTo(out0, rem);
         }
       } else {
@@ -3152,6 +3310,9 @@ export class FixedTimestepEngine {
 
     const outSlot = state.outputs['out-0'];
     if (!outSlot) return;
+    if (outSlot.itemId && outSlot.itemId !== resource) {
+      outSlot.amount = 0;
+    }
     outSlot.itemId = resource;
     state.activeItemId = resource;
 
@@ -3344,8 +3505,20 @@ export class FixedTimestepEngine {
     recordCons: (boardId: string, itemId: ItemId, amount: number) => void,
   ): Partial<Record<ItemId, number>> {
     const def = BUILDINGS_BY_ID[node.buildingId];
-    const recipe = node.recipeId ? RECIPES_BY_ID[node.recipeId] : undefined;
-    if (!def || !recipe || !unlockedRecipes.has(recipe.id)) {
+    const isMatrixLabCraft =
+      (node.buildingId === 'matrix_lab' || node.buildingId === 'matrix_lab_mk2') &&
+      node.labMode !== 'research';
+    const recipe = node.recipeId
+      ? RECIPES_BY_ID[node.recipeId]
+      : isMatrixLabCraft
+        ? RECIPES_BY_ID.matrix_blue
+        : undefined;
+    if (
+      !def ||
+      !recipe ||
+      getFacilityForBuilding(node.buildingId) !== recipe.facility ||
+      !unlockedRecipes.has(recipe.id)
+    ) {
       state.status = 'IDLE';
       state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
       return {};
@@ -3444,6 +3617,7 @@ export class FixedTimestepEngine {
       this.unlockedTechIds,
     );
     this.activeTechId = this.researchQueue[0] ?? null;
+    this.clearResearchMissingMatrices();
 
     if (newlyUnlocked) {
       this.pendingTechUnlocks.push({
@@ -3611,6 +3785,62 @@ export class FixedTimestepEngine {
     }
   }
 
+  private isTargetPortCompatibleWithItem(
+    tgt: InternalSimNode,
+    tgtState: NodeSimState,
+    tgtHandle: string,
+    itemId: ItemId,
+  ): boolean {
+    switch (tgt.buildingId) {
+      case 'landing_pod':
+      case 'storage_mk1':
+      case 'storage_mk2':
+        return true;
+      case 'fluid_tank':
+        return isFluidItem(itemId);
+      case 'planetary_logistics_station':
+      case 'interstellar_logistics_station':
+        return getEffectiveLogisticsSlots(tgt).some((s) => s.itemId === itemId);
+      case 'splitter':
+      case 'belt_junction':
+      case 'underground_tunnel': {
+        const slot = tgtState.inputs[tgtHandle];
+        if (!slot) return false;
+        return !slot.itemId || slot.itemId === itemId;
+      }
+      case 'thermal_power_plant': {
+        if (!isThermalFuel(itemId)) return false;
+        const slot = tgtState.inputs['in-0'];
+        if (!slot) return false;
+        return !slot.itemId || slot.itemId === itemId;
+      }
+      case 'mini_fusion_plant':
+        return itemId === 'deuteron_fuel_rod' && Boolean(tgtState.inputs['in-0']);
+      case 'artificial_star':
+        return itemId === 'antimatter_fuel_rod' && Boolean(tgtState.inputs['in-0']);
+      case 'ray_receiver':
+        return itemId === 'graviton_lens' && Boolean(tgtState.inputs['in-0']);
+      case 'energy_exchanger': {
+        const mode = tgt.exchangerMode ?? 'standby';
+        if (mode === 'charge') {
+          return itemId === 'accumulator' && Boolean(tgtState.inputs['in-0']);
+        }
+        if (mode === 'discharge') {
+          return itemId === 'accumulator_full' && Boolean(tgtState.inputs['in-0']);
+        }
+        return false;
+      }
+      case 'em_rail_ejector':
+        return itemId === 'solar_sail' && Boolean(tgtState.inputs['in-0']);
+      case 'vertical_launching_silo':
+        return itemId === 'small_carrier_rocket' && Boolean(tgtState.inputs['in-0']);
+      default: {
+        const slot = tgtState.inputs[tgtHandle];
+        return Boolean(slot && slot.itemId === itemId);
+      }
+    }
+  }
+
   private canTargetAcceptItem(
     tgt: InternalSimNode,
     tgtState: NodeSimState,
@@ -3622,7 +3852,7 @@ export class FixedTimestepEngine {
         return this.getBackpackHeadroom(itemId) > 0.001;
       case 'storage_mk1':
       case 'storage_mk2': {
-        if (tgt.storageSyncMaterials === true && isBuildingMaterial(itemId)) {
+        if (tgt.storageSyncMaterials === true && isConstructionMaterial(itemId)) {
           return (
             this.getBackpackHeadroom(itemId) +
               this.getStorageHeadroom(tgt, tgtState, itemId, false) >
@@ -3701,7 +3931,7 @@ export class FixedTimestepEngine {
         return this.getBackpackHeadroom(itemId);
       case 'storage_mk1':
       case 'storage_mk2': {
-        if (tgt.storageSyncMaterials === true && isBuildingMaterial(itemId)) {
+        if (tgt.storageSyncMaterials === true && isConstructionMaterial(itemId)) {
           return (
             this.getBackpackHeadroom(itemId) +
             this.getStorageHeadroom(tgt, tgtState, itemId, false)
@@ -3792,7 +4022,7 @@ export class FixedTimestepEngine {
       if (
         (tgt.buildingId === 'storage_mk1' || tgt.buildingId === 'storage_mk2') &&
         tgt.storageSyncMaterials === true &&
-        isBuildingMaterial(itemId)
+        isConstructionMaterial(itemId)
       ) {
         const bpHeadroom = this.getBackpackHeadroom(itemId);
         const toBackpack = Math.min(amount, bpHeadroom);
@@ -3863,7 +4093,14 @@ export class FixedTimestepEngine {
           ? Math.min(1, Math.max(0, outSlot.amount / Math.max(1, outSlot.capacity)))
           : 0;
       }
-      return Math.min(1, Math.max(0, state.powerKw / RAY_RECEIVER_MAX_OUT_KW));
+      const lensSlot = state.inputs['in-0'];
+      const hasLens = Boolean(
+        lensSlot && lensSlot.itemId === 'graviton_lens' && lensSlot.amount > 1e-5,
+      );
+      return Math.min(
+        1,
+        Math.max(0, state.powerKw / (RAY_RECEIVER_MAX_OUT_KW * (hasLens ? 2 : 1))),
+      );
     }
     if (
       (node.buildingId === 'matrix_lab' || node.buildingId === 'matrix_lab_mk2') &&
@@ -3973,10 +4210,14 @@ export class FixedTimestepEngine {
           };
         });
 
+        const countedOutputNodes = new Set<string>();
         const outputBuffers: PortBufferSnapshot[] = node.blueprint.outputPorts.map((p) => {
           const st = this.nodeStates.get(`${node.id}::${p.internalNodeId}`);
           const slot = st?.outputs[p.internalHandleId];
-          if (st) aggThroughput += st.smoothedOutputPerMin;
+          if (st && !countedOutputNodes.has(p.internalNodeId)) {
+            countedOutputNodes.add(p.internalNodeId);
+            aggThroughput += st.smoothedOutputPerMin;
+          }
           return {
             handleId: p.handleId,
             itemId: slot?.itemId ?? p.itemId ?? null,

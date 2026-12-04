@@ -1,6 +1,8 @@
 import { Hono } from 'hono';
 import { requireAuth, type AppEnv } from '../auth.ts';
 
+export const MAX_SAVE_BODY_BYTES = 12 * 1024 * 1024; // 12 MiB
+
 interface SaveRow {
   schema_version: number;
   envelope_json: string;
@@ -65,9 +67,28 @@ export function createSavesRoutes(): Hono<AppEnv> {
       return c.json({ error: '未登录。' }, 401);
     }
 
+    const contentLengthHeader = c.req.header('content-length');
+    if (contentLengthHeader) {
+      const declaredBytes = Number(contentLengthHeader);
+      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_SAVE_BODY_BYTES) {
+        return c.json({ error: '存档体积超过 12 MiB 上限。' }, 413);
+      }
+    }
+
+    let rawText: string;
+    try {
+      rawText = await c.req.text();
+    } catch {
+      return c.json({ error: '无法读取存档请求体。' }, 400);
+    }
+
+    if (Buffer.byteLength(rawText, 'utf8') > MAX_SAVE_BODY_BYTES) {
+      return c.json({ error: '存档体积超过 12 MiB 上限。' }, 413);
+    }
+
     let parsedBody: unknown;
     try {
-      parsedBody = await c.req.json();
+      parsedBody = JSON.parse(rawText);
     } catch {
       return c.json({ error: '存档请求体不是合法的 JSON 格式。' }, 400);
     }
@@ -84,6 +105,31 @@ export function createSavesRoutes(): Hono<AppEnv> {
 
     if (!envelope) {
       return c.json({ error: '缺少有效的 envelope 存档对象。' }, 400);
+    }
+
+    if (envelope.app !== 'dsp-studio') {
+      return c.json({ error: '存档 envelope.app 标识不合法。' }, 400);
+    }
+
+    const payload =
+      envelope.payload &&
+      typeof envelope.payload === 'object' &&
+      !Array.isArray(envelope.payload)
+        ? (envelope.payload as Record<string, unknown>)
+        : null;
+
+    if (
+      !payload ||
+      !Array.isArray(payload.boards) ||
+      payload.boards.length === 0 ||
+      !payload.graphs ||
+      typeof payload.graphs !== 'object' ||
+      Array.isArray(payload.graphs)
+    ) {
+      return c.json(
+        { error: '存档 envelope.payload 缺少有效的 boards 或 graphs 结构。' },
+        400,
+      );
     }
 
     const rawSchemaVersion =

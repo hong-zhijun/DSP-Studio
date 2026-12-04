@@ -440,4 +440,165 @@ describe('Auth, Saves & Neighbors API (in-memory SQLite)', () => {
     expect(saveAfterRes.status).toBe(200);
     expect(((await saveAfterRes.json()) as { save: unknown }).save).toBeNull();
   });
+
+  it('rejects malformed save envelopes with 400 and oversized save payloads (>12 MiB) with 413', async () => {
+    const reg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'save_guard', password: 'password123' }),
+    });
+    expect(reg.status).toBe(201);
+    const cookie = extractSessionCookie(reg);
+
+    // Wrong app identifier -> 400
+    const badApp = await app.request('/api/saves/me', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        schemaVersion: 2,
+        envelope: {
+          app: 'other-app',
+          schemaVersion: 2,
+          payload: {
+            boards: [{ id: 'b1' }],
+            graphs: { b1: { nodes: [], edges: [] } },
+          },
+        },
+      }),
+    });
+    expect(badApp.status).toBe(400);
+
+    // Empty boards -> 400
+    const emptyBoards = await app.request('/api/saves/me', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        schemaVersion: 2,
+        envelope: {
+          app: 'dsp-studio',
+          schemaVersion: 2,
+          payload: {
+            boards: [],
+            graphs: {},
+          },
+        },
+      }),
+    });
+    expect(emptyBoards.status).toBe(400);
+
+    // Array graphs -> 400
+    const badGraphs = await app.request('/api/saves/me', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        schemaVersion: 2,
+        envelope: {
+          app: 'dsp-studio',
+          schemaVersion: 2,
+          payload: {
+            boards: [{ id: 'b1' }],
+            graphs: [],
+          },
+        },
+      }),
+    });
+    expect(badGraphs.status).toBe(400);
+
+    // Oversized Content-Length -> 413
+    const oversizedHeader = await app.request('/api/saves/me', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': String(12 * 1024 * 1024 + 1),
+        Cookie: cookie,
+      },
+      body: '{}',
+    });
+    expect(oversizedHeader.status).toBe(413);
+
+    // Oversized raw body (>12 MiB) without Content-Length -> 413
+    const oversizedBody = await app.request('/api/saves/me', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+      },
+      body: 'x'.repeat(12 * 1024 * 1024 + 64),
+    });
+    expect(oversizedBody.status).toBe(413);
+  });
+
+  it('sets Secure cookie only when request is HTTPS or COOKIE_SECURE=true, allowing LAN HTTP in production', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevCookieSecure = process.env.COOKIE_SECURE;
+
+    try {
+      process.env.NODE_ENV = 'production';
+      delete process.env.COOKIE_SECURE;
+
+      // 1. LAN HTTP in production mode must NOT force Secure cookie
+      const lanHttpRes = await app.request('http://192.168.1.50:3000/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'lan_user_1', password: 'password123' }),
+      });
+      expect(lanHttpRes.status).toBe(201);
+      expect(lanHttpRes.headers.get('set-cookie') ?? '').not.toContain('Secure');
+
+      // 2. Behind HTTPS reverse proxy (x-forwarded-proto: https) -> Secure cookie enabled
+      const proxyHttpsRes = await app.request('http://192.168.1.50:3000/api/auth/login', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-forwarded-proto': 'https',
+        },
+        body: JSON.stringify({ username: 'lan_user_1', password: 'password123' }),
+      });
+      expect(proxyHttpsRes.status).toBe(200);
+      expect(proxyHttpsRes.headers.get('set-cookie') ?? '').toContain('Secure');
+
+      // 3. Direct HTTPS URL -> Secure cookie enabled
+      const directHttpsRes = await app.request('https://dsp.example.local/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'lan_user_1', password: 'password123' }),
+      });
+      expect(directHttpsRes.status).toBe(200);
+      expect(directHttpsRes.headers.get('set-cookie') ?? '').toContain('Secure');
+
+      // 4. COOKIE_SECURE=true forces Secure even over plain HTTP
+      process.env.COOKIE_SECURE = 'true';
+      const forcedSecureRes = await app.request('http://192.168.1.50:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'lan_user_1', password: 'password123' }),
+      });
+      expect(forcedSecureRes.status).toBe(200);
+      expect(forcedSecureRes.headers.get('set-cookie') ?? '').toContain('Secure');
+
+      // 5. COOKIE_SECURE=false explicitly disables Secure even over HTTPS
+      process.env.COOKIE_SECURE = 'false';
+      const forcedInsecureRes = await app.request('https://dsp.example.local/api/auth/login', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-forwarded-proto': 'https',
+        },
+        body: JSON.stringify({ username: 'lan_user_1', password: 'password123' }),
+      });
+      expect(forcedInsecureRes.status).toBe(200);
+      expect(forcedInsecureRes.headers.get('set-cookie') ?? '').not.toContain('Secure');
+    } finally {
+      if (prevNodeEnv === undefined) {
+        delete process.env.NODE_ENV;
+      } else {
+        process.env.NODE_ENV = prevNodeEnv;
+      }
+      if (prevCookieSecure === undefined) {
+        delete process.env.COOKIE_SECURE;
+      } else {
+        process.env.COOKIE_SECURE = prevCookieSecure;
+      }
+    }
+  });
 });
