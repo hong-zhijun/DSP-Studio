@@ -1,10 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createExpansionPlanetGraph,
   createStarterPlanetWorkspace,
   isFixedTerrainBuilding,
   normalizeTerrainBoardGraph,
 } from '@/data/starterPlanet';
+import type { EngineEvent, EngineStateSnapshot } from '@/engine/protocol';
+import { KEEPALIVE_MAX_BYTES, uploadMySaveKeepalive } from '@/services/api/savesApi';
+import { EngineWorkerClient } from '@/services/engineClient';
 import {
   CURRENT_SCHEMA_VERSION,
   SAVE_APP_ID,
@@ -12,7 +15,12 @@ import {
   migrateAndValidateEnvelope,
   type WorkspaceSavePayload,
 } from '../schema';
-import { parseImportedSaveJson, serializeSaveEnvelope } from '../storage';
+import {
+  getActiveStorageKey,
+  parseImportedSaveJson,
+  serializeSaveEnvelope,
+  setActiveStorageUserId,
+} from '../storage';
 
 function samplePayload(): WorkspaceSavePayload {
   return {
@@ -278,5 +286,271 @@ describe('Persistence SaveEnvelope & Migration Pipeline', () => {
         'fluid_optics',
       );
     }
+  });
+
+  it('preserves engineState during v1 -> v2 migration for valid non-legacy factory boards', () => {
+    const v1WithEngineState = {
+      app: SAVE_APP_ID,
+      schemaVersion: 1,
+      createdAt: 1000,
+      updatedAt: 2000,
+      payload: {
+        boards: [{ id: 'board-1', code: '01', name: '母星', createdAt: 1000 }],
+        activeBoardId: 'board-1',
+        graphs: {
+          'board-1': {
+            nodes: [
+              {
+                id: 'n1',
+                type: 'factoryNode',
+                position: { x: 100, y: 100 },
+                data: {
+                  buildingId: 'arc_smelter',
+                  label: '电弧熔炉',
+                  enabled: true,
+                  stackCount: 2,
+                  recipeId: 'smelt_iron_ingot',
+                },
+              },
+            ],
+            edges: [],
+          },
+        },
+        engineState: {
+          tickCount: 900,
+          simTimeSec: 15,
+          savedAtMs: 2000,
+          speed: 1,
+          materials: { iron_ingot: 320 },
+          unlockedTechIds: ['basic_industry', 'thermal_power'],
+          activeTechId: 'fluid_optics',
+          researchQueue: ['fluid_optics'],
+          techProgress: { fluid_optics: { em_matrix: 45, energy_matrix: 0 } },
+          solarSails: 120,
+          nodeStates: {},
+        },
+      },
+    };
+
+    const result = migrateAndValidateEnvelope(v1WithEngineState);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.migratedFrom).toBe(1);
+      expect(result.envelope.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+      expect(result.envelope.payload.engineState).toBeDefined();
+      expect(result.envelope.payload.engineState?.solarSails).toBe(120);
+      expect(result.envelope.payload.engineState?.unlockedTechIds).toEqual([
+        'basic_industry',
+        'thermal_power',
+      ]);
+      expect(result.envelope.payload.engineState?.materials.iron_ingot).toBe(320);
+    }
+  });
+
+  it('rejects corrupted payloads where graphs is an array, board ids are invalid, or nodes/edges are malformed', () => {
+    const arrayGraphs = migrateAndValidateEnvelope({
+      app: SAVE_APP_ID,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      payload: {
+        boards: [{ id: 'board-1', code: '01', name: 'A', createdAt: 1 }],
+        activeBoardId: 'board-1',
+        graphs: [],
+      },
+    });
+    expect(arrayGraphs.ok).toBe(false);
+
+    const emptyBoardId = migrateAndValidateEnvelope({
+      app: SAVE_APP_ID,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      payload: {
+        boards: [{ id: '   ', code: '01', name: 'A', createdAt: 1 }],
+        activeBoardId: 'board-1',
+        graphs: { 'board-1': { nodes: [], edges: [] } },
+      },
+    });
+    expect(emptyBoardId.ok).toBe(false);
+
+    const malformedGraph = migrateAndValidateEnvelope({
+      app: SAVE_APP_ID,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      payload: {
+        boards: [{ id: 'board-1', code: '01', name: 'A', createdAt: 1 }],
+        activeBoardId: 'board-1',
+        graphs: { 'board-1': { nodes: 'not-an-array', edges: [] } },
+      },
+    });
+    expect(malformedGraph.ok).toBe(false);
+
+    const missingAllGraphs = migrateAndValidateEnvelope({
+      app: SAVE_APP_ID,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      payload: {
+        boards: [{ id: 'board-1', code: '01', name: 'A', createdAt: 1 }],
+        activeBoardId: 'board-1',
+        graphs: {},
+      },
+    });
+    expect(missingAllGraphs.ok).toBe(false);
+  });
+
+  it('isolates IndexedDB storage keys by active user id', () => {
+    setActiveStorageUserId(null);
+    expect(getActiveStorageKey()).toBe('dsp-studio:workspace:v3');
+
+    setActiveStorageUserId(42);
+    expect(getActiveStorageKey()).toBe('dsp-studio:workspace:v3:u:42');
+
+    setActiveStorageUserId('alice');
+    expect(getActiveStorageKey()).toBe('dsp-studio:workspace:v3:u:alice');
+
+    setActiveStorageUserId(null);
+    expect(getActiveStorageKey()).toBe('dsp-studio:workspace:v3');
+  });
+});
+
+describe('Keepalive payload guard & EngineWorkerClient sessionEpoch', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('skips keepalive upload when serialized UTF-8 payload exceeds 60 KiB and sends small saves safely', () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const summary = {
+      powerGenMW: 10,
+      powerReqMW: 5,
+      solarSails: 0,
+      dysonPowerMW: 0,
+      blueRate: 0,
+      redRate: 0,
+      techUnlocked: 1,
+      nodeCount: 1,
+      boardCount: 1,
+    };
+
+    const smallEnvelope = createSaveEnvelope(samplePayload(), 1000);
+    expect(uploadMySaveKeepalive(smallEnvelope, summary)).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const hugePayload = samplePayload();
+    hugePayload.graphs['board-1'].nodes = [
+      {
+        id: 'huge',
+        type: 'factoryNode',
+        position: { x: 0, y: 0 },
+        data: {
+          buildingId: 'arc_smelter',
+          label: 'X'.repeat(KEEPALIVE_MAX_BYTES + 1024),
+          enabled: true,
+          stackCount: 1,
+        },
+      },
+    ];
+    const hugeEnvelope = createSaveEnvelope(hugePayload, 1000);
+    expect(uploadMySaveKeepalive(hugeEnvelope, summary)).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('enforces monotonic sessionEpoch, drops stale worker events, tracks lastKnownEngineState, and resolves pending saves on dispose', async () => {
+    const posted: unknown[] = [];
+    const workerRef: {
+      onmessage: ((ev: MessageEvent<EngineEvent>) => void) | null;
+    } = { onmessage: null };
+    const terminateSpy = vi.fn();
+
+    class MockWorker {
+      set onmessage(fn: ((ev: MessageEvent<EngineEvent>) => void) | null) {
+        workerRef.onmessage = fn;
+      }
+      onerror: ((err: ErrorEvent) => void) | null = null;
+      postMessage(msg: unknown) {
+        posted.push(msg);
+      }
+      terminate() {
+        terminateSpy();
+      }
+    }
+
+    vi.stubGlobal('Worker', MockWorker);
+
+    const client = new EngineWorkerClient();
+    const received: EngineEvent[] = [];
+    client.subscribe((ev) => received.push(ev));
+    client.start();
+
+    const stateA: EngineStateSnapshot = {
+      tickCount: 100,
+      simTimeSec: 2,
+      savedAtMs: 1000,
+      speed: 1,
+      materials: { iron_ingot: 50 },
+      unlockedTechIds: ['basic_industry'],
+      activeTechId: null,
+      techProgress: {},
+      solarSails: 10,
+      nodeStates: {},
+    };
+
+    client.send({
+      type: 'INIT_SNAPSHOT',
+      snapshot: { activeBoardId: 'b1', nodes: [], edges: [] },
+      engineState: stateA,
+      speed: 1,
+    });
+    expect(client.getCurrentEpoch()).toBe(1);
+    expect(client.getLastKnownEngineState()).toEqual(stateA);
+    expect((posted[0] as { epoch?: number }).epoch).toBe(1);
+
+    client.send({
+      type: 'PATCH_GRAPH',
+      activeBoardId: 'b1',
+      nodes: [],
+      edges: [],
+      refundRemovedNodes: true,
+    });
+    expect((posted[1] as { epoch?: number }).epoch).toBe(1);
+
+    // Advance to epoch 2 without engineState -> cache resets to null
+    client.send({
+      type: 'INIT_SNAPSHOT',
+      snapshot: { activeBoardId: 'b1', nodes: [], edges: [] },
+      speed: 1,
+    });
+    expect(client.getCurrentEpoch()).toBe(2);
+    expect(client.getLastKnownEngineState()).toBeNull();
+
+    // Stale epoch 1 TECH_UNLOCKED must be dropped
+    workerRef.onmessage?.({
+      data: {
+        type: 'TECH_UNLOCKED',
+        epoch: 1,
+        notice: { techId: 'thermal_power', techName: '火力发电' },
+      },
+    } as MessageEvent<EngineEvent>);
+    expect(received).toHaveLength(0);
+
+    // Current epoch 2 SAVE_PAYLOAD_READY updates lastKnownEngineState & resolves pending request
+    const savePromise = client.requestSavePayload(5000);
+    const reqMsg = posted[posted.length - 1] as { requestId: string };
+    workerRef.onmessage?.({
+      data: {
+        type: 'SAVE_PAYLOAD_READY',
+        requestId: reqMsg.requestId,
+        epoch: 2,
+        payload: { ...stateA, tickCount: 222 },
+      },
+    } as MessageEvent<EngineEvent>);
+    const resolved = await savePromise;
+    expect(resolved?.tickCount).toBe(222);
+    expect(client.getLastKnownEngineState()?.tickCount).toBe(222);
+
+    // Pending save request must immediately resolve to null on dispose()
+    const danglingPromise = client.requestSavePayload(60_000);
+    client.dispose();
+    await expect(danglingPromise).resolves.toBeNull();
+    expect(terminateSpy).toHaveBeenCalledTimes(1);
+    expect(client.getLastKnownEngineState()).toBeNull();
   });
 });

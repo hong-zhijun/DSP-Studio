@@ -20,6 +20,7 @@ import {
   SOLID_ORE_IDS,
   STORAGE_SLOTS_PER_STACK,
   calcSlotHeadroom,
+  getStorageSlotsPerStack,
   type ItemId,
 } from '@/data/items';
 import {
@@ -41,6 +42,7 @@ import {
   getRequiredTechForRecipe,
   getUnlockedBuildings,
   getUnlockedRecipes,
+  isReceiverPhotonUnlocked,
   removeTechAndDependentsFromQueue,
   reorderResearchQueue,
   type TechId,
@@ -57,10 +59,12 @@ import {
 } from '@/services/persistence';
 import {
   canAffordMaterialCost,
+  computeGraphTotalBuildCost,
   computeNodeTotalBuildCost,
   computeSaveSummary,
   mergeMaterialCosts,
   negateMaterialCost,
+  registerBeforeLogoutHandler,
   scaleMaterialCost,
   useAuthStore,
   useGraphStore,
@@ -68,7 +72,10 @@ import {
   useRuntimeStore,
 } from '@/stores';
 import type {
+  BlueprintInternalEdge,
+  BlueprintInternalNode,
   BlueprintModuleSpec,
+  BlueprintPortMapping,
   EngineeringEdgeData,
   FactoryNodeData,
   NodeRotation,
@@ -418,6 +425,83 @@ export function tryMergeBeltOntoEdge(params: {
   return true;
 }
 
+function getBilledSegmentsForEdge(edge: Edge<EngineeringEdgeData>): number {
+  return edge.data?.billedSegments === 0
+    ? 0
+    : Math.max(1, edge.data?.billedSegments ?? 1);
+}
+
+function findLinkedTunnelChain(
+  edge: Edge<EngineeringEdgeData>,
+  nodes: readonly Node<FactoryNodeData>[],
+  edges: readonly Edge<EngineeringEdgeData>[],
+): {
+  edgeUg: Edge<EngineeringEdgeData>;
+  zeroBilledStubs: Edge<EngineeringEdgeData>[];
+} | null {
+  const srcNode = nodes.find((n) => n.id === edge.source);
+  const tgtNode = nodes.find((n) => n.id === edge.target);
+
+  let entryId: string | null = null;
+  let exitId: string | null = null;
+
+  if (
+    edge.data?.isUnderground &&
+    srcNode?.data.buildingId === 'underground_tunnel' &&
+    tgtNode?.data.buildingId === 'underground_tunnel'
+  ) {
+    entryId = srcNode.id;
+    exitId = tgtNode.id;
+  } else if (
+    edge.data?.billedSegments === 0 &&
+    tgtNode?.data.buildingId === 'underground_tunnel' &&
+    tgtNode.data.tunnelRole !== 'exit' &&
+    tgtNode.data.tunnelPairId
+  ) {
+    entryId = tgtNode.id;
+    exitId = tgtNode.data.tunnelPairId;
+  } else if (
+    edge.data?.billedSegments === 0 &&
+    srcNode?.data.buildingId === 'underground_tunnel' &&
+    srcNode.data.tunnelRole === 'exit' &&
+    srcNode.data.tunnelPairId
+  ) {
+    entryId = srcNode.data.tunnelPairId;
+    exitId = srcNode.id;
+  }
+
+  if (!entryId || !exitId) return null;
+
+  const edgeUg = edges.find(
+    (e) =>
+      e.data?.isUnderground &&
+      e.source === entryId &&
+      e.target === exitId,
+  );
+  if (!edgeUg) return null;
+
+  const zeroBilledStubs: Edge<EngineeringEdgeData>[] = [];
+  const edgeIn = edges.find(
+    (e) =>
+      !e.data?.isUnderground &&
+      e.target === entryId &&
+      (e.targetHandle ?? 'in-0') === 'in-0' &&
+      e.data?.billedSegments === 0,
+  );
+  if (edgeIn) zeroBilledStubs.push(edgeIn);
+
+  const edgeOut = edges.find(
+    (e) =>
+      !e.data?.isUnderground &&
+      e.source === exitId &&
+      (e.sourceHandle ?? 'out-0') === 'out-0' &&
+      e.data?.billedSegments === 0,
+  );
+  if (edgeOut) zeroBilledStubs.push(edgeOut);
+
+  return { edgeUg, zeroBilledStubs };
+}
+
 export function tryUpgradeEdgeBeltTier(
   edgeId: string,
   targetTier: BeltTier,
@@ -430,14 +514,11 @@ export function tryUpgradeEdgeBeltTier(
   const graphState = useGraphStore.getState();
   const activeGraph = graphState.graphs[graphState.activeBoardId];
   const edge = activeGraph?.edges.find((e) => e.id === edgeId);
-  if (!edge) return false;
+  if (!edge || !activeGraph) return false;
   if (edge.data?.isVeinCoupling) {
     toast.info('矿脉耦合连接不受传送带等级限制');
     return false;
   }
-
-  const currentTier: BeltTier = edge.data?.beltTier ?? 1;
-  if (currentTier === targetTier) return true;
 
   const runtimeGlobal = useRuntimeStore.getState().global;
   const maxUnlockedTier = getMaxBeltTier(runtimeGlobal.unlockedTechIds);
@@ -449,12 +530,77 @@ export function tryUpgradeEdgeBeltTier(
     return false;
   }
 
-  const segments = Math.max(1, edge.data?.billedSegments ?? 1);
-  const { spend, refund } = computeBeltTransitionDelta(
-    currentTier,
-    targetTier,
-    segments,
+  // If this edge is part of an underground tunnel pair chain, sync edgeIn / edgeUg / edgeOut
+  // atomically and bill ONLY edgeUg's billedSegments once.
+  const tunnelChain = findLinkedTunnelChain(
+    edge,
+    activeGraph.nodes,
+    activeGraph.edges,
   );
+  if (tunnelChain) {
+    const { edgeUg, zeroBilledStubs } = tunnelChain;
+    const ugCurrentTier: BeltTier = edgeUg.data?.beltTier ?? 1;
+    const allAlreadyAtTarget =
+      ugCurrentTier === targetTier &&
+      zeroBilledStubs.every((s) => (s.data?.beltTier ?? 1) === targetTier);
+    if (allAlreadyAtTarget) return true;
+
+    const ugSegments = getBilledSegmentsForEdge(edgeUg);
+    const { spend, refund } =
+      ugSegments > 0 && ugCurrentTier !== targetTier
+        ? computeBeltTransitionDelta(ugCurrentTier, targetTier, ugSegments)
+        : { spend: {}, refund: {} };
+
+    if (Object.keys(spend).length > 0) {
+      const afford = canAffordMaterialCost(runtimeGlobal.warehouse, spend, 1);
+      if (!afford.ok) {
+        toast.warning(`升级材料不足（${ugSegments} 组）`, {
+          description: `缺少：${formatMaterialSummary(afford.missing)}`,
+        });
+        return false;
+      }
+      applyMaterialDelta(negateMaterialCost(spend, 1));
+    }
+    if (Object.keys(refund).length > 0) {
+      applyMaterialDelta(refund);
+    }
+
+    const ugNextPaidCost =
+      ugSegments > 0 ? computeBeltBuildCost(targetTier, ugSegments) : {};
+    graphState.batchUpdateEdgeBeltTiers([
+      { edgeId: edgeUg.id, beltTier: targetTier, nextPaidCost: ugNextPaidCost },
+      ...zeroBilledStubs.map((stub) => ({
+        edgeId: stub.id,
+        beltTier: targetTier,
+        nextPaidCost: {},
+      })),
+    ]);
+
+    const spec = BELT_SPECS[targetTier];
+    const isUpgrade = targetTier >= ugCurrentTier;
+    const desc =
+      Object.keys(spend).length > 0
+        ? `同步隧道链路 · 消耗 (${ugSegments} 组)：${formatMaterialSummary(spend)}`
+        : Object.keys(refund).length > 0
+          ? `同步隧道链路 · 退还：${formatMaterialSummary(refund)}`
+          : '已同步地下隧道三段传送带等级';
+    toast.success(
+      isUpgrade
+        ? `已升级为 ${spec.name} (${spec.ratePerMin}/m)`
+        : `已降级为 ${spec.name} 并退还差价材料`,
+      { description: desc },
+    );
+    return true;
+  }
+
+  const currentTier: BeltTier = edge.data?.beltTier ?? 1;
+  if (currentTier === targetTier) return true;
+
+  const segments = getBilledSegmentsForEdge(edge);
+  const { spend, refund } =
+    segments > 0
+      ? computeBeltTransitionDelta(currentTier, targetTier, segments)
+      : { spend: {}, refund: {} };
 
   if (Object.keys(spend).length > 0) {
     const afford = canAffordMaterialCost(runtimeGlobal.warehouse, spend, 1);
@@ -471,7 +617,8 @@ export function tryUpgradeEdgeBeltTier(
     applyMaterialDelta(refund);
   }
 
-  const nextPaidCost = computeBeltBuildCost(targetTier, segments);
+  const nextPaidCost =
+    segments > 0 ? computeBeltBuildCost(targetTier, segments) : {};
   graphState.updateEdgeBeltTier(edgeId, targetTier, nextPaidCost);
 
   const spec = BELT_SPECS[targetTier];
@@ -481,9 +628,12 @@ export function tryUpgradeEdgeBeltTier(
       ? `已升级为 ${spec.name} (${spec.ratePerMin}/m)`
       : `已降级为 ${spec.name} 并退还差价材料`,
     {
-      description: isUpgrade
-        ? `消耗 (${segments} 组)：${formatMaterialSummary(spend)}`
-        : `退还：${formatMaterialSummary(refund)}`,
+      description:
+        segments === 0
+          ? '零计费附属传送带段已同步等级（无额外材料变动）'
+          : isUpgrade
+            ? `消耗 (${segments} 组)：${formatMaterialSummary(spend)}`
+            : `退还：${formatMaterialSummary(refund)}`,
     },
   );
   return true;
@@ -553,6 +703,126 @@ export function demolishEdgesWithRefund(edgeIds: readonly string[]): boolean {
   return true;
 }
 
+function validateNodeTechAccess(
+  data: FactoryNodeData,
+  unlockedTechIds: readonly TechId[],
+): { ok: true; clampedStack: number } | { ok: false; title: string; description: string } {
+  const unlockedBuildings = getUnlockedBuildings(unlockedTechIds);
+  if (!unlockedBuildings.has(data.buildingId)) {
+    const reqTech = getRequiredTechForBuilding(data.buildingId);
+    return {
+      ok: false,
+      title: '包含尚未解锁的建筑',
+      description: reqTech
+        ? `请先研究科技：${reqTech.name}`
+        : `建筑 [${BUILDINGS_BY_ID[data.buildingId]?.code ?? data.buildingId}] 尚未解锁。`,
+    };
+  }
+
+  if (data.recipeId) {
+    const unlockedRecipes = getUnlockedRecipes(unlockedTechIds);
+    if (!RECIPES_BY_ID[data.recipeId] || !unlockedRecipes.has(data.recipeId)) {
+      const reqTech = getRequiredTechForRecipe(data.recipeId);
+      return {
+        ok: false,
+        title: '包含尚未解锁的合成配方',
+        description: reqTech
+          ? `请先研究科技：${reqTech.name}`
+          : `配方 ${data.recipeId} 尚未解锁。`,
+      };
+    }
+  }
+
+  if (
+    data.buildingId === 'ray_receiver' &&
+    data.receiverMode === 'photon' &&
+    !isReceiverPhotonUnlocked(unlockedTechIds)
+  ) {
+    return {
+      ok: false,
+      title: '临界光子模式尚未解锁',
+      description: '请先研究科技：引力矩阵与狄拉克逆变。',
+    };
+  }
+
+  const maxStack = getMaxStackCount(data.buildingId, unlockedTechIds);
+  const clampedStack = Math.max(
+    1,
+    Math.min(maxStack, Math.floor(Number(data.stackCount) || 1)),
+  );
+  return { ok: true, clampedStack };
+}
+
+function validateAndAdaptBlueprintForTech(
+  rawBlueprint: BlueprintModuleSpec,
+  unlockedTechIds: readonly TechId[],
+): { ok: true; spec: BlueprintModuleSpec } | { ok: false; title: string; description: string } {
+  const sanitized = sanitizeAndRecomputeBlueprint(rawBlueprint, {
+    preserveTemplateId: true,
+  });
+  if (!sanitized.ok) {
+    return {
+      ok: false,
+      title: '蓝图校验失败',
+      description: sanitized.error,
+    };
+  }
+
+  const maxBeltTier = getMaxBeltTier(unlockedTechIds);
+  const adaptedNodes: BlueprintInternalNode[] = [];
+  let recomputedCost: MaterialCost = {};
+  let recomputedPowerKw = 0;
+
+  for (const inner of sanitized.spec.internalNodes) {
+    const check = validateNodeTechAccess(inner.data, unlockedTechIds);
+    if (!check.ok) {
+      return check;
+    }
+    const nextData: FactoryNodeData = {
+      ...inner.data,
+      stackCount: check.clampedStack,
+    };
+    const def = BUILDINGS_BY_ID[nextData.buildingId];
+    recomputedPowerKw += def.powerKw * check.clampedStack;
+    recomputedCost = mergeMaterialCosts(
+      recomputedCost,
+      computeNodeTotalBuildCost(nextData),
+    );
+    adaptedNodes.push({
+      ...inner,
+      data: nextData,
+    });
+  }
+
+  const adaptedEdges: BlueprintInternalEdge[] = sanitized.spec.internalEdges.map(
+    (ie) => {
+      const clampedTier = Math.min(ie.beltTier ?? 1, maxBeltTier) as BeltTier;
+      const segs =
+        ie.billedSegments === 0 ? 0 : Math.max(1, ie.billedSegments ?? 1);
+      const paidCost =
+        segs > 0 ? computeBeltBuildCost(clampedTier, segs) : {};
+      recomputedCost = mergeMaterialCosts(recomputedCost, paidCost);
+      return {
+        ...ie,
+        beltTier: clampedTier,
+        billedSegments: segs,
+        paidCost,
+      };
+    },
+  );
+
+  return {
+    ok: true,
+    spec: {
+      ...sanitized.spec,
+      internalNodes: adaptedNodes,
+      internalEdges: adaptedEdges,
+      buildCost: recomputedCost,
+      totalBasePowerKw: recomputedPowerKw,
+    },
+  };
+}
+
 export function tryPlaceBlueprint(
   blueprint: BlueprintModuleSpec,
   position?: { x: number; y: number },
@@ -581,7 +851,21 @@ export function tryPlaceBlueprint(
   }
 
   const runtimeGlobal = useRuntimeStore.getState().global;
-  const afford = canAffordMaterialCost(runtimeGlobal.warehouse, blueprint.buildCost, 1);
+  const adapted = validateAndAdaptBlueprintForTech(
+    blueprint,
+    runtimeGlobal.unlockedTechIds,
+  );
+  if (!adapted.ok) {
+    toast.warning(adapted.title, { description: adapted.description });
+    return false;
+  }
+
+  const finalSpec = adapted.spec;
+  const afford = canAffordMaterialCost(
+    runtimeGlobal.warehouse,
+    finalSpec.buildCost,
+    1,
+  );
   if (!afford.ok) {
     toast.warning('封装子模块建材不足', {
       description: `缺少：${formatMaterialSummary(afford.missing)}`,
@@ -589,10 +873,10 @@ export function tryPlaceBlueprint(
     return false;
   }
 
-  applyMaterialDelta(negateMaterialCost(blueprint.buildCost, 1));
-  const node = useGraphStore.getState().addBlueprintNode(blueprint, position);
+  applyMaterialDelta(negateMaterialCost(finalSpec.buildCost, 1));
+  const node = useGraphStore.getState().addBlueprintNode(finalSpec, position);
   toast.success('已放置封装子模块', {
-    description: `[${blueprint.code}] ${node.data.label}`,
+    description: `[${finalSpec.code}] ${node.data.label}`,
   });
   return true;
 }
@@ -623,13 +907,29 @@ export function tryDuplicateNode(nodeId: string): boolean {
       y: original.position.y + 80,
     });
   }
+  if (original.data.buildingId === 'blueprint_module' && original.data.blueprint) {
+    return tryPlaceBlueprint(original.data.blueprint, {
+      x: original.position.x + 40,
+      y: original.position.y + 40,
+    });
+  }
 
-  const cost = computeNodeTotalBuildCost(original.data);
-  const afford = canAffordMaterialCost(
-    useRuntimeStore.getState().global.warehouse,
-    cost,
-    1,
+  const runtimeGlobal = useRuntimeStore.getState().global;
+  const techCheck = validateNodeTechAccess(
+    original.data,
+    runtimeGlobal.unlockedTechIds,
   );
+  if (!techCheck.ok) {
+    toast.warning(techCheck.title, { description: techCheck.description });
+    return false;
+  }
+
+  const effectiveData: FactoryNodeData = {
+    ...original.data,
+    stackCount: techCheck.clampedStack,
+  };
+  const cost = computeNodeTotalBuildCost(effectiveData);
+  const afford = canAffordMaterialCost(runtimeGlobal.warehouse, cost, 1);
   if (!afford.ok) {
     toast.warning('工程建材不足，无法复制', {
       description: `缺少：${formatMaterialSummary(afford.missing)}`,
@@ -637,9 +937,14 @@ export function tryDuplicateNode(nodeId: string): boolean {
     return false;
   }
 
-  applyMaterialDelta(negateMaterialCost(cost, 1));
   const clone = graphState.duplicateNode(nodeId);
   if (clone) {
+    if (clone.data.stackCount !== techCheck.clampedStack) {
+      useGraphStore
+        .getState()
+        .updateNodeData(clone.id, { stackCount: techCheck.clampedStack });
+    }
+    applyMaterialDelta(negateMaterialCost(cost, 1));
     toast.success('已复制节点', { description: clone.data.label });
     return true;
   }
@@ -657,7 +962,8 @@ export function tryChangeNodeStackCount(
   const node = activeGraph?.nodes.find((n) => n.id === nodeId);
   if (!node) return false;
 
-  const runtimeGlobal = useRuntimeStore.getState().global;
+  const runtimeState = useRuntimeStore.getState();
+  const runtimeGlobal = runtimeState.global;
   const maxStack = getMaxStackCount(
     node.data.buildingId,
     runtimeGlobal.unlockedTechIds,
@@ -665,6 +971,23 @@ export function tryChangeNodeStackCount(
   const clamped = Math.max(1, Math.min(maxStack, Math.round(targetStack)));
   const diff = clamped - (node.data.stackCount || 1);
   if (diff === 0) return true;
+
+  if (
+    diff < 0 &&
+    (node.data.buildingId === 'storage_mk1' ||
+      node.data.buildingId === 'storage_mk2' ||
+      node.data.buildingId === 'fluid_tank')
+  ) {
+    const usedSlots = runtimeState.nodesById[nodeId]?.storageUsedSlots ?? 0;
+    const nextSlotLimit =
+      getStorageSlotsPerStack(node.data.buildingId) * clamped;
+    if (usedSlots > nextSlotLimit) {
+      toast.warning('当前存货格数超出目标层数上限，请先转移仓内货物', {
+        description: `当前已用 ${usedSlots} 格，降至 ${clamped} 层后上限为 ${nextSlotLimit} 格。`,
+      });
+      return false;
+    }
+  }
 
   const def = BUILDINGS_BY_ID[node.data.buildingId];
   if (diff > 0) {
@@ -814,45 +1137,73 @@ export function tryPasteCopiedNodes(): boolean {
   }
 
   const runtimeGlobal = useRuntimeStore.getState().global;
-  const unlocked = getUnlockedBuildings(runtimeGlobal.unlockedTechIds);
   const maxBeltTier = getMaxBeltTier(runtimeGlobal.unlockedTechIds);
+  const normalizedNodes: Node<FactoryNodeData>[] = [];
 
   for (const n of graphClipboard.nodes) {
     if (!checkPlanetPlacementRule(n.data.buildingId)) {
       return false;
     }
-    if (
-      n.data.buildingId === 'blueprint_module' &&
-      n.data.blueprint?.internalNodes.some(
-        (inner) => inner.data.buildingId === 'orbital_collector',
-      ) &&
-      !isActiveBoardGasGiant()
-    ) {
-      toast.warning('轨道采集器仅可部署于 [04] 环带气态巨星');
-      return false;
-    }
-    if (!unlocked.has(n.data.buildingId)) {
-      const reqTech = getRequiredTechForBuilding(n.data.buildingId);
-      toast.warning('无法粘贴未解锁建筑', {
-        description: reqTech
-          ? `请先研究科技：${reqTech.name}`
-          : `建筑 [${BUILDINGS_BY_ID[n.data.buildingId]?.code ?? n.data.buildingId}] 尚未解锁`,
+    if (n.data.buildingId === 'blueprint_module') {
+      if (
+        n.data.blueprint?.internalNodes.some(
+          (inner) => inner.data.buildingId === 'orbital_collector',
+        ) &&
+        !isActiveBoardGasGiant()
+      ) {
+        toast.warning('轨道采集器仅可部署于 [04] 环带气态巨星');
+        return false;
+      }
+      if (!n.data.blueprint) {
+        toast.warning('剪贴板中的蓝图节点数据不完整');
+        return false;
+      }
+      const adaptedBp = validateAndAdaptBlueprintForTech(
+        n.data.blueprint,
+        runtimeGlobal.unlockedTechIds,
+      );
+      if (!adaptedBp.ok) {
+        toast.warning(adaptedBp.title, { description: adaptedBp.description });
+        return false;
+      }
+      normalizedNodes.push({
+        ...n,
+        data: {
+          ...n.data,
+          stackCount: 1,
+          blueprint: adaptedBp.spec,
+        },
       });
+      continue;
+    }
+
+    const techCheck = validateNodeTechAccess(
+      n.data,
+      runtimeGlobal.unlockedTechIds,
+    );
+    if (!techCheck.ok) {
+      toast.warning(techCheck.title, { description: techCheck.description });
       return false;
     }
+    normalizedNodes.push({
+      ...n,
+      data: {
+        ...n.data,
+        stackCount: techCheck.clampedStack,
+      },
+    });
   }
 
   const normalizedEdges: Edge<EngineeringEdgeData>[] = graphClipboard.edges.map(
     (e) => {
       const origTier = e.data?.beltTier ?? 1;
       const clampedTier = Math.min(origTier, maxBeltTier) as BeltTier;
-      const segs = e.data?.billedSegments ?? 1;
+      const segs =
+        e.data?.billedSegments === 0
+          ? 0
+          : Math.max(1, e.data?.billedSegments ?? 1);
       const paidCost =
-        clampedTier === origTier && e.data?.paidCost
-          ? e.data.paidCost
-          : segs > 0
-            ? computeBeltBuildCost(clampedTier, segs)
-            : {};
+        segs > 0 ? computeBeltBuildCost(clampedTier, segs) : {};
       return {
         ...e,
         data: {
@@ -866,7 +1217,7 @@ export function tryPasteCopiedNodes(): boolean {
   );
 
   const totalCost = mergeMaterialCosts(
-    ...graphClipboard.nodes.map((n) => computeNodeTotalBuildCost(n.data)),
+    ...normalizedNodes.map((n) => computeNodeTotalBuildCost(n.data)),
     ...normalizedEdges.map((e) => e.data?.paidCost),
   );
 
@@ -886,7 +1237,7 @@ export function tryPasteCopiedNodes(): boolean {
 
   const result = useGraphStore
     .getState()
-    .pasteNodesAndEdges(graphClipboard.nodes, normalizedEdges, offset);
+    .pasteNodesAndEdges(normalizedNodes, normalizedEdges, offset);
   applyMaterialDelta(negateMaterialCost(totalCost, 1));
 
   toast.success('已粘贴节点', {
@@ -1080,6 +1431,7 @@ export function enqueueResearchTech(
     global.unlockedTechIds,
     mode,
   );
+  useRuntimeStore.getState().applyOptimisticResearchQueue(res.nextQueue);
   engineClient.send({ type: 'ENQUEUE_TECH', techId, mode });
 
   const addedPrereqs = res.addedTechIds.filter((id) => id !== techId);
@@ -1159,6 +1511,7 @@ export function removeResearchQueueTech(techId: TechId): void {
   );
   if (res.removedTechIds.length === 0) return;
 
+  useRuntimeStore.getState().applyOptimisticResearchQueue(res.nextQueue);
   engineClient.send({ type: 'REMOVE_TECH_FROM_QUEUE', techId });
 
   const targetName = TECH_BY_ID[techId]?.name ?? techId;
@@ -1196,6 +1549,7 @@ export function reorderResearchQueueTech(
     return;
   }
 
+  useRuntimeStore.getState().applyOptimisticResearchQueue(res.nextQueue);
   engineClient.send({ type: 'REORDER_RESEARCH_QUEUE', techId, direction });
 
   if (direction === 'top') {
@@ -1214,6 +1568,7 @@ export function clearResearchQueue(): void {
     return;
   }
   if (useRuntimeStore.getState().global.researchQueue.length === 0) return;
+  useRuntimeStore.getState().applyOptimisticResearchQueue([]);
   engineClient.send({ type: 'CLEAR_RESEARCH_QUEUE' });
   toast.info('已清空科研队列');
 }
@@ -1226,9 +1581,18 @@ export async function syncSaveToCloudNow(silent = false): Promise<boolean> {
 
   auth.setCloudSyncStatus('syncing');
   try {
-    const engineState = await engineClient.requestSavePayload(1200);
+    const engineState =
+      (await engineClient.requestSavePayload(1200)) ??
+      engineClient.getLastKnownEngineState();
+    if (!engineState) {
+      auth.setCloudSyncStatus('error');
+      if (!silent) {
+        toast.error('获取仿真引擎状态超时，已中止云端同步以防存档残缺，请稍后重试');
+      }
+      return false;
+    }
     const graphState = useGraphStore.getState();
-    const payload = graphState.toSavePayload(engineState ?? undefined);
+    const payload = graphState.toSavePayload(engineState);
     const envelope = createSaveEnvelope(payload, graphState.createdAt);
     const summary = computeSaveSummary(
       graphState.boards,
@@ -1276,27 +1640,39 @@ export async function visitNeighborPlanet(username: string): Promise<boolean> {
     let ownBackup = auth.visitorMode.ownBackup;
     if (!auth.visitorMode.active) {
       // Back up our current factory + engine state before switching
-      const ownEngineState = await engineClient.requestSavePayload(1200);
+      const ownEngineState =
+        (await engineClient.requestSavePayload(1200)) ??
+        engineClient.getLastKnownEngineState();
+      if (!ownEngineState) {
+        toast.error('获取当前母星仿真状态超时，已取消观摩以防丢档，请稍后重试');
+        return false;
+      }
       const ownGraph = useGraphStore.getState();
-      const ownPayload = ownGraph.toSavePayload(ownEngineState ?? undefined);
+      const ownPayload = ownGraph.toSavePayload(ownEngineState);
       ownBackup = createSaveEnvelope(ownPayload, ownGraph.createdAt);
       // Persist locally as safety net
-      await saveWorkspaceToIndexedDB(ownPayload, ownGraph.createdAt).catch(() => undefined);
+      await saveWorkspaceToIndexedDB(ownPayload, ownGraph.createdAt).catch(
+        () => undefined,
+      );
     }
 
     if (!ownBackup) return false;
 
-    auth.enterVisitorMode({
-      ownerUsername: res.owner.username,
-      ownerCreatedAt: res.owner.createdAt,
-      snapshotUpdatedAt: res.save.updatedAt,
-      ownBackup,
+    engineClient.withSuppressedGraphPatch(() => {
+      auth.enterVisitorMode({
+        ownerUsername: res.owner.username,
+        ownerCreatedAt: res.owner.createdAt,
+        snapshotUpdatedAt: res.save!.updatedAt,
+        ownBackup: ownBackup!,
+      });
+
+      useGraphStore.getState().hydrateFromSave(parsed.envelope.payload, {
+        createdAt: parsed.envelope.createdAt,
+        updatedAt: parsed.envelope.updatedAt,
+      });
     });
 
-    useGraphStore.getState().hydrateFromSave(parsed.envelope.payload, {
-      createdAt: parsed.envelope.createdAt,
-      updatedAt: parsed.envelope.updatedAt,
-    });
+    useRuntimeStore.getState().resetRuntime();
 
     engineClient.send({
       type: 'INIT_SNAPSHOT',
@@ -1320,42 +1696,46 @@ export async function visitNeighborPlanet(username: string): Promise<boolean> {
 }
 
 export function returnToOwnPlanet(): void {
-  const backup = useAuthStore.getState().exitVisitorMode();
+  const backup = useAuthStore.getState().visitorMode.ownBackup;
   if (!backup) return;
 
-  useGraphStore.getState().hydrateFromSave(backup.payload, {
-    createdAt: backup.createdAt,
-    updatedAt: backup.updatedAt,
+  let mergedCount = 0;
+
+  engineClient.withSuppressedGraphPatch(() => {
+    useGraphStore.getState().hydrateFromSave(backup.payload, {
+      createdAt: backup.createdAt,
+      updatedAt: backup.updatedAt,
+    });
+
+    // Merge any cross-planet copied blueprints stashed in localStorage during neighbor visit
+    try {
+      const raw = window.localStorage.getItem(COPIED_BLUEPRINTS_STORAGE_KEY);
+      if (raw) {
+        const parsed: unknown = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const validBlueprints: BlueprintModuleSpec[] = [];
+          for (const item of parsed) {
+            const sanitized = sanitizeAndRecomputeBlueprint(item, {
+              preserveTemplateId: true,
+            });
+            if (sanitized.ok) {
+              validBlueprints.push(sanitized.spec);
+            }
+          }
+          if (validBlueprints.length > 0) {
+            mergedCount = useGraphStore
+              .getState()
+              .mergeSavedBlueprints(validBlueprints);
+          }
+        }
+        window.localStorage.removeItem(COPIED_BLUEPRINTS_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore malformed localStorage cache
+    }
   });
 
-  // Merge any cross-planet copied blueprints stashed in localStorage during neighbor visit
-  let mergedCount = 0;
-  try {
-    const raw = window.localStorage.getItem(COPIED_BLUEPRINTS_STORAGE_KEY);
-    if (raw) {
-      const parsed: unknown = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        const validBlueprints = parsed.filter(
-          (item): item is BlueprintModuleSpec =>
-            Boolean(
-              item &&
-                typeof item === 'object' &&
-                typeof (item as BlueprintModuleSpec).templateId === 'string' &&
-                typeof (item as BlueprintModuleSpec).name === 'string' &&
-                Array.isArray((item as BlueprintModuleSpec).internalNodes),
-            ),
-        );
-        if (validBlueprints.length > 0) {
-          mergedCount = useGraphStore
-            .getState()
-            .mergeSavedBlueprints(validBlueprints);
-        }
-      }
-      window.localStorage.removeItem(COPIED_BLUEPRINTS_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore malformed localStorage cache
-  }
+  useRuntimeStore.getState().resetRuntime();
 
   engineClient.send({
     type: 'INIT_SNAPSHOT',
@@ -1364,6 +1744,13 @@ export function returnToOwnPlanet(): void {
     speed: usePreferencesStore.getState().simulationSpeed,
     nowMs: Date.now(),
   });
+
+  // Switch off visitor mode ONLY AFTER graph hydrate + new epoch INIT_SNAPSHOT + runtime reset
+  useAuthStore.getState().exitVisitorMode();
+
+  if (mergedCount > 0) {
+    engineClient.markPersistenceDirty();
+  }
 
   toast.success('已返回我的母星', {
     description:
@@ -1745,13 +2132,38 @@ export function tryBatchUpgradeSelectedBelts(): number {
   );
 
   if (fullAfford.ok) {
+    const batchUpdatesMap = new Map<
+      string,
+      { edgeId: string; beltTier: BeltTier; nextPaidCost: MaterialCost }
+    >();
     for (const item of belts) {
       const nextPaidCost =
         item.segments > 0
           ? computeBeltBuildCost(beltTargetTier, item.segments)
           : {};
-      graphState.updateEdgeBeltTier(item.edge.id, beltTargetTier, nextPaidCost);
+      batchUpdatesMap.set(item.edge.id, {
+        edgeId: item.edge.id,
+        beltTier: beltTargetTier,
+        nextPaidCost,
+      });
+      const chain = findLinkedTunnelChain(
+        item.edge,
+        activeGraph.nodes,
+        activeGraph.edges,
+      );
+      if (chain) {
+        for (const stub of chain.zeroBilledStubs) {
+          if (!batchUpdatesMap.has(stub.id)) {
+            batchUpdatesMap.set(stub.id, {
+              edgeId: stub.id,
+              beltTier: beltTargetTier,
+              nextPaidCost: {},
+            });
+          }
+        }
+      }
     }
+    graphState.batchUpdateEdgeBeltTiers(Array.from(batchUpdatesMap.values()));
     applyMaterialDelta(buildNetMaterialDeltas(totalNet.spend, totalNet.refund));
 
     const spec = BELT_SPECS[beltTargetTier];
@@ -1768,9 +2180,13 @@ export function tryBatchUpgradeSelectedBelts(): number {
     return belts.length;
   }
 
-  // Partial settlement in order
+  // Partial settlement in order (committed atomically in one store mutation)
   const simPool: Partial<Record<ItemId, number>> = { ...runtimeGlobal.warehouse };
   const appliedTransitions: Array<{ spend: MaterialCost; refund: MaterialCost }> = [];
+  const partialUpdatesMap = new Map<
+    string,
+    { edgeId: string; beltTier: BeltTier; nextPaidCost: MaterialCost }
+  >();
   let upgradedCount = 0;
   let skippedCount = 0;
 
@@ -1791,7 +2207,27 @@ export function tryBatchUpgradeSelectedBelts(): number {
       item.segments > 0
         ? computeBeltBuildCost(beltTargetTier, item.segments)
         : {};
-    graphState.updateEdgeBeltTier(item.edge.id, beltTargetTier, nextPaidCost);
+    partialUpdatesMap.set(item.edge.id, {
+      edgeId: item.edge.id,
+      beltTier: beltTargetTier,
+      nextPaidCost,
+    });
+    const chain = findLinkedTunnelChain(
+      item.edge,
+      activeGraph.nodes,
+      activeGraph.edges,
+    );
+    if (chain) {
+      for (const stub of chain.zeroBilledStubs) {
+        if (!partialUpdatesMap.has(stub.id)) {
+          partialUpdatesMap.set(stub.id, {
+            edgeId: stub.id,
+            beltTier: beltTargetTier,
+            nextPaidCost: {},
+          });
+        }
+      }
+    }
     appliedTransitions.push(item);
     upgradedCount += 1;
   }
@@ -1803,6 +2239,7 @@ export function tryBatchUpgradeSelectedBelts(): number {
     return 0;
   }
 
+  graphState.batchUpdateEdgeBeltTiers(Array.from(partialUpdatesMap.values()));
   const appliedNet = aggregateNetTransitions(appliedTransitions);
   applyMaterialDelta(buildNetMaterialDeltas(appliedNet.spend, appliedNet.refund));
   toast.warning(
@@ -1846,10 +2283,13 @@ export function tryBatchUpgradeSelectedBuildings(): number {
   );
 
   if (fullAfford.ok) {
-    for (const item of buildings) {
-      const dataPatch = buildStorageUpgradeDataPatch(item.node, item.targetId);
-      graphState.upgradeNodeBuilding(item.node.id, item.targetId, dataPatch);
-    }
+    graphState.batchUpgradeNodeBuildings(
+      buildings.map((item) => ({
+        nodeId: item.node.id,
+        targetBuildingId: item.targetId,
+        dataPatch: buildStorageUpgradeDataPatch(item.node, item.targetId),
+      })),
+    );
     applyMaterialDelta(buildNetMaterialDeltas(totalNet.spend, totalNet.refund));
 
     const parts: string[] = [];
@@ -1866,9 +2306,14 @@ export function tryBatchUpgradeSelectedBuildings(): number {
     return buildings.length;
   }
 
-  // Partial settlement in order
+  // Partial settlement in order (committed atomically in one store mutation)
   const simPool: Partial<Record<ItemId, number>> = { ...runtimeGlobal.warehouse };
   const appliedTransitions: Array<{ spend: MaterialCost; refund: MaterialCost }> = [];
+  const partialUpdates: Array<{
+    nodeId: string;
+    targetBuildingId: BuildingId;
+    dataPatch?: Partial<FactoryNodeData>;
+  }> = [];
   let upgradedCount = 0;
   let skippedCount = 0;
 
@@ -1885,8 +2330,11 @@ export function tryBatchUpgradeSelectedBuildings(): number {
         simPool[key] = Math.max(0, (simPool[key] ?? 0) + delta);
       }
     }
-    const dataPatch = buildStorageUpgradeDataPatch(item.node, item.targetId);
-    graphState.upgradeNodeBuilding(item.node.id, item.targetId, dataPatch);
+    partialUpdates.push({
+      nodeId: item.node.id,
+      targetBuildingId: item.targetId,
+      dataPatch: buildStorageUpgradeDataPatch(item.node, item.targetId),
+    });
     appliedTransitions.push(item);
     upgradedCount += 1;
   }
@@ -1898,6 +2346,7 @@ export function tryBatchUpgradeSelectedBuildings(): number {
     return 0;
   }
 
+  graphState.batchUpgradeNodeBuildings(partialUpdates);
   const appliedNet = aggregateNetTransitions(appliedTransitions);
   applyMaterialDelta(buildNetMaterialDeltas(appliedNet.spend, appliedNet.refund));
   toast.warning(
@@ -1917,6 +2366,89 @@ export function tryUpdateNodeConfig(
     toast.warning('只读观摩模式禁止修改节点配置');
     return false;
   }
+
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId];
+  const node = activeGraph?.nodes.find((n) => n.id === nodeId);
+  if (!activeGraph || !node) return false;
+
+  const unlockedTechIds = useRuntimeStore.getState().global.unlockedTechIds;
+
+  if (patch.recipeId !== undefined) {
+    const unlockedRecipes = getUnlockedRecipes(unlockedTechIds);
+    if (!RECIPES_BY_ID[patch.recipeId] || !unlockedRecipes.has(patch.recipeId)) {
+      const reqTech = getRequiredTechForRecipe(patch.recipeId);
+      toast.warning('该配方尚未解锁', {
+        description: reqTech
+          ? `请先研究科技：${reqTech.name}`
+          : '请先解锁对应前置科技。',
+      });
+      return false;
+    }
+  }
+
+  if (
+    patch.receiverMode === 'photon' &&
+    !isReceiverPhotonUnlocked(unlockedTechIds)
+  ) {
+    toast.warning('临界光子模式尚未解锁', {
+      description: '请先研究科技：引力矩阵与狄拉克逆变。',
+    });
+    return false;
+  }
+
+  const nextData: FactoryNodeData = { ...node.data, ...patch };
+  const nextPorts = getNodePorts(nextData);
+  const nextInMap = new Map(nextPorts.inputs.map((p) => [p.id, p]));
+  const nextOutMap = new Map(nextPorts.outputs.map((p) => [p.id, p]));
+  const simulatedNodes = activeGraph.nodes.map((n) =>
+    n.id === nodeId ? { ...n, data: nextData } : n,
+  );
+
+  const invalidatedEdgeIds: string[] = [];
+  for (const edge of activeGraph.edges) {
+    if (edge.target !== nodeId && edge.source !== nodeId) continue;
+
+    if (edge.target === nodeId) {
+      const handle = edge.targetHandle ?? 'in-0';
+      if (!nextInMap.has(handle)) {
+        invalidatedEdgeIds.push(edge.id);
+        continue;
+      }
+    }
+    if (edge.source === nodeId) {
+      const handle = edge.sourceHandle ?? 'out-0';
+      if (!nextOutMap.has(handle)) {
+        invalidatedEdgeIds.push(edge.id);
+        continue;
+      }
+    }
+
+    const otherEdges = activeGraph.edges.filter((other) => other.id !== edge.id);
+    const check = validateConnection(
+      {
+        source: edge.source,
+        sourceHandle: edge.sourceHandle,
+        target: edge.target,
+        targetHandle: edge.targetHandle,
+      },
+      simulatedNodes,
+      otherEdges,
+    );
+    if (!check.valid) {
+      invalidatedEdgeIds.push(edge.id);
+    }
+  }
+
+  if (invalidatedEdgeIds.length > 0) {
+    const refund = graphState.deleteEdgesBatch(invalidatedEdgeIds);
+    applyMaterialDelta(refund);
+    const refundSummary = formatMaterialSummary(refund);
+    toast.info(`已自动拆除 ${invalidatedEdgeIds.length} 条不兼容传送带并退还材料`, {
+      description: refundSummary ? `退还：${refundSummary}` : undefined,
+    });
+  }
+
   useGraphStore.getState().updateNodeData(nodeId, patch);
   return true;
 }
@@ -1929,21 +2461,30 @@ export function tryBatchRotateNodes(
   const graphState = useGraphStore.getState();
   const activeGraph = graphState.graphs[graphState.activeBoardId];
   if (!activeGraph || nodeIds.length === 0) return 0;
-  let count = 0;
-  for (const id of nodeIds) {
-    const n = activeGraph.nodes.find((item) => item.id === id);
-    if (!n) continue;
-    const prevRot = (n.data.rotation ?? 0) as NodeRotation;
-    const nextRot = (((prevRot + (stepClockwise ? 90 : 270)) % 360) as NodeRotation);
-    graphState.updateNodeData(id, { rotation: nextRot });
-    count += 1;
-  }
-  return count;
+
+  const targetSet = new Set(nodeIds);
+  const validIds = activeGraph.nodes
+    .filter((n) => targetSet.has(n.id))
+    .map((n) => n.id);
+  if (validIds.length === 0) return 0;
+
+  graphState.pushHistorySnapshot();
+  return graphState.batchRotateNodes(validIds, stepClockwise);
 }
 
 export function demolishBoardWithRefund(boardId: string): boolean {
-  if (useAuthStore.getState().visitorMode.active) return false;
-  useGraphStore.getState().removeBoard(boardId);
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止拆除扩展画布');
+    return false;
+  }
+  const graphState = useGraphStore.getState();
+  if (graphState.boards.length <= 1) return false;
+  const targetGraph = graphState.graphs[boardId];
+  if (!targetGraph) return false;
+
+  const refund = computeGraphTotalBuildCost(targetGraph);
+  graphState.removeBoard(boardId);
+  applyMaterialDelta(refund);
   return true;
 }
 
@@ -1951,8 +2492,10 @@ export async function rehydrateWorkspaceFromSave(
   payload: WorkspaceSavePayload,
   meta?: { createdAt?: number; updatedAt?: number },
 ): Promise<void> {
-  useGraphStore.getState().hydrateFromSave(payload, meta);
-  await saveWorkspaceToIndexedDB(payload, meta?.createdAt);
+  engineClient.withSuppressedGraphPatch(() => {
+    useGraphStore.getState().hydrateFromSave(payload, meta);
+  });
+  useRuntimeStore.getState().resetRuntime();
   engineClient.send({
     type: 'INIT_SNAPSHOT',
     snapshot: useGraphStore.getState().toEngineSnapshot(),
@@ -1960,24 +2503,55 @@ export async function rehydrateWorkspaceFromSave(
     speed: usePreferencesStore.getState().simulationSpeed,
     nowMs: Date.now(),
   });
+
+  let finalEngineState = payload.engineState;
+  if (!finalEngineState) {
+    finalEngineState =
+      (await engineClient.requestSavePayload(1000)) ??
+      engineClient.getLastKnownEngineState() ??
+      undefined;
+  }
+  if (finalEngineState) {
+    const graphState = useGraphStore.getState();
+    const payloadToPersist = graphState.toSavePayload(finalEngineState);
+    await saveWorkspaceToIndexedDB(
+      payloadToPersist,
+      meta?.createdAt ?? graphState.createdAt,
+    );
+  }
+  engineClient.markPersistenceDirty();
 }
 
 export async function resetWorkspaceToStarterPlanet(): Promise<void> {
   if (useAuthStore.getState().visitorMode.active) return;
   await clearWorkspaceFromIndexedDB();
-  useGraphStore.getState().resetStarterPlanet();
+  engineClient.withSuppressedGraphPatch(() => {
+    useGraphStore.getState().resetStarterPlanet();
+  });
   usePreferencesStore.getState().setSimulationSpeed(1);
+  useRuntimeStore.getState().resetRuntime();
   engineClient.send({
     type: 'INIT_SNAPSHOT',
     snapshot: useGraphStore.getState().toEngineSnapshot(),
     speed: 1,
     nowMs: Date.now(),
   });
+
+  const baseline = await engineClient.requestSavePayload(1000);
+  if (baseline) {
+    const graphState = useGraphStore.getState();
+    const payload = graphState.toSavePayload(baseline);
+    const envelope = await saveWorkspaceToIndexedDB(payload, graphState.createdAt);
+    graphState.markSaved(envelope.updatedAt);
+  }
+  engineClient.markPersistenceDirty();
 }
 
 export async function saveWorkspaceLocallyNow(): Promise<boolean> {
   if (useAuthStore.getState().visitorMode.active) return false;
-  const engineState = await engineClient.requestSavePayload(1200);
+  const engineState =
+    (await engineClient.requestSavePayload(1200)) ??
+    engineClient.getLastKnownEngineState();
   if (!engineState) {
     toast.error('获取仿真引擎状态超时，请稍后重试');
     return false;
@@ -1990,7 +2564,9 @@ export async function saveWorkspaceLocallyNow(): Promise<boolean> {
 }
 
 export async function exportWorkspaceJsonNow(): Promise<boolean> {
-  const engineState = await engineClient.requestSavePayload(1200);
+  const engineState =
+    (await engineClient.requestSavePayload(1200)) ??
+    engineClient.getLastKnownEngineState();
   if (!engineState) {
     toast.error('获取仿真引擎状态超时，导出已取消以防存档残缺');
     return false;
@@ -2002,12 +2578,58 @@ export async function exportWorkspaceJsonNow(): Promise<boolean> {
   return true;
 }
 
+let logoutFlushInFlight: Promise<void> | null = null;
+let lastLogoutFlushAt = 0;
+
 export async function flushCloudSaveBeforeLogout(): Promise<void> {
-  await syncSaveToCloudNow(true).catch(() => false);
+  if (logoutFlushInFlight) {
+    await logoutFlushInFlight;
+    return;
+  }
+  if (Date.now() - lastLogoutFlushAt < 1500) {
+    return;
+  }
+
+  logoutFlushInFlight = (async () => {
+    try {
+      const auth = useAuthStore.getState();
+      if (!auth.visitorMode.active && auth.status === 'authenticated') {
+        await syncSaveToCloudNow(true).catch(() => false);
+      }
+    } finally {
+      graphClipboard = null;
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.removeItem(COPIED_BLUEPRINTS_STORAGE_KEY);
+        }
+      } catch {
+        // Ignore storage cleanup error
+      }
+      engineClient.withSuppressedGraphPatch(() => {
+        useGraphStore.getState().resetStarterPlanet();
+      });
+      useRuntimeStore.getState().resetRuntime();
+      engineClient.setLastKnownEngineState(null);
+      lastLogoutFlushAt = Date.now();
+      logoutFlushInFlight = null;
+    }
+  })();
+
+  await logoutFlushInFlight;
 }
+
+registerBeforeLogoutHandler(flushCloudSaveBeforeLogout);
+
+const FORBIDDEN_BLUEPRINT_BUILDINGS = new Set<BuildingId>([
+  'ore_vein',
+  'landing_pod',
+  'blueprint_module',
+  'orbital_collector',
+]);
 
 export function sanitizeAndRecomputeBlueprint(
   raw: unknown,
+  options?: { preserveTemplateId?: boolean },
 ): { ok: true; spec: BlueprintModuleSpec } | { ok: false; error: string } {
   const candidate = raw as Partial<BlueprintModuleSpec> | null;
   if (
@@ -2023,30 +2645,214 @@ export function sanitizeAndRecomputeBlueprint(
   ) {
     return { ok: false, error: '蓝图结构不完整，缺少节点、连线或端口定义。' };
   }
-  let recomputedCost: MaterialCost = {};
-  let recomputedPowerKw = 0;
+
+  const sanitizedNodes: BlueprintInternalNode[] = [];
+  const nodeMap = new Map<string, BlueprintInternalNode>();
+
   for (const inner of candidate.internalNodes) {
-    if (!inner?.data?.buildingId || !BUILDINGS_BY_ID[inner.data.buildingId]) {
+    if (
+      !inner ||
+      typeof inner !== 'object' ||
+      typeof inner.id !== 'string' ||
+      inner.id.trim().length === 0 ||
+      nodeMap.has(inner.id) ||
+      !inner.position ||
+      typeof inner.position.x !== 'number' ||
+      !Number.isFinite(inner.position.x) ||
+      typeof inner.position.y !== 'number' ||
+      !Number.isFinite(inner.position.y) ||
+      !inner.data ||
+      typeof inner.data !== 'object' ||
+      !inner.data.buildingId ||
+      !BUILDINGS_BY_ID[inner.data.buildingId]
+    ) {
       return { ok: false, error: '蓝图包含无法识别的建筑类型或损坏的节点数据。' };
     }
-    const def = BUILDINGS_BY_ID[inner.data.buildingId];
-    const stackCount = Math.max(1, Math.floor(Number(inner.data.stackCount) || 1));
-    recomputedPowerKw += def.powerKw * stackCount;
+
+    if (FORBIDDEN_BLUEPRINT_BUILDINGS.has(inner.data.buildingId)) {
+      return {
+        ok: false,
+        error: `蓝图禁止包含特殊/嵌套建筑：${BUILDINGS_BY_ID[inner.data.buildingId].name}。`,
+      };
+    }
+
+    const cleanData = structuredClone(inner.data);
+    cleanData.stackCount = Math.max(
+      1,
+      Math.min(64, Math.floor(Number(cleanData.stackCount) || 1)),
+    );
+    cleanData.enabled = cleanData.enabled !== false;
+    if (
+      cleanData.buildingId === 'planetary_logistics_station' ||
+      cleanData.buildingId === 'interstellar_logistics_station'
+    ) {
+      cleanData.droneCount = 0;
+      cleanData.vesselCount = 0;
+    } else {
+      delete cleanData.droneCount;
+      delete cleanData.vesselCount;
+    }
+
+    const cleanNode: BlueprintInternalNode = {
+      id: inner.id,
+      position: {
+        x: Math.round(inner.position.x),
+        y: Math.round(inner.position.y),
+      },
+      data: cleanData,
+    };
+    sanitizedNodes.push(cleanNode);
+    nodeMap.set(cleanNode.id, cleanNode);
+  }
+
+  // Validate underground tunnels appear only in complete entry/exit pairs
+  for (const node of sanitizedNodes) {
+    if (node.data.buildingId !== 'underground_tunnel') continue;
+    const pairId = node.data.tunnelPairId;
+    if (!pairId || pairId === node.id) {
+      return { ok: false, error: '蓝图包含孤立的半截地下隧道，已拒绝导入。' };
+    }
+    const partner = nodeMap.get(pairId);
+    if (
+      !partner ||
+      partner.data.buildingId !== 'underground_tunnel' ||
+      partner.data.tunnelPairId !== node.id
+    ) {
+      return { ok: false, error: '蓝图包含未成对匹配的地下隧道节点，已拒绝导入。' };
+    }
+    const roleA = node.data.tunnelRole === 'exit' ? 'exit' : 'entry';
+    const roleB = partner.data.tunnelRole === 'exit' ? 'exit' : 'entry';
+    if (roleA === roleB) {
+      return { ok: false, error: '蓝图中的配对地下隧道入/出口角色冲突，已拒绝导入。' };
+    }
+  }
+
+  const sanitizedEdges: BlueprintInternalEdge[] = [];
+  for (let idx = 0; idx < candidate.internalEdges.length; idx++) {
+    const ie = candidate.internalEdges[idx];
+    if (
+      !ie ||
+      typeof ie !== 'object' ||
+      typeof ie.source !== 'string' ||
+      typeof ie.target !== 'string' ||
+      ie.source === ie.target
+    ) {
+      return { ok: false, error: '蓝图包含无效的内部连线定义。' };
+    }
+    const srcNode = nodeMap.get(ie.source);
+    const tgtNode = nodeMap.get(ie.target);
+    if (!srcNode || !tgtNode) {
+      return { ok: false, error: '蓝图内部连线引用了不存在的节点。' };
+    }
+
+    const beltTier: BeltTier =
+      ie.beltTier === 2 || ie.beltTier === 3 ? ie.beltTier : 1;
+    const isTunnelZeroStub =
+      ie.billedSegments === 0 &&
+      !ie.isUnderground &&
+      ((tgtNode.data.buildingId === 'underground_tunnel' &&
+        tgtNode.data.tunnelRole !== 'exit') ||
+        (srcNode.data.buildingId === 'underground_tunnel' &&
+          srcNode.data.tunnelRole === 'exit'));
+
+    let billedSegments: number;
+    if (isTunnelZeroStub) {
+      billedSegments = 0;
+    } else if (
+      typeof ie.billedSegments === 'number' &&
+      Number.isFinite(ie.billedSegments) &&
+      ie.billedSegments >= 1
+    ) {
+      billedSegments = Math.floor(ie.billedSegments);
+    } else {
+      const distPx =
+        Math.abs(tgtNode.position.x - srcNode.position.x) +
+        Math.abs(tgtNode.position.y - srcNode.position.y);
+      billedSegments = computeBeltSegmentsFromLength(distPx);
+    }
+
+    const paidCost =
+      billedSegments > 0 ? computeBeltBuildCost(beltTier, billedSegments) : {};
+
+    sanitizedEdges.push({
+      id: typeof ie.id === 'string' && ie.id.trim().length > 0 ? ie.id : `bpe-${idx}`,
+      source: ie.source,
+      sourceHandle: ie.sourceHandle ?? 'out-0',
+      target: ie.target,
+      targetHandle: ie.targetHandle ?? 'in-0',
+      beltTier,
+      ...(ie.isUnderground ? { isUnderground: true } : {}),
+      billedSegments,
+      paidCost,
+    });
+  }
+
+  const normalizePorts = (
+    rawPorts: readonly BlueprintPortMapping[],
+    direction: 'in' | 'out',
+  ): BlueprintPortMapping[] => {
+    const out: BlueprintPortMapping[] = [];
+    for (const p of rawPorts) {
+      if (
+        !p ||
+        typeof p !== 'object' ||
+        typeof p.handleId !== 'string' ||
+        typeof p.internalNodeId !== 'string' ||
+        typeof p.internalHandleId !== 'string'
+      ) {
+        continue;
+      }
+      const owner = nodeMap.get(p.internalNodeId);
+      if (!owner) continue;
+      const ports = getNodePorts(owner.data);
+      const list = direction === 'in' ? ports.inputs : ports.outputs;
+      const matched = list.find((spec) => spec.id === p.internalHandleId);
+      if (!matched) continue;
+      out.push({
+        handleId: p.handleId,
+        label: typeof p.label === 'string' && p.label.trim() ? p.label : matched.label,
+        internalNodeId: p.internalNodeId,
+        internalHandleId: p.internalHandleId,
+        itemId: matched.itemId ?? p.itemId,
+        kind: matched.kind,
+      });
+    }
+    return out;
+  };
+
+  let recomputedCost: MaterialCost = {};
+  let recomputedPowerKw = 0;
+  for (const node of sanitizedNodes) {
+    const def = BUILDINGS_BY_ID[node.data.buildingId];
+    recomputedPowerKw += def.powerKw * node.data.stackCount;
     recomputedCost = mergeMaterialCosts(
       recomputedCost,
-      scaleMaterialCost(def.buildCost, stackCount),
+      computeNodeTotalBuildCost(node.data),
     );
   }
+  for (const edge of sanitizedEdges) {
+    if (edge.paidCost) {
+      recomputedCost = mergeMaterialCosts(recomputedCost, edge.paidCost);
+    }
+  }
+
+  const templateId =
+    options?.preserveTemplateId &&
+    typeof candidate.templateId === 'string' &&
+    candidate.templateId.trim().length > 0
+      ? candidate.templateId
+      : `bptpl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+
   return {
     ok: true,
     spec: {
-      templateId: `bptpl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+      templateId,
       name: candidate.name.trim().slice(0, 40) || '导入蓝图子模块',
       code: (candidate.code.trim().toUpperCase() || 'IMP').slice(0, 4),
-      internalNodes: structuredClone(candidate.internalNodes),
-      internalEdges: structuredClone(candidate.internalEdges),
-      inputPorts: structuredClone(candidate.inputPorts),
-      outputPorts: structuredClone(candidate.outputPorts),
+      internalNodes: sanitizedNodes,
+      internalEdges: sanitizedEdges,
+      inputPorts: normalizePorts(candidate.inputPorts, 'in'),
+      outputPorts: normalizePorts(candidate.outputPorts, 'out'),
       buildCost: recomputedCost,
       totalBasePowerKw: recomputedPowerKw,
     },

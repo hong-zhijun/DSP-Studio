@@ -131,30 +131,10 @@ export function computeNodeTotalBuildCost(data: FactoryNodeData): MaterialCost {
   }
   const def = BUILDINGS_BY_ID[data.buildingId];
   if (!def) return {};
-  const baseCost = scaleMaterialCost(
+  return scaleMaterialCost(
     def.buildCost,
     Math.max(1, data.stackCount || 1),
   );
-
-  // Include permanently loaded logistics drones & vessels so demolish/undo/redo conserves vehicles 100%
-  if (
-    data.buildingId === 'planetary_logistics_station' ||
-    data.buildingId === 'interstellar_logistics_station'
-  ) {
-    const drones = Math.max(0, Math.floor(data.droneCount ?? 0));
-    const vessels =
-      data.buildingId === 'interstellar_logistics_station'
-        ? Math.max(0, Math.floor(data.vesselCount ?? 0))
-        : 0;
-    if (drones > 0 || vessels > 0) {
-      return mergeMaterialCosts(baseCost, {
-        ...(drones > 0 ? { logistics_drone: drones } : {}),
-        ...(vessels > 0 ? { logistics_vessel: vessels } : {}),
-      });
-    }
-  }
-
-  return baseCost;
 }
 
 export function computeGraphTotalBuildCost(
@@ -177,9 +157,18 @@ export function computeSaveSummary(
   for (const g of Object.values(graphs)) {
     nodeCount += g.nodes.length;
   }
+  const boardPowerEntries = Object.values(global.boardsPower ?? {});
+  const totalPowerGenKw =
+    boardPowerEntries.length > 0
+      ? boardPowerEntries.reduce((sum, bp) => sum + (bp?.powerGenKw ?? 0), 0)
+      : global.powerGenKw;
+  const totalPowerReqKw =
+    boardPowerEntries.length > 0
+      ? boardPowerEntries.reduce((sum, bp) => sum + (bp?.powerReqKw ?? 0), 0)
+      : global.powerReqKw;
   return {
-    powerGenMW: Number((global.powerGenKw / 1000).toFixed(2)),
-    powerReqMW: Number((global.powerReqKw / 1000).toFixed(2)),
+    powerGenMW: Number((totalPowerGenKw / 1000).toFixed(2)),
+    powerReqMW: Number((totalPowerReqKw / 1000).toFixed(2)),
     solarSails: Math.floor(global.dysonSolarSails),
     dysonPowerMW: Number((global.dysonOrbitPowerKw / 1000).toFixed(2)),
     dysonStructurePoints: Math.floor(global.dysonStructurePoints ?? 0),
@@ -254,6 +243,29 @@ function withPushedLayoutSnapshot(
       future: [],
     },
   };
+}
+
+function doesLayoutSnapshotMutateNodes(
+  nodes: readonly Node<FactoryNodeData>[],
+  snapshot: GraphHistorySnapshot,
+): boolean {
+  const lookup = new Map<string, LayoutNodeSnapshot>();
+  for (const entry of snapshot.nodes) {
+    lookup.set(entry.id, entry);
+  }
+  for (const n of nodes) {
+    const entry = lookup.get(n.id);
+    if (!entry) continue;
+    const fixed = isFixedTerrainBuilding(n.data.buildingId);
+    const posChanged =
+      !fixed &&
+      (n.position.x !== entry.position.x || n.position.y !== entry.position.y);
+    const rotChanged = n.data.rotation !== entry.rotation;
+    if (posChanged || rotChanged) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function applyLayoutSnapshotToNodes(
@@ -398,11 +410,29 @@ export interface GraphState {
     targetBuildingId: BuildingId,
     dataPatch?: Partial<FactoryNodeData>,
   ) => boolean;
+  batchUpgradeNodeBuildings: (
+    updates: ReadonlyArray<{
+      nodeId: string;
+      targetBuildingId: BuildingId;
+      dataPatch?: Partial<FactoryNodeData>;
+    }>,
+  ) => number;
   updateEdgeBeltTier: (
     edgeId: string,
     beltTier: BeltTier,
     nextPaidCost?: MaterialCost,
   ) => void;
+  batchUpdateEdgeBeltTiers: (
+    updates: ReadonlyArray<{
+      edgeId: string;
+      beltTier: BeltTier;
+      nextPaidCost?: MaterialCost;
+    }>,
+  ) => number;
+  batchRotateNodes: (
+    nodeIds: readonly string[],
+    stepClockwise?: boolean,
+  ) => number;
 
   // Blueprint packing & unpacking
   packNodesToBlueprint: (
@@ -467,7 +497,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
   graphs: initial.graphs,
   savedBlueprints: [],
   historyByBoard: {},
-  selectedNodeId: 'pod-icarus',
+  selectedNodeId: null,
   selectedEdgeId: null,
   createdAt: Date.now(),
   lastSavedAt: null,
@@ -626,8 +656,29 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const stack = state.historyByBoard[boardId];
     if (!current || !stack || stack.past.length === 0) return false;
 
-    const target = stack.past[stack.past.length - 1];
-    const nextPast = stack.past.slice(0, -1);
+    const nextPast = [...stack.past];
+    let target: GraphHistorySnapshot | null = null;
+    while (nextPast.length > 0) {
+      const candidate = nextPast.pop()!;
+      if (doesLayoutSnapshotMutateNodes(current.nodes, candidate)) {
+        target = candidate;
+        break;
+      }
+    }
+
+    if (!target) {
+      set((s) => ({
+        historyByBoard: {
+          ...s.historyByBoard,
+          [boardId]: {
+            past: [],
+            future: stack.future,
+          },
+        },
+      }));
+      return false;
+    }
+
     const nextFuture = [...stack.future, extractLayoutSnapshot(current)];
     if (nextFuture.length > MAX_HISTORY_STEPS) {
       nextFuture.splice(0, nextFuture.length - MAX_HISTORY_STEPS);
@@ -662,8 +713,29 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const stack = state.historyByBoard[boardId];
     if (!current || !stack || stack.future.length === 0) return false;
 
-    const target = stack.future[stack.future.length - 1];
-    const nextFuture = stack.future.slice(0, -1);
+    const nextFuture = [...stack.future];
+    let target: GraphHistorySnapshot | null = null;
+    while (nextFuture.length > 0) {
+      const candidate = nextFuture.pop()!;
+      if (doesLayoutSnapshotMutateNodes(current.nodes, candidate)) {
+        target = candidate;
+        break;
+      }
+    }
+
+    if (!target) {
+      set((s) => ({
+        historyByBoard: {
+          ...s.historyByBoard,
+          [boardId]: {
+            past: stack.past,
+            future: [],
+          },
+        },
+      }));
+      return false;
+    }
+
     const nextPast = [...stack.past, extractLayoutSnapshot(current)];
     if (nextPast.length > MAX_HISTORY_STEPS) {
       nextPast.splice(0, nextPast.length - MAX_HISTORY_STEPS);
@@ -1821,6 +1893,8 @@ export const useGraphStore = create<GraphState>((set, get) => ({
 
     let nextNodes = current.nodes;
     let nextEdges = current.edges.filter((e) => e.id !== edgeId);
+    const dissolvedNodeIds = new Set<string>();
+    const dissolvedEdgeIds = new Set<string>([edgeId]);
 
     // Auto-dissolve a belt_junction if removing a side branch leaves only 1 straight pass-through
     // with matching belt tier, or remove orphan junctions with zero remaining connections.
@@ -1833,6 +1907,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       const inEdges = nextEdges.filter((e) => e.target === jnc.id);
       const outEdges = nextEdges.filter((e) => e.source === jnc.id);
       if (inEdges.length === 0 && outEdges.length === 0) {
+        dissolvedNodeIds.add(jnc.id);
         nextNodes = nextNodes.filter((n) => n.id !== jnc.id);
       } else if (
         inEdges.length === 1 &&
@@ -1859,6 +1934,9 @@ export const useGraphStore = create<GraphState>((set, get) => ({
             paidCost: mergeMaterialCosts(up.data?.paidCost, down.data?.paidCost),
           },
         };
+        dissolvedNodeIds.add(jnc.id);
+        dissolvedEdgeIds.add(up.id);
+        dissolvedEdgeIds.add(down.id);
         nextNodes = nextNodes.filter((n) => n.id !== jnc.id);
         nextEdges = [
           ...nextEdges.filter((e) => e.id !== up.id && e.id !== down.id),
@@ -1876,7 +1954,14 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           edges: nextEdges,
         },
       },
-      selectedEdgeId: s.selectedEdgeId === edgeId ? null : s.selectedEdgeId,
+      selectedNodeId:
+        s.selectedNodeId && dissolvedNodeIds.has(s.selectedNodeId)
+          ? null
+          : s.selectedNodeId,
+      selectedEdgeId:
+        s.selectedEdgeId && dissolvedEdgeIds.has(s.selectedEdgeId)
+          ? null
+          : s.selectedEdgeId,
       revision: s.revision + 1,
     }));
 
@@ -1933,6 +2018,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       const inEdges = nextEdges.filter((e) => e.target === jnc.id);
       const outEdges = nextEdges.filter((e) => e.source === jnc.id);
       if (inEdges.length === 0 && outEdges.length === 0) {
+        ugNodeIds.add(jnc.id);
         nextNodes = nextNodes.filter((n) => n.id !== jnc.id);
       } else if (
         inEdges.length === 1 &&
@@ -1959,6 +2045,9 @@ export const useGraphStore = create<GraphState>((set, get) => ({
             paidCost: mergeMaterialCosts(up.data?.paidCost, down.data?.paidCost),
           },
         };
+        ugNodeIds.add(jnc.id);
+        allRemovedEdgeIds.add(up.id);
+        allRemovedEdgeIds.add(down.id);
         nextNodes = nextNodes.filter((n) => n.id !== jnc.id);
         nextEdges = [
           ...nextEdges.filter((e) => e.id !== up.id && e.id !== down.id),
@@ -2003,13 +2092,23 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const nextPorts = getNodePorts(nextData);
     const validInIds = new Set(nextPorts.inputs.map((p) => p.id));
     const validOutIds = new Set(nextPorts.outputs.map((p) => p.id));
+    const outPortItemById = new Map(
+      nextPorts.outputs.map((p) => [p.id, p.itemId]),
+    );
 
     // Prune edges attached to ports that disappeared after a recipe/mode switch
     const portLayoutChanged =
       patch.recipeId !== undefined ||
       patch.labMode !== undefined ||
-      patch.receiverMode !== undefined;
-    const nextEdges = portLayoutChanged
+      patch.receiverMode !== undefined ||
+      patch.exchangerMode !== undefined;
+    const outputItemMayChange =
+      portLayoutChanged ||
+      patch.storageOutFilter !== undefined ||
+      patch.portOutFilters !== undefined ||
+      patch.splitterFilterItem !== undefined;
+
+    const filteredEdges = portLayoutChanged
       ? current.edges.filter((e) => {
           if (e.target === nodeId && !validInIds.has(e.targetHandle ?? 'in-0')) {
             return false;
@@ -2020,6 +2119,22 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           return true;
         })
       : current.edges;
+
+    const nextEdges = outputItemMayChange
+      ? filteredEdges.map((e) => {
+          if (e.source !== nodeId) return e;
+          const handle = e.sourceHandle ?? 'out-0';
+          const nextItemId = outPortItemById.get(handle);
+          if ((e.data?.itemId ?? undefined) === nextItemId) return e;
+          return {
+            ...e,
+            data: {
+              ...(e.data ?? { beltTier: 1 as BeltTier }),
+              itemId: nextItemId,
+            },
+          };
+        })
+      : filteredEdges;
 
     set((s) => ({
       graphs: {
@@ -2032,6 +2147,10 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           edges: nextEdges,
         },
       },
+      selectedEdgeId:
+        s.selectedEdgeId && !nextEdges.some((e) => e.id === s.selectedEdgeId)
+          ? null
+          : s.selectedEdgeId,
       revision: s.revision + 1,
     }));
   },
@@ -2096,6 +2215,84 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     return true;
   },
 
+  batchUpgradeNodeBuildings: (updates) => {
+    const state = get();
+    const boardId = state.activeBoardId;
+    const current = state.graphs[boardId];
+    if (!current || updates.length === 0) return 0;
+
+    const updateMap = new Map(updates.map((u) => [u.nodeId, u]));
+    const prunedPortsByNode = new Map<
+      string,
+      { validInIds: Set<string>; validOutIds: Set<string> }
+    >();
+    let upgradedCount = 0;
+
+    const nextNodes = current.nodes.map((n) => {
+      const req = updateMap.get(n.id);
+      if (!req) return n;
+      const oldDef = BUILDINGS_BY_ID[n.data.buildingId];
+      const nextDef = BUILDINGS_BY_ID[req.targetBuildingId];
+      if (!oldDef || !nextDef) return n;
+
+      let nextLabel = n.data.label;
+      if (nextLabel === oldDef.name) {
+        nextLabel = nextDef.name;
+      } else if (
+        nextLabel.startsWith(`${oldDef.name} #`) &&
+        /^\d+$/.test(nextLabel.slice(oldDef.name.length + 2))
+      ) {
+        nextLabel = `${nextDef.name}${nextLabel.slice(oldDef.name.length)}`;
+      }
+
+      const nextData: FactoryNodeData = {
+        ...n.data,
+        ...req.dataPatch,
+        buildingId: req.targetBuildingId,
+        label: req.dataPatch?.label ?? nextLabel,
+      };
+      const nextPorts = getNodePorts(nextData);
+      prunedPortsByNode.set(n.id, {
+        validInIds: new Set(nextPorts.inputs.map((p) => p.id)),
+        validOutIds: new Set(nextPorts.outputs.map((p) => p.id)),
+      });
+      upgradedCount += 1;
+      return { ...n, data: nextData };
+    });
+
+    if (upgradedCount === 0) return 0;
+
+    const nextEdges = current.edges.filter((e) => {
+      const tgtRule = prunedPortsByNode.get(e.target);
+      if (tgtRule && !tgtRule.validInIds.has(e.targetHandle ?? 'in-0')) {
+        return false;
+      }
+      const srcRule = prunedPortsByNode.get(e.source);
+      if (srcRule && !srcRule.validOutIds.has(e.sourceHandle ?? 'out-0')) {
+        return false;
+      }
+      return true;
+    });
+
+    set((s) => ({
+      graphs: {
+        ...s.graphs,
+        [boardId]: {
+          ...current,
+          nodes: nextNodes,
+          edges: nextEdges,
+        },
+      },
+      selectedEdgeId:
+        s.selectedEdgeId && !nextEdges.some((e) => e.id === s.selectedEdgeId)
+          ? null
+          : s.selectedEdgeId,
+      revision: s.revision + 1,
+    }));
+
+    return upgradedCount;
+  },
+
   updateEdgeBeltTier: (edgeId, beltTier, nextPaidCost) => {
     const state = get();
     const boardId = state.activeBoardId;
@@ -2125,6 +2322,87 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     }));
   },
 
+  batchUpdateEdgeBeltTiers: (updates) => {
+    const state = get();
+    const boardId = state.activeBoardId;
+    const current = state.graphs[boardId];
+    if (!current || updates.length === 0) return 0;
+
+    const updateMap = new Map(updates.map((u) => [u.edgeId, u]));
+    let updatedCount = 0;
+
+    const nextEdges = current.edges.map((e) => {
+      const req = updateMap.get(e.id);
+      if (!req) return e;
+      updatedCount += 1;
+      return {
+        ...e,
+        data: {
+          ...(e.data ?? { beltTier: req.beltTier }),
+          beltTier: req.beltTier,
+          ...(req.nextPaidCost !== undefined
+            ? { paidCost: req.nextPaidCost }
+            : {}),
+        },
+      };
+    });
+
+    if (updatedCount === 0) return 0;
+
+    set((s) => ({
+      graphs: {
+        ...s.graphs,
+        [boardId]: {
+          ...current,
+          edges: nextEdges,
+        },
+      },
+      revision: s.revision + 1,
+    }));
+
+    return updatedCount;
+  },
+
+  batchRotateNodes: (nodeIds, stepClockwise = true) => {
+    const state = get();
+    const boardId = state.activeBoardId;
+    const current = state.graphs[boardId];
+    if (!current || nodeIds.length === 0) return 0;
+
+    const targetSet = new Set(nodeIds);
+    let rotatedCount = 0;
+
+    const nextNodes = current.nodes.map((n) => {
+      if (!targetSet.has(n.id)) return n;
+      const prevRot = (n.data.rotation ?? 0) as NodeRotation;
+      const nextRot = ((prevRot + (stepClockwise ? 90 : 270)) %
+        360) as NodeRotation;
+      rotatedCount += 1;
+      return {
+        ...n,
+        data: {
+          ...n.data,
+          rotation: nextRot,
+        },
+      };
+    });
+
+    if (rotatedCount === 0) return 0;
+
+    set((s) => ({
+      graphs: {
+        ...s.graphs,
+        [boardId]: {
+          ...current,
+          nodes: nextNodes,
+        },
+      },
+      revision: s.revision + 1,
+    }));
+
+    return rotatedCount;
+  },
+
   packNodesToBlueprint: (nodeIds, name, code) => {
     const state = get();
     const boardId = state.activeBoardId;
@@ -2141,12 +2419,21 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       if (
         n.data.buildingId === 'ore_vein' ||
         n.data.buildingId === 'landing_pod' ||
-        n.data.buildingId === 'blueprint_module'
+        n.data.buildingId === 'blueprint_module' ||
+        n.data.buildingId === 'orbital_collector'
       ) {
         return {
           ok: false,
           error: `无法封装 [${BUILDINGS_BY_ID[n.data.buildingId].code}] ${n.data.label}：仅支持封装常规加工、物流或发电节点。`,
         };
+      }
+      if (n.data.buildingId === 'underground_tunnel') {
+        if (!n.data.tunnelPairId || !selectedSet.has(n.data.tunnelPairId)) {
+          return {
+            ok: false,
+            error: `无法封装孤立的地下隧道 [${n.data.tunnelCode ?? n.data.label}]：请将成对的入地口与出地口一并框选。`,
+          };
+        }
       }
     }
 
@@ -2160,14 +2447,26 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       selectedNodes.reduce((acc, n) => acc + n.position.y, 0) /
       selectedNodes.length;
 
-    const internalNodes: BlueprintInternalNode[] = selectedNodes.map((n) => ({
-      id: n.id,
-      position: {
-        x: Math.round(n.position.x - minX),
-        y: Math.round(n.position.y - minY),
-      },
-      data: structuredClone(n.data),
-    }));
+    const internalNodes: BlueprintInternalNode[] = selectedNodes.map((n) => {
+      const clonedData = structuredClone(n.data);
+      if (
+        clonedData.buildingId === 'planetary_logistics_station' ||
+        clonedData.buildingId === 'interstellar_logistics_station'
+      ) {
+        clonedData.droneCount = 0;
+        if (clonedData.buildingId === 'interstellar_logistics_station') {
+          clonedData.vesselCount = 0;
+        }
+      }
+      return {
+        id: n.id,
+        position: {
+          x: Math.round(n.position.x - minX),
+          y: Math.round(n.position.y - minY),
+        },
+        data: clonedData,
+      };
+    });
 
     const internalEdges: BlueprintInternalEdge[] = [];
     const incomingBoundaryEdges: Edge<EngineeringEdgeData>[] = [];
@@ -2178,14 +2477,27 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       const srcIn = selectedSet.has(edge.source);
       const tgtIn = selectedSet.has(edge.target);
       if (srcIn && tgtIn) {
+        const beltTier: BeltTier = edge.data?.beltTier ?? 1;
+        const billedSegments =
+          edge.data?.billedSegments === 0
+            ? 0
+            : Math.max(1, edge.data?.billedSegments ?? 1);
+        const paidCost =
+          billedSegments > 0
+            ? edge.data?.paidCost && Object.keys(edge.data.paidCost).length > 0
+              ? structuredClone(edge.data.paidCost)
+              : computeBeltBuildCost(beltTier, billedSegments)
+            : {};
         internalEdges.push({
           id: edge.id,
           source: edge.source,
           sourceHandle: edge.sourceHandle ?? 'out-0',
           target: edge.target,
           targetHandle: edge.targetHandle ?? 'in-0',
-          beltTier: edge.data?.beltTier ?? 1,
+          beltTier,
           ...(edge.data?.isUnderground ? { isUnderground: true } : {}),
+          billedSegments,
+          paidCost,
         });
       } else if (!srcIn && tgtIn) {
         incomingBoundaryEdges.push(edge);
@@ -2221,6 +2533,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
             internalNodeId: n.id,
             internalHandleId: p.id,
             itemId: p.itemId,
+            kind: p.kind,
           });
           inputLookup.set(key, handleId);
         }
@@ -2235,19 +2548,25 @@ export const useGraphStore = create<GraphState>((set, get) => ({
             internalNodeId: n.id,
             internalHandleId: p.id,
             itemId: p.itemId,
+            kind: p.kind,
           });
           outputLookup.set(key, handleId);
         }
       }
     }
 
-    // Sum total build cost & base power
+    // Sum total build cost (buildings + internal belts) & base power
     let buildCost: MaterialCost = {};
     let totalBasePowerKw = 0;
-    for (const n of selectedNodes) {
+    for (const n of internalNodes) {
       const def = BUILDINGS_BY_ID[n.data.buildingId];
       totalBasePowerKw += def.powerKw * Math.max(1, n.data.stackCount || 1);
       buildCost = mergeMaterialCosts(buildCost, computeNodeTotalBuildCost(n.data));
+    }
+    for (const ie of internalEdges) {
+      if (ie.paidCost) {
+        buildCost = mergeMaterialCosts(buildCost, ie.paidCost);
+      }
     }
 
     const templateId = nextId('bptpl');
@@ -2342,14 +2661,67 @@ export const useGraphStore = create<GraphState>((set, get) => ({
 
     const bp = bpNode.data.blueprint;
     const idMap = new Map<string, string>();
+    for (const inner of bp.internalNodes) {
+      const prefix =
+        inner.data.buildingId === 'belt_junction'
+          ? 'jnc'
+          : inner.data.buildingId === 'underground_tunnel'
+            ? inner.data.tunnelRole === 'exit'
+              ? 'tun-out'
+              : 'tun-in'
+            : 'node';
+      idMap.set(inner.id, nextId(prefix));
+    }
+
+    let tunnelSeq = current.nodes.filter(
+      (n) =>
+        n.data.buildingId === 'underground_tunnel' &&
+        n.data.tunnelRole !== 'exit',
+    ).length;
+    const tunnelCodeMap = new Map<string, string>();
+    for (const inner of bp.internalNodes) {
+      if (
+        inner.data.buildingId === 'underground_tunnel' &&
+        inner.data.tunnelRole !== 'exit'
+      ) {
+        tunnelSeq += 1;
+        const code = `T${String(tunnelSeq).padStart(2, '0')}`;
+        tunnelCodeMap.set(inner.id, code);
+        if (inner.data.tunnelPairId) {
+          tunnelCodeMap.set(inner.data.tunnelPairId, code);
+        }
+      }
+    }
 
     const restoredNodes: Node<FactoryNodeData>[] = bp.internalNodes.map((inner) => {
-      const freshId = nextId('node');
-      idMap.set(inner.id, freshId);
+      const freshId = idMap.get(inner.id)!;
+      const data = structuredClone(inner.data);
+      if (
+        data.buildingId === 'planetary_logistics_station' ||
+        data.buildingId === 'interstellar_logistics_station'
+      ) {
+        data.droneCount = 0;
+        if (data.buildingId === 'interstellar_logistics_station') {
+          data.vesselCount = 0;
+        }
+      }
+      if (data.buildingId === 'underground_tunnel') {
+        if (data.tunnelPairId && idMap.has(data.tunnelPairId)) {
+          data.tunnelPairId = idMap.get(data.tunnelPairId);
+        }
+        const nextCode = tunnelCodeMap.get(inner.id);
+        if (nextCode) {
+          data.tunnelCode = nextCode;
+          data.label =
+            data.tunnelRole === 'exit'
+              ? `隧道 ${nextCode} 出地`
+              : `隧道 ${nextCode} 入地`;
+        }
+      }
       return {
         id: freshId,
         type:
-          inner.data.buildingId === 'belt_junction'
+          data.buildingId === 'belt_junction'
             ? 'beltJunction'
             : 'factoryNode',
         position: {
@@ -2357,7 +2729,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           y: Math.round(bpNode.position.y + inner.position.y),
         },
         selected: true,
-        data: structuredClone(inner.data),
+        data,
       };
     });
 
@@ -2366,16 +2738,39 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       const src = idMap.get(ie.source);
       const tgt = idMap.get(ie.target);
       if (src && tgt) {
+        const beltTier: BeltTier = ie.beltTier ?? 1;
+        const hasBillingInfo =
+          ie.billedSegments !== undefined || ie.paidCost !== undefined;
+        const billedSegments = hasBillingInfo
+          ? ie.billedSegments === 0
+            ? 0
+            : Math.max(1, ie.billedSegments ?? 1)
+          : 0;
+        const paidCost =
+          billedSegments > 0
+            ? ie.paidCost && Object.keys(ie.paidCost).length > 0
+              ? structuredClone(ie.paidCost)
+              : computeBeltBuildCost(beltTier, billedSegments)
+            : {};
+        const ugCode = ie.isUnderground ? tunnelCodeMap.get(ie.source) : undefined;
         restoredInternalEdges.push({
-          id: nextId('edge'),
+          id: nextId(ie.isUnderground ? 'edge-ug' : 'edge'),
           source: src,
           sourceHandle: ie.sourceHandle ?? 'out-0',
           target: tgt,
           targetHandle: ie.targetHandle ?? 'in-0',
           type: 'engineering',
           data: {
-            beltTier: ie.beltTier ?? 1,
-            ...(ie.isUnderground ? { isUnderground: true } : {}),
+            beltTier,
+            isVeinCoupling: false,
+            ...(ie.isUnderground
+              ? {
+                  isUnderground: true,
+                  ...(ugCode ? { label: `地下 ${ugCode}` } : {}),
+                }
+              : {}),
+            billedSegments,
+            paidCost,
           },
         });
       }
@@ -2483,7 +2878,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       graphs: fresh.graphs,
       savedBlueprints: [],
       historyByBoard: {},
-      selectedNodeId: 'pod-icarus',
+      selectedNodeId: null,
       selectedEdgeId: null,
       revision: s.revision + 1,
     }));

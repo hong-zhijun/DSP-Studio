@@ -104,6 +104,7 @@ export const MIGRATION_PIPELINE: Record<number, MigrationStep> = {
       activeBoardId: typeof obj.activeBoardId === 'string' ? obj.activeBoardId : '',
       graphs,
       savedBlueprints: Array.isArray(obj.savedBlueprints) ? obj.savedBlueprints : [],
+      engineState: obj.engineState,
     };
   },
 };
@@ -133,15 +134,56 @@ export type ParseEnvelopeResult =
       error: string;
     };
 
+function isValidBoardGraph(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  return Array.isArray(candidate.nodes) && Array.isArray(candidate.edges);
+}
+
 function isValidPayload(value: unknown): value is WorkspaceSavePayload {
-  if (!value || typeof value !== 'object') return false;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const candidate = value as Record<string, unknown>;
   if (!Array.isArray(candidate.boards) || candidate.boards.length === 0) {
     return false;
   }
   if (typeof candidate.activeBoardId !== 'string') return false;
-  if (!candidate.graphs || typeof candidate.graphs !== 'object') return false;
-  return true;
+  if (
+    !candidate.graphs ||
+    typeof candidate.graphs !== 'object' ||
+    Array.isArray(candidate.graphs)
+  ) {
+    return false;
+  }
+
+  const graphsRecord = candidate.graphs as Record<string, unknown>;
+  let hasValidBoardGraph = false;
+
+  for (const rawBoard of candidate.boards) {
+    if (!rawBoard || typeof rawBoard !== 'object' || Array.isArray(rawBoard)) {
+      return false;
+    }
+    const boardId = (rawBoard as Record<string, unknown>).id;
+    if (typeof boardId !== 'string' || boardId.trim().length === 0) {
+      return false;
+    }
+    const boardGraph = graphsRecord[boardId];
+    if (boardGraph !== undefined) {
+      if (!isValidBoardGraph(boardGraph)) {
+        return false;
+      }
+      hasValidBoardGraph = true;
+    }
+  }
+
+  const activeGraph = graphsRecord[candidate.activeBoardId];
+  if (activeGraph !== undefined) {
+    if (!isValidBoardGraph(activeGraph)) {
+      return false;
+    }
+    hasValidBoardGraph = true;
+  }
+
+  return hasValidBoardGraph;
 }
 
 export function migrateAndValidateEnvelope(
