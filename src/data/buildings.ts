@@ -1,5 +1,5 @@
 import type { SemanticTone } from '@/types';
-import type { BuildingMaterialId } from './items';
+import type { ItemId } from './items';
 
 export type BuildingId =
   | 'ore_vein'
@@ -13,6 +13,8 @@ export type BuildingId =
   | 'oil_refinery'
   | 'chemical_plant'
   | 'splitter'
+  | 'belt_junction'
+  | 'underground_tunnel'
   | 'storage_mk1'
   | 'wind_turbine'
   | 'solar_panel'
@@ -25,7 +27,7 @@ export type BuildingId =
 export type BuildingGroup = 'terrain' | '01' | '02' | '03' | '04' | '05';
 export type StackKind = 'none' | 'processor' | 'vertical' | 'generator';
 
-export type MaterialCost = Partial<Record<BuildingMaterialId, number>>;
+export type MaterialCost = Partial<Record<ItemId, number>>;
 
 export interface BuildingDef {
   id: BuildingId;
@@ -90,7 +92,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'none',
     accent: 'blue',
     buildCost: { iron_ingot: 4, circuit_board: 2, magnetic_coil: 2, gear: 2 },
-    description: '左口仅连固体矿脉（铁/铜/石/煤），右口产出对应矿石 30/min。',
+    description: '左口仅连固体矿脉（铁/铜/石/煤），按覆盖 6 矿脉产出对应矿石 180/min。',
   },
   {
     id: 'water_pump',
@@ -104,7 +106,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'none',
     accent: 'blue',
     buildCost: { iron_ingot: 6, stone_brick: 4, circuit_board: 2 },
-    description: '左口仅连海岸水源点，右口持续抽取水 60/min。',
+    description: '左口仅连海岸水源点，右口持续抽取水 50/min。',
   },
   {
     id: 'oil_extractor',
@@ -118,7 +120,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'none',
     accent: 'orange',
     buildCost: { iron_ingot: 10, stone_brick: 8, circuit_board: 4, gear: 4 },
-    description: '左口仅连原油渗出点，按油井丰度产出原油 30~45/min。',
+    description: '左口仅连原油渗出点，按油井丰度产出原油 120~180/min。',
   },
 
   // 02 // 制造
@@ -209,6 +211,34 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     description: '左 2 进右 2 出，支持均分 / 上口优先 / 下口优先与可选物品过滤，化解双产物死锁。',
   },
   {
+    id: 'belt_junction',
+    name: '顺路并带接头',
+    code: 'JNC',
+    group: '03',
+    placeable: false,
+    destructible: true,
+    powerKw: 0,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'teal',
+    buildCost: {},
+    description: '将传送带直接拖到已有传送带上自动生成的无消耗 T 型并带接头（原版直行优先、侧插补空）。',
+  },
+  {
+    id: 'underground_tunnel',
+    name: '地下隧道',
+    code: 'TUN',
+    group: '03',
+    placeable: true,
+    destructible: true,
+    powerKw: 0,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'blue',
+    buildCost: { iron_ingot: 6, stone_brick: 4, gear: 4 },
+    description: '成对部署（入地口 + 出地口），跨线区段以工程虚线连接，轻松跨越挡路建筑与传送带；支持随带升级至 Mk.II / Mk.III。',
+  },
+  {
     id: 'storage_mk1',
     name: '储物仓 / 缓冲罐',
     code: 'STR',
@@ -264,7 +294,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'none',
     accent: 'orange',
     buildCost: { iron_ingot: 8, stone_brick: 4, gear: 4, magnetic_coil: 4 },
-    description: '燃烧煤(15/m)、高能石墨(7.5/m)、精炼油(10/m)或氢(10/m)发电 +2.16 MW。',
+    description: '满载发电 +2.16 MW（80% 效率）：消耗煤(60/m)、高能石墨(24/m)、精炼油(40/m)或氢(18/m)。',
   },
   {
     id: 'matrix_lab',
@@ -278,7 +308,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'vertical',
     accent: 'blue',
     buildCost: { iron_ingot: 6, copper_ingot: 4, circuit_board: 4, magnetic_coil: 4 },
-    description: '支持垂直堆叠；可切换矩阵合成（蓝糖/红糖）或科技研究模式。',
+    description: '支持垂直堆叠；可切换矩阵合成（蓝糖 20/m、红糖 10/m）或科技研究上传模式（20/m/层）。',
   },
   {
     id: 'em_rail_ejector',
@@ -292,7 +322,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'none',
     accent: 'orange',
     buildCost: { iron_ingot: 16, gear: 12, circuit_board: 8, magnetic_coil: 8 },
-    description: '消耗输入的太阳帆发射入恒星轨道，最高 10 枚/min，构建戴森云。',
+    description: '消耗输入的太阳帆发射入恒星轨道，最高 20 枚/min，构建戴森云。',
   },
   {
     id: 'ray_receiver',

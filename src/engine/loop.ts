@@ -16,7 +16,6 @@ import {
   calcInventoryUsedSlots,
   calcSlotHeadroom,
   isThermalFuel,
-  type BuildingMaterialId,
   type ItemId,
   type MaterialPool,
 } from '@/data/items';
@@ -97,8 +96,11 @@ const RAY_RECEIVER_EFFICIENCY = 0.8;
 const RAY_RECEIVER_MAX_DRAW_KW = RAY_RECEIVER_MAX_OUT_KW / RAY_RECEIVER_EFFICIENCY;
 const LANDING_POD_POWER_KW = 2000;
 const THERMAL_PLANT_POWER_KW = 2160;
-const EJECTOR_MAX_PER_MIN = 10;
-const RESEARCH_RATE_PER_LAYER_PER_SEC = 0.2; // 12 matrices/min per layer
+const EJECTOR_MAX_PER_MIN = 20;
+const RESEARCH_RATE_PER_LAYER_PER_SEC = 1 / 3; // 20 matrices/min per layer (1:1 with Blue Matrix craft layer)
+const MINER_BASE_RATE_PER_MIN = 180; // 6 veins × 30/min (vanilla DSP standard)
+const WATER_PUMP_BASE_RATE_PER_MIN = 50; // vanilla DSP
+const OIL_EXTRACTOR_DEFAULT_RATE_PER_MIN = 150; // 2.5/s default seep
 
 function cloneStarterWarehouse(): Partial<Record<ItemId, number>> {
   return { ...STARTER_MATERIALS };
@@ -109,7 +111,7 @@ function makeSlot(itemId: ItemId | null, capacity: number, amount = 0): SlotBuff
 }
 
 function computeRecipeKey(node: InternalSimNode): string {
-  return `${node.buildingId}|${node.recipeId ?? ''}|${node.labMode ?? ''}|${node.veinResource ?? ''}|${node.stackCount}`;
+  return `${node.buildingId}|${node.recipeId ?? ''}|${node.labMode ?? ''}|${node.veinResource ?? ''}|${node.tunnelRole ?? ''}|${node.stackCount}`;
 }
 
 function buildInitialNodeState(
@@ -136,7 +138,7 @@ function buildInitialNodeState(
           : node.buildingId === 'oil_extractor'
             ? 'crude_oil'
             : null;
-      outputs['out-0'] = makeSlot(fixedItem, 24);
+      outputs['out-0'] = makeSlot(fixedItem, 50);
       break;
     }
 
@@ -211,18 +213,45 @@ function buildInitialNodeState(
     }
 
     case 'splitter': {
-      inputs['in-0'] = prev?.inputs['in-0'] ?? makeSlot(null, 16);
-      inputs['in-1'] = prev?.inputs['in-1'] ?? makeSlot(null, 16);
-      outputs['out-0'] = prev?.outputs['out-0'] ?? makeSlot(null, 16);
-      outputs['out-1'] = prev?.outputs['out-1'] ?? makeSlot(null, 16);
+      inputs['in-0'] = prev?.inputs['in-0'] ? { ...prev.inputs['in-0'], capacity: 32 } : makeSlot(null, 32);
+      inputs['in-1'] = prev?.inputs['in-1'] ? { ...prev.inputs['in-1'], capacity: 32 } : makeSlot(null, 32);
+      outputs['out-0'] = prev?.outputs['out-0'] ? { ...prev.outputs['out-0'], capacity: 32 } : makeSlot(null, 32);
+      outputs['out-1'] = prev?.outputs['out-1'] ? { ...prev.outputs['out-1'], capacity: 32 } : makeSlot(null, 32);
+      break;
+    }
+
+    case 'belt_junction': {
+      inputs['in-0'] = prev?.inputs['in-0'] ? { ...prev.inputs['in-0'], capacity: 32 } : makeSlot(null, 32);
+      inputs['in-1'] = prev?.inputs['in-1'] ? { ...prev.inputs['in-1'], capacity: 32 } : makeSlot(null, 32);
+      inputs['in-2'] = prev?.inputs['in-2'] ? { ...prev.inputs['in-2'], capacity: 32 } : makeSlot(null, 32);
+      outputs['out-0'] = prev?.outputs['out-0'] ? { ...prev.outputs['out-0'], capacity: 32 } : makeSlot(null, 32);
+      break;
+    }
+
+    case 'underground_tunnel': {
+      if (node.tunnelRole === 'exit') {
+        inputs['ug-in'] = prev?.inputs['ug-in']
+          ? { ...prev.inputs['ug-in'], capacity: 32 }
+          : makeSlot(null, 32);
+        outputs['out-0'] = prev?.outputs['out-0']
+          ? { ...prev.outputs['out-0'], capacity: 32 }
+          : makeSlot(null, 32);
+      } else {
+        inputs['in-0'] = prev?.inputs['in-0']
+          ? { ...prev.inputs['in-0'], capacity: 32 }
+          : makeSlot(null, 32);
+        outputs['ug-out'] = prev?.outputs['ug-out']
+          ? { ...prev.outputs['ug-out'], capacity: 32 }
+          : makeSlot(null, 32);
+      }
       break;
     }
 
     case 'thermal_power_plant': {
       const prevFuel = prev?.inputs['in-0'];
       inputs['in-0'] = prevFuel
-        ? { ...prevFuel, capacity: 20 }
-        : makeSlot(null, 20);
+        ? { ...prevFuel, capacity: 40 }
+        : makeSlot(null, 40);
       break;
     }
 
@@ -520,6 +549,8 @@ export class FixedTimestepEngine {
             splitterFilterItem: inner.data.splitterFilterItem,
             storageSyncMaterials: inner.data.storageSyncMaterials,
             storageLimitRatio: inner.data.storageLimitRatio,
+            storageOutFilter: inner.data.storageOutFilter,
+            tunnelRole: inner.data.tunnelRole,
             parentBlueprintId: node.id,
           };
           this.simNodes.set(simId, simNode);
@@ -534,6 +565,7 @@ export class FixedTimestepEngine {
             target: `${node.id}::${innerEdge.target}`,
             targetHandle: innerEdge.targetHandle ?? 'in-0',
             beltTier: innerEdge.beltTier ?? 1,
+            isUnderground: innerEdge.isUnderground,
           });
         }
       } else {
@@ -668,12 +700,16 @@ export class FixedTimestepEngine {
     return calcSlotHeadroom(this.warehouse, itemId, BACKPACK_SLOT_LIMIT);
   }
 
-  adjustMaterials(deltas: Partial<Record<BuildingMaterialId, number>>): void {
-    for (const key of BUILDING_MATERIAL_IDS) {
-      const delta = deltas[key];
-      if (typeof delta === 'number' && Number.isFinite(delta)) {
-        const next = Math.max(0, (this.warehouse[key] ?? 0) + delta);
-        this.warehouse[key] = next <= 0.00001 ? 0 : next;
+  adjustMaterials(deltas: Partial<Record<ItemId, number>>): void {
+    for (const [rawId, delta] of Object.entries(deltas)) {
+      const itemId = rawId as ItemId;
+      if (
+        ITEMS_BY_ID[itemId] &&
+        typeof delta === 'number' &&
+        Number.isFinite(delta)
+      ) {
+        const next = Math.max(0, (this.warehouse[itemId] ?? 0) + delta);
+        this.warehouse[itemId] = next <= 0.00001 ? 0 : next;
       }
     }
   }
@@ -1102,6 +1138,10 @@ export class FixedTimestepEngine {
 
       if (node.buildingId === 'splitter') {
         this.stepSplitter(node, state, dtSec, emaAlpha);
+      } else if (node.buildingId === 'belt_junction') {
+        this.stepBeltJunction(state, dtSec, emaAlpha);
+      } else if (node.buildingId === 'underground_tunnel') {
+        this.stepUndergroundTunnel(node, state, dtSec, emaAlpha);
       }
     }
 
@@ -1130,7 +1170,7 @@ export class FixedTimestepEngine {
       const tgtState = this.nodeStates.get(tgt.id);
       if (!srcState || !tgtState) continue;
 
-      const beltCapPerSec = BELT_SPECS[edge.beltTier]?.ratePerSec ?? 2;
+      const beltCapPerSec = BELT_SPECS[edge.beltTier]?.ratePerSec ?? 6;
       const maxMove = beltCapPerSec * dtSec;
       const srcHandle = edge.sourceHandle ?? 'out-0';
       const tgtHandle = edge.targetHandle ?? 'in-0';
@@ -1140,14 +1180,24 @@ export class FixedTimestepEngine {
       let available = 0;
 
       if (src.buildingId === 'storage_mk1') {
-        // Pick first stored item accepted by target
-        for (const [storedId, qty] of Object.entries(srcState.storage)) {
-          if (typeof qty === 'number' && qty > 0.00001) {
-            const candidate = storedId as ItemId;
-            if (this.canTargetAcceptItem(tgt, tgtState, tgtHandle, candidate)) {
-              itemId = candidate;
-              available = qty;
-              break;
+        const filterItem = src.storageOutFilter ?? null;
+        if (filterItem) {
+          // Strict explicit output filter: never fall back to any other stored item
+          const qty = srcState.storage[filterItem] ?? 0;
+          if (qty > 0.00001) {
+            itemId = filterItem;
+            available = qty;
+          }
+        } else {
+          // Unfiltered fallback: pick first stored item accepted by target
+          for (const [storedId, qty] of Object.entries(srcState.storage)) {
+            if (typeof qty === 'number' && qty > 0.00001) {
+              const candidate = storedId as ItemId;
+              if (this.canTargetAcceptItem(tgt, tgtState, tgtHandle, candidate)) {
+                itemId = candidate;
+                available = qty;
+                break;
+              }
             }
           }
         }
@@ -1189,7 +1239,12 @@ export class FixedTimestepEngine {
           const outSlot = srcState.outputs[srcHandle];
           if (outSlot) {
             outSlot.amount = Math.max(0, outSlot.amount - moved);
-            if (outSlot.amount <= 0.00001 && src.buildingId === 'splitter') {
+            if (
+              outSlot.amount <= 0.00001 &&
+              (src.buildingId === 'splitter' ||
+                src.buildingId === 'belt_junction' ||
+                src.buildingId === 'underground_tunnel')
+            ) {
               outSlot.amount = 0;
               outSlot.itemId = null;
             }
@@ -1408,6 +1463,100 @@ export class FixedTimestepEngine {
     }
   }
 
+  /**
+   * Vanilla DSP T-merge semantics: straight main belt (`in-0`) takes priority
+   * into `out-0`, while side-merged branches (`in-1`, `in-2`) fill remaining headroom.
+   */
+  private stepBeltJunction(
+    state: NodeSimState,
+    dtSec: number,
+    emaAlpha: number,
+  ): void {
+    const outSlot = state.outputs['out-0'];
+    if (!outSlot) return;
+
+    let totalRouted = 0;
+    let blockedInputs = 0;
+
+    for (const inKey of ['in-0', 'in-1', 'in-2'] as const) {
+      const inBuf = state.inputs[inKey];
+      if (!inBuf || !inBuf.itemId || inBuf.amount <= 0.00001) continue;
+      const item = inBuf.itemId;
+      state.activeItemId = item;
+
+      const compatible = !outSlot.itemId || outSlot.itemId === item;
+      const headroom = compatible ? Math.max(0, outSlot.capacity - outSlot.amount) : 0;
+      if (headroom > 0.00001) {
+        const moved = Math.min(inBuf.amount, headroom);
+        outSlot.itemId = item;
+        outSlot.amount += moved;
+        inBuf.amount -= moved;
+        if (inBuf.amount <= 0.00001) {
+          inBuf.amount = 0;
+          inBuf.itemId = null;
+        }
+        totalRouted += moved;
+      } else {
+        blockedInputs += 1;
+      }
+    }
+
+    const instRate = (totalRouted / dtSec) * 60;
+    state.smoothedOutputPerMin += (instRate - state.smoothedOutputPerMin) * emaAlpha;
+    if (blockedInputs > 0 && totalRouted <= 0.00001) {
+      state.status = 'BLOCKED';
+    } else if (state.smoothedOutputPerMin > 0.2) {
+      state.status = 'SYNC';
+    } else {
+      state.status = 'IDLE';
+    }
+  }
+
+  private stepUndergroundTunnel(
+    node: InternalSimNode,
+    state: NodeSimState,
+    dtSec: number,
+    emaAlpha: number,
+  ): void {
+    const inSlot =
+      node.tunnelRole === 'exit' ? state.inputs['ug-in'] : state.inputs['in-0'];
+    const outSlot =
+      node.tunnelRole === 'exit' ? state.outputs['out-0'] : state.outputs['ug-out'];
+    if (!inSlot || !outSlot) return;
+
+    let routed = 0;
+    let blocked = false;
+    if (inSlot.itemId && inSlot.amount > 0.00001) {
+      const item = inSlot.itemId;
+      state.activeItemId = item;
+      const compatible = !outSlot.itemId || outSlot.itemId === item;
+      const headroom = compatible ? Math.max(0, outSlot.capacity - outSlot.amount) : 0;
+      if (headroom > 0.00001) {
+        const moved = Math.min(inSlot.amount, headroom);
+        outSlot.itemId = item;
+        outSlot.amount += moved;
+        inSlot.amount -= moved;
+        if (inSlot.amount <= 0.00001) {
+          inSlot.amount = 0;
+          inSlot.itemId = null;
+        }
+        routed = moved;
+      } else {
+        blocked = true;
+      }
+    }
+
+    const instRate = (routed / dtSec) * 60;
+    state.smoothedOutputPerMin += (instRate - state.smoothedOutputPerMin) * emaAlpha;
+    if (blocked) {
+      state.status = 'BLOCKED';
+    } else if (state.smoothedOutputPerMin > 0.2) {
+      state.status = 'SYNC';
+    } else {
+      state.status = 'IDLE';
+    }
+  }
+
   private stepExtractor(
     node: InternalSimNode,
     state: NodeSimState,
@@ -1448,10 +1597,10 @@ export class FixedTimestepEngine {
 
     const baseRatePerMin =
       node.buildingId === 'miner_mk1'
-        ? 30
+        ? MINER_BASE_RATE_PER_MIN
         : node.buildingId === 'water_pump'
-          ? 60
-          : (vein.veinYieldRate ?? 36);
+          ? WATER_PUMP_BASE_RATE_PER_MIN
+          : (vein.veinYieldRate ?? OIL_EXTRACTOR_DEFAULT_RATE_PER_MIN);
 
     const effectiveRatePerMin = baseRatePerMin * miningBonus * eta;
     const headroom = outSlot.capacity - outSlot.amount;
@@ -1696,7 +1845,9 @@ export class FixedTimestepEngine {
       case 'storage_mk1': {
         return this.getStorageHeadroom(tgt, tgtState, itemId, false) > 0.001;
       }
-      case 'splitter': {
+      case 'splitter':
+      case 'belt_junction':
+      case 'underground_tunnel': {
         const slot = tgtState.inputs[tgtHandle];
         if (!slot) return false;
         return (!slot.itemId || slot.itemId === itemId) && slot.amount < slot.capacity - 0.001;
@@ -1732,7 +1883,9 @@ export class FixedTimestepEngine {
       case 'storage_mk1': {
         return this.getStorageHeadroom(tgt, tgtState, itemId, false);
       }
-      case 'splitter': {
+      case 'splitter':
+      case 'belt_junction':
+      case 'underground_tunnel': {
         const slot = tgtState.inputs[tgtHandle];
         if (!slot) return 0;
         if (slot.itemId && slot.itemId !== itemId) return 0;

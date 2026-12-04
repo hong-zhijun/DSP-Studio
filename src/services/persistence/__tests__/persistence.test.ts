@@ -183,7 +183,7 @@ describe('Persistence SaveEnvelope & Migration Pipeline', () => {
       .map((n) => n.position.x);
     expect(Math.max(...migVeinXs) - Math.min(...migVeinXs)).toBeGreaterThan(500);
     const migOil = migrated.nodes.find((n) => n.id === 'vein-oil-01');
-    expect(migOil?.data.veinYieldRate).toBe(45);
+    expect(migOil?.data.veinYieldRate).toBe(180);
 
     // Expansion planet generates board-scoped locked irregular veins
     const exp = createExpansionPlanetGraph('board-exp-2', 2, 99);
@@ -215,5 +215,9 @@ describe('Persistence SaveEnvelope & Migration Pipeline', () => {
     expect(migrated.edges.map((e) => e.id)).toEqual(['e1', 'e3', 'e4']);
     expect(migrated.edges.find((e) => e.id === 'e3')?.targetHandle).toBe('in-0');
     expect(migrated.edges.find((e) => e.id === 'e4')?.sourceHandle).toBe('out-0');
+    // Legacy belt edges receive automatic paidCost backfill so demolish refunds fairly
+    const e1 = migrated.edges.find((e) => e.id === 'e1');
+    expect(e1?.data?.billedSegments).toBeGreaterThanOrEqual(1);
+    expect(e1?.data?.paidCost?.iron_ingot).toBeGreaterThanOrEqual(2);
   });
 });

@@ -1,6 +1,7 @@
 import { useReactFlow, useViewport } from '@xyflow/react';
 import {
   Grid3X3,
+  Lock,
   Maximize2,
   Minus,
   Package,
@@ -9,15 +10,37 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { PackBlueprintDialog } from '@/app/components/PackBlueprintDialog';
-import { AppButton, IconButton, toast } from '@/components/ui';
-import { useAuthStore, useGraphStore, usePreferencesStore } from '@/stores';
+import { AppButton, AppTooltip, GameIcon, IconButton, toast } from '@/components/ui';
+import { BELT_TIER_LIST, type BeltTier } from '@/data/belts';
+import { ITEMS_BY_ID, type ItemId } from '@/data/items';
+import { TECH_BY_ID, getMaxBeltTier } from '@/data/techTree';
+import { cn } from '@/lib/cn';
+import {
+  useAuthStore,
+  useGraphStore,
+  usePreferencesStore,
+  useRuntimeStore,
+} from '@/stores';
+
+function formatUnitCost(cost: Partial<Record<ItemId, number>>): string {
+  return Object.entries(cost)
+    .filter(([, v]) => typeof v === 'number' && v > 0)
+    .map(([id, v]) => `${ITEMS_BY_ID[id as ItemId]?.name ?? id}×${v}`)
+    .join(' + ');
+}
 
 export function CanvasToolbar() {
   const { zoomIn, zoomOut, fitView, setViewport } = useReactFlow();
   const { zoom } = useViewport();
   const showGrid = usePreferencesStore((s) => s.showGrid);
   const setShowGrid = usePreferencesStore((s) => s.setShowGrid);
+  const activeBeltTier = usePreferencesStore((s) => s.activeBeltTier);
+  const setActiveBeltTier = usePreferencesStore((s) => s.setActiveBeltTier);
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
+  const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
+
+  const maxUnlockedTier = getMaxBeltTier(unlockedTechIds);
+  const effectiveBeltTier = Math.min(activeBeltTier, maxUnlockedTier) as BeltTier;
 
   const activeGraph = useGraphStore((s) => s.graphs[s.activeBoardId]);
   const selectedNodeIds = useMemo(
@@ -29,6 +52,17 @@ export function CanvasToolbar() {
 
   const handleResetZoom = () => {
     void setViewport({ x: 40, y: 20, zoom: 1 }, { duration: 180 });
+  };
+
+  const handleSelectBeltTier = (tier: BeltTier) => {
+    if (tier > maxUnlockedTier) {
+      const reqTech = TECH_BY_ID[BELT_TIER_LIST[tier - 1].requiredTechId];
+      toast.warning(`尚未解锁 ${BELT_TIER_LIST[tier - 1].name}`, {
+        description: `请先在科技树研究：${reqTech.name}`,
+      });
+      return;
+    }
+    setActiveBeltTier(tier);
   };
 
   const handleOpenPack = () => {
@@ -48,9 +82,73 @@ export function CanvasToolbar() {
   return (
     <>
       <div
-        className="pointer-events-auto absolute bottom-3.5 left-3.5 z-20 flex items-center gap-1 rounded-[4px] border border-subtle bg-panel p-1 shadow-panel"
+        className="pointer-events-auto absolute bottom-3.5 left-3.5 z-20 flex flex-wrap items-center gap-1 rounded-[4px] border border-subtle bg-panel p-1 shadow-panel"
         onContextMenu={(e) => e.stopPropagation()}
       >
+        {/* Active Belt Tier Selector (Mk.I / Mk.II / Mk.III) */}
+        <div className="flex items-center gap-0.5 rounded-[3px] border border-subtle bg-base p-0.5">
+          {BELT_TIER_LIST.map((spec) => {
+            const unlocked = spec.tier <= maxUnlockedTier;
+            const selected = unlocked && effectiveBeltTier === spec.tier;
+            const reqTech = TECH_BY_ID[spec.requiredTechId];
+            return (
+              <AppTooltip
+                key={spec.tier}
+                side="top"
+                content={
+                  <div className="space-y-1 text-[11px] tabular-nums">
+                    <div className="font-bold text-fg-primary">
+                      {spec.name} · {spec.ratePerMin}/m ({spec.ratePerSec}/s) [{spec.tier}]
+                    </div>
+                    <div className="text-fg-secondary">
+                      每组造价：{formatUnitCost(spec.unitBuildCost)}
+                    </div>
+                    {!unlocked ? (
+                      <div className="font-semibold text-amber">
+                        需先解锁科技：{reqTech.name}
+                      </div>
+                    ) : (
+                      <div className="text-fg-muted">
+                        切换后新建传送带与隧道将默认按此等级铺设
+                      </div>
+                    )}
+                  </div>
+                }
+              >
+                <button
+                  type="button"
+                  onClick={() => handleSelectBeltTier(spec.tier)}
+                  className={cn(
+                    'flex cursor-pointer items-center gap-1 rounded-[2px] border px-1.5 py-0.5 font-mono text-[10.5px] font-bold leading-none tabular-nums transition-colors',
+                    selected
+                      ? spec.tier === 3
+                        ? 'border-sky bg-sky-soft text-sky'
+                        : spec.tier === 2
+                          ? 'border-teal bg-teal-soft text-teal'
+                          : 'border-amber bg-amber-soft text-amber'
+                      : unlocked
+                        ? 'border-transparent text-fg-secondary hover:border-subtle hover:bg-hover hover:text-fg-primary'
+                        : 'border-transparent text-fg-muted opacity-55 hover:opacity-80',
+                  )}
+                >
+                  <GameIcon
+                    kind="building"
+                    id={spec.iconId}
+                    size={14}
+                    alt={spec.name}
+                    fallbackCode={spec.code}
+                    fallbackTone={unlocked ? spec.tone : 'muted'}
+                  />
+                  <span>{spec.code}</span>
+                  {!unlocked ? <Lock className="h-2.5 w-2.5" /> : null}
+                </button>
+              </AppTooltip>
+            );
+          })}
+        </div>
+
+        <div className="mx-0.5 h-4 w-px bg-subtle" />
+
         <IconButton
           size="xs"
           tooltip="放大视口"

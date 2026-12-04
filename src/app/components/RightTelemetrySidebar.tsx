@@ -1,5 +1,7 @@
 import {
   AlertTriangle,
+  ArrowDownUp,
+  ArrowRight,
   ArrowUpFromLine,
   Copy,
   PackageOpen,
@@ -30,7 +32,12 @@ import {
   useConfirm,
   type AppSelectOption,
 } from '@/components/ui';
-import { BELT_SPECS, BELT_TIER_LIST, type BeltTier } from '@/data/belts';
+import {
+  BELT_SPECS,
+  BELT_TIER_LIST,
+  computeBeltTransitionDelta,
+  type BeltTier,
+} from '@/data/belts';
 import { BUILDINGS_BY_ID } from '@/data/buildings';
 import {
   BUILDING_MATERIAL_IDS,
@@ -49,10 +56,13 @@ import {
   getUnlockedRecipes,
 } from '@/data/techTree';
 import {
+  demolishEdgeWithRefund,
   demolishNodeWithRefund,
   handMineResource,
   tryChangeNodeStackCount,
+  tryConvertEdgeToTunnel,
   tryDuplicateNode,
+  tryUpgradeEdgeBeltTier,
 } from '@/services/factoryActions';
 import {
   useAuthStore,
@@ -325,6 +335,59 @@ function SelectedNodeInspector({
     [],
   );
 
+  // Storage output filter options: pin items currently in this storage to top for 1-click selection
+  const storageFilterOptions = useMemo<AppSelectOption[]>(() => {
+    if (data.buildingId !== 'storage_mk1') return [];
+    const inStockMap = new Map<ItemId, number>();
+    for (const entry of runtime?.storageSummary ?? []) {
+      if (entry.amount > 0) {
+        inStockMap.set(entry.itemId, Math.floor(entry.amount));
+      }
+    }
+    const inStockItems = ITEMS_LIST.filter((it) => inStockMap.has(it.id));
+    const otherItems = ITEMS_LIST.filter((it) => !inStockMap.has(it.id));
+
+    return [
+      { value: '__none__', label: '不限制 (自动匹配)' },
+      ...inStockItems.map((item) => ({
+        value: item.id,
+        label: `${item.name} [仓内 ${inStockMap.get(item.id)}]`,
+        code: item.shortCode,
+      })),
+      ...otherItems.map((item) => ({
+        value: item.id,
+        label: item.name,
+        code: item.shortCode,
+      })),
+    ];
+  }, [data.buildingId, runtime?.storageSummary]);
+
+  const handleStorageOutFilterChange = (val: string) => {
+    const nextFilter: ItemId | null = val === '__none__' ? null : (val as ItemId);
+    updateNodeData(nodeId, { storageOutFilter: nextFilter });
+
+    if (!nextFilter) return;
+    const state = useGraphStore.getState();
+    const activeGraph = state.graphs[state.activeBoardId];
+    if (!activeGraph) return;
+
+    const outEdge = activeGraph.edges.find(
+      (e) => e.source === nodeId && (e.sourceHandle ?? 'out-0') === 'out-0',
+    );
+    if (!outEdge) return;
+
+    const tgtNode = activeGraph.nodes.find((n) => n.id === outEdge.target);
+    if (!tgtNode) return;
+    const tgtPort = getNodePorts(tgtNode.data).inputs.find(
+      (p) => p.id === (outEdge.targetHandle ?? 'in-0'),
+    );
+    if (tgtPort?.kind === 'item' && tgtPort.itemId && tgtPort.itemId !== nextFilter) {
+      toast.warning('出仓过滤与下游端口不匹配', {
+        description: `当前锁定出仓 ${ITEMS_BY_ID[nextFilter].name}，但下游需要 ${ITEMS_BY_ID[tgtPort.itemId].name}；出口已停发以防串货。`,
+      });
+    }
+  };
+
   const handleDemolish = async () => {
     const ok = await confirm({
       title: 'DEMOLISH UNIT',
@@ -587,7 +650,7 @@ function SelectedNodeInspector({
         </div>
       ) : null}
 
-      {/* Storage Controls: Transfer + DSP Slot Lock Limit */}
+      {/* Storage Controls: Transfer + Output Filter + DSP Slot Lock Limit */}
       {data.buildingId === 'storage_mk1' ? (
         <div className="space-y-2 border-t border-subtle pt-2">
           <AppButton
@@ -600,6 +663,26 @@ function SelectedNodeInspector({
             <ArrowUpFromLine className="h-3.5 w-3.5" />
             <span>取出到背包 / 存入储物仓</span>
           </AppButton>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-fg-muted">出仓物品过滤</span>
+              {data.storageOutFilter ? (
+                <StateTag tone="teal">
+                  锁: {ITEMS_BY_ID[data.storageOutFilter].name}
+                </StateTag>
+              ) : (
+                <span className="text-[10px] text-fg-muted">自动匹配</span>
+              )}
+            </div>
+            <AppSelect
+              value={data.storageOutFilter ?? '__none__'}
+              options={storageFilterOptions}
+              disabled={isVisitor}
+              onValueChange={handleStorageOutFilterChange}
+              ariaLabel="储物仓出仓物品过滤"
+            />
+          </div>
 
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[11.5px] tabular-nums">
@@ -638,6 +721,36 @@ function SelectedNodeInspector({
             nodeId={nodeId}
             nodeLabel={data.label}
           />
+        </div>
+      ) : null}
+
+      {/* Underground Tunnel Pair Controls */}
+      {data.buildingId === 'underground_tunnel' && data.tunnelPairId ? (
+        <div className="space-y-1.5 rounded-[3px] border border-sky/40 bg-sky-soft/40 p-2">
+          <div className="flex items-center justify-between text-[11.5px]">
+            <span className="font-semibold text-sky">
+              {data.tunnelCode ?? 'TUN'} ·{' '}
+              {data.tunnelRole === 'exit' ? '地下出地口' : '地下入地口'}
+            </span>
+            <StateTag tone="blue">
+              {data.tunnelRole === 'exit' ? 'OUT' : 'IN'}
+            </StateTag>
+          </div>
+          <p className="text-[11px] leading-snug text-fg-secondary">
+            拖动任意一端即可跨越挡路建筑与传送带；点击虚线通道可补差价同步升级至 Mk.II / Mk.III。
+          </p>
+          <AppButton
+            size="xs"
+            onClick={() =>
+              useGraphStore.getState().setSelectedNodeId(data.tunnelPairId!)
+            }
+            className="w-full"
+          >
+            <ArrowRight className="h-3 w-3 text-sky" />
+            <span>
+              {data.tunnelRole === 'exit' ? '跳转到配对入地口' : '跳转到配对出地口'}
+            </span>
+          </AppButton>
         </div>
       ) : null}
 
@@ -747,6 +860,13 @@ function SelectedNodeInspector({
   );
 }
 
+function formatCostCompact(cost: Partial<Record<ItemId, number>>): string {
+  return Object.entries(cost)
+    .filter(([, amt]) => typeof amt === 'number' && amt > 0)
+    .map(([id, amt]) => `${ITEMS_BY_ID[id as ItemId]?.name ?? id}×${amt}`)
+    .join(' ');
+}
+
 function SelectedEdgeInspector({
   edgeId,
   data,
@@ -757,21 +877,43 @@ function SelectedEdgeInspector({
   const runtime = useEdgeRuntime(edgeId);
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
-  const updateEdgeBeltTier = useGraphStore((s) => s.updateEdgeBeltTier);
-  const deleteEdge = useGraphStore((s) => s.deleteEdge);
 
   const currentTier: BeltTier = data?.beltTier ?? 1;
   const maxUnlockedTier = getMaxBeltTier(unlockedTechIds);
   const item = runtime?.itemId ? ITEMS_BY_ID[runtime.itemId] : null;
+  const isVeinCoupling = data?.isVeinCoupling === true;
+  const isUnderground = data?.isUnderground === true;
+  const segments = Math.max(1, data?.billedSegments ?? 1);
+  const currentSpec = BELT_SPECS[currentTier];
 
   return (
     <div className="space-y-2.5">
-      <div className="space-y-1 rounded-[3px] border border-subtle bg-panel p-2">
-        <KvRow
-          label="当前等级"
-          value={BELT_SPECS[currentTier].name}
-          tone={BELT_SPECS[currentTier].tone}
-        />
+      <div className="space-y-1.5 rounded-[3px] border border-subtle bg-panel p-2">
+        <div className="flex items-center gap-2 border-b border-subtle pb-1.5">
+          <GameIcon
+            kind="building"
+            id={isUnderground ? 'underground_tunnel' : currentSpec.iconId}
+            size={24}
+            alt={currentSpec.name}
+            fallbackCode={currentSpec.code}
+            fallbackTone={currentSpec.tone}
+          />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[12.5px] font-bold text-fg-primary">
+              {isVeinCoupling
+                ? '矿脉采集耦合'
+                : isUnderground
+                  ? `${data?.label ?? '地下隧道'} · ${currentSpec.code}`
+                  : currentSpec.name}
+            </div>
+            <div className="text-[10.5px] text-fg-muted tabular-nums">
+              {isVeinCoupling
+                ? '免建材耦合 · 不限带速'
+                : `计费长度 ${segments} 组 · 运力 ${currentSpec.ratePerMin}/m (${currentSpec.ratePerSec}/s)`}
+            </div>
+          </div>
+        </div>
+
         <KvRow
           label="传输物料"
           value={
@@ -793,64 +935,125 @@ function SelectedEdgeInspector({
         />
         <KvRow
           label="实时流量"
-          value={`${(runtime?.flowRatePerMin ?? 0).toFixed(1)} / ${BELT_SPECS[currentTier].ratePerMin} /m`}
+          value={
+            isVeinCoupling
+              ? `${(runtime?.flowRatePerMin ?? 0).toFixed(1)} /m`
+              : `${(runtime?.flowRatePerMin ?? 0).toFixed(1)} / ${currentSpec.ratePerMin} /m`
+          }
           tone={runtime?.blocked ? 'red' : 'teal'}
         />
-        <SegmentedBar
-          value={runtime?.utilization ?? 0}
-          tone={
-            runtime?.blocked
-              ? 'red'
-              : (runtime?.utilization ?? 0) > 0.92
-                ? 'orange'
-                : 'teal'
-          }
-          className="pt-1"
-        />
+        {!isVeinCoupling ? (
+          <SegmentedBar
+            value={runtime?.utilization ?? 0}
+            tone={
+              runtime?.blocked
+                ? 'red'
+                : (runtime?.utilization ?? 0) > 0.92
+                  ? 'orange'
+                  : 'teal'
+            }
+            className="pt-1"
+          />
+        ) : null}
       </div>
 
-      <div className="space-y-1.5">
-        <span className="text-[10.5px] text-fg-muted">升级传送带等级</span>
-        <div className="space-y-1">
-          {BELT_TIER_LIST.map((spec) => {
-            const unlocked = spec.tier <= maxUnlockedTier;
-            const reqTech = TECH_BY_ID[spec.requiredTechId];
-            return (
-              <AppButton
-                key={spec.tier}
-                size="xs"
-                active={currentTier === spec.tier}
-                disabled={isVisitor || !unlocked}
-                onClick={() => {
-                  updateEdgeBeltTier(edgeId, spec.tier);
-                  toast.success(`传送带已切换为 ${spec.name}`, {
-                    description: `带宽上限 ${spec.ratePerMin} /min`,
-                  });
-                }}
-                className="w-full justify-between"
-              >
-                <span>{spec.name}</span>
-                <span className="text-[10px] text-fg-muted tabular-nums">
-                  {unlocked ? `${spec.ratePerMin}/m` : `需 ${reqTech.name}`}
-                </span>
-              </AppButton>
-            );
-          })}
+      {!isVeinCoupling ? (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[10.5px] text-fg-muted">
+            <span>升级 / 切换传送带等级</span>
+            <span className="tabular-nums">{segments} 组</span>
+          </div>
+          <div className="space-y-1">
+            {BELT_TIER_LIST.map((spec) => {
+              const unlocked = spec.tier <= maxUnlockedTier;
+              const reqTech = TECH_BY_ID[spec.requiredTechId];
+              const isCurrent = currentTier === spec.tier;
+              const { spend, refund } = computeBeltTransitionDelta(
+                currentTier,
+                spec.tier,
+                segments,
+              );
+              const spendLabel = formatCostCompact(spend);
+              const refundLabel = formatCostCompact(refund);
+
+              return (
+                <AppButton
+                  key={spec.tier}
+                  size="xs"
+                  active={isCurrent}
+                  disabled={isVisitor || !unlocked || isCurrent}
+                  onClick={() => tryUpgradeEdgeBeltTier(edgeId, spec.tier)}
+                  className="h-auto w-full flex-col items-stretch gap-0.5 py-1.5"
+                >
+                  <div className="flex w-full items-center justify-between gap-1">
+                    <span className="inline-flex items-center gap-1.5">
+                      <GameIcon
+                        kind="building"
+                        id={spec.iconId}
+                        size={14}
+                        alt={spec.name}
+                        fallbackCode={spec.code}
+                        fallbackTone={unlocked ? spec.tone : 'muted'}
+                      />
+                      <span>{spec.name}</span>
+                    </span>
+                    <span className="text-[10px] text-fg-muted tabular-nums">
+                      {unlocked ? `${spec.ratePerMin}/m` : `需 ${reqTech.name}`}
+                    </span>
+                  </div>
+                  {unlocked && !isCurrent && (spendLabel || refundLabel) ? (
+                    <div className="flex w-full justify-between text-[9.5px] tabular-nums">
+                      <span className="text-fg-muted">
+                        {spendLabel ? '补差价' : '降级退料'}
+                      </span>
+                      <span className={spendLabel ? 'text-amber' : 'text-teal'}>
+                        {spendLabel ? `-${spendLabel}` : `+${refundLabel}`}
+                      </span>
+                    </div>
+                  ) : null}
+                </AppButton>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      ) : null}
+
+      {!isVeinCoupling && !isUnderground && !isVisitor ? (
+        <AppButton
+          size="xs"
+          variant="default"
+          onClick={() => tryConvertEdgeToTunnel(edgeId)}
+          className="w-full justify-between"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <ArrowDownUp className="h-3 w-3 text-sky" />
+            <span>转为地下隧道跨线</span>
+          </span>
+          <span className="text-[9.5px] text-fg-muted">铁6 石4 齿4</span>
+        </AppButton>
+      ) : null}
 
       {!isVisitor ? (
         <AppButton
           size="xs"
           variant="danger"
           onClick={() => {
-            deleteEdge(edgeId);
-            toast.warning('已拆除传送带');
+            if (demolishEdgeWithRefund(edgeId)) {
+              toast.warning(
+                isUnderground
+                  ? '已拆除整对地下隧道并全额退料'
+                  : '已拆除传送带并全额退还材料',
+              );
+            }
           }}
           className="w-full"
         >
           <Trash2 className="h-3 w-3" />
-          <span>拆除该传送带</span>
+          <span>
+            {isUnderground
+              ? '拆除整对地下隧道 (全额退料)'
+              : '拆除该传送带 (全额退料)'}
+          </span>
         </AppButton>
       ) : null}
     </div>

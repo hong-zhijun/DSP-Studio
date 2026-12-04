@@ -22,8 +22,7 @@ import {
 import {
   BUILDING_MATERIAL_IDS,
   ITEMS_BY_ID,
-  type BuildingMaterialId,
-  type MaterialPool,
+  type ItemId,
 } from '@/data/items';
 import {
   getRequiredTechForBuilding,
@@ -57,15 +56,15 @@ function formatPowerHint(powerKw: number): string {
 
 function computeMaxBuildable(
   cost: BuildingDef['buildCost'],
-  materials: MaterialPool,
+  warehouse: Partial<Record<ItemId, number>>,
 ): number {
   const entries = Object.entries(cost).filter(
     ([, amt]) => typeof amt === 'number' && amt > 0,
-  ) as Array<[BuildingMaterialId, number]>;
+  ) as Array<[ItemId, number]>;
   if (entries.length === 0) return 999;
   let minCount = Infinity;
   for (const [matId, need] of entries) {
-    const owned = Math.floor(materials[matId] ?? 0);
+    const owned = Math.floor(warehouse[matId] ?? 0);
     minCount = Math.min(minCount, Math.floor(owned / need));
   }
   return Number.isFinite(minCount) ? Math.max(0, minCount) : 0;
@@ -76,7 +75,7 @@ interface PaletteUnitItemProps {
   unlocked: boolean;
   requiredTechName?: string;
   readOnly: boolean;
-  materials: MaterialPool;
+  warehouse: Partial<Record<ItemId, number>>;
   onInspect: (buildingId: BuildingId) => void;
 }
 
@@ -85,7 +84,7 @@ function PaletteUnitItem({
   unlocked,
   requiredTechName,
   readOnly,
-  materials,
+  warehouse,
   onInspect,
 }: PaletteUnitItemProps) {
   const handleDragStart = (event: DragEvent<HTMLButtonElement>) => {
@@ -99,8 +98,8 @@ function PaletteUnitItem({
 
   const costEntries = Object.entries(building.buildCost).filter(
     ([, amt]) => typeof amt === 'number' && amt > 0,
-  ) as Array<[BuildingMaterialId, number]>;
-  const buildableCount = computeMaxBuildable(building.buildCost, materials);
+  ) as Array<[ItemId, number]>;
+  const buildableCount = computeMaxBuildable(building.buildCost, warehouse);
 
   const tooltipContent = (
     <div className="min-w-[245px] max-w-[295px] space-y-2 py-0.5">
@@ -149,7 +148,7 @@ function PaletteUnitItem({
           <div className="flex flex-wrap gap-1.5">
             {costEntries.map(([matId, amt]) => {
               const item = ITEMS_BY_ID[matId];
-              const owned = Math.floor(materials[matId] ?? 0);
+              const owned = Math.floor(warehouse[matId] ?? 0);
               const enough = owned >= amt;
               return (
                 <span
@@ -256,6 +255,7 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
 
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
   const materials = useRuntimeStore((s) => s.global.materials);
+  const warehouse = useRuntimeStore((s) => s.global.warehouse);
   const backpackUsedSlots = useRuntimeStore((s) => s.global.backpackUsedSlots);
   const backpackSlotLimit = useRuntimeStore((s) => s.global.backpackSlotLimit);
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
@@ -412,7 +412,7 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
                           unlocked={unlocked}
                           requiredTechName={reqTech?.name}
                           readOnly={isVisitor}
-                          materials={materials}
+                          warehouse={warehouse}
                           onInspect={setDetailBuildingId}
                         />
                       );
@@ -460,7 +460,7 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
                         {filteredBlueprints.map((bp) => {
                           const bpBuildable = computeMaxBuildable(
                             bp.buildCost,
-                            materials,
+                            warehouse,
                           );
                           return (
                             <div

@@ -73,6 +73,8 @@ export function getBuildingSizeTier(buildingId: BuildingId): NodeSizeTier {
   switch (buildingId) {
     case 'wind_turbine':
     case 'solar_panel':
+    case 'underground_tunnel':
+    case 'belt_junction':
       return 'xs';
     case 'splitter':
     case 'ore_vein':

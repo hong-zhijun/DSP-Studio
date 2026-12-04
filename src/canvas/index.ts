@@ -12,6 +12,7 @@ export {
   type NodeTierSpec,
 } from './components/EngineeringNodeShell';
 export { EngineeringEdge } from './edges/EngineeringEdge';
+export { BeltJunctionNode } from './nodes/BeltJunctionNode';
 export { FactoryNode } from './nodes/FactoryNode';
 export { ParticleFlowOverlay } from './overlay/ParticleFlowOverlay';
 export {

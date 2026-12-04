@@ -1,5 +1,7 @@
 import type { Edge, Node, Viewport } from '@xyflow/react';
+import { computeBeltBuildCost, computeBeltSegmentsFromLength } from '@/data/belts';
 import type { BuildingId } from '@/data/buildings';
+import { isVeinCouplingBuildingPair } from '@/data/ports';
 import type { CanvasBoard, EngineeringEdgeData, FactoryNodeData } from '@/types';
 
 export const STARTER_BOARD_ID = 'board-mediterranean';
@@ -159,7 +161,7 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
       stackCount: 1,
       veinResource: 'crude_oil',
       veinPorts: 1,
-      veinYieldRate: 45,
+      veinYieldRate: 180,
     },
   },
   {
@@ -174,7 +176,7 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
       stackCount: 1,
       veinResource: 'crude_oil',
       veinPorts: 1,
-      veinYieldRate: 30,
+      veinYieldRate: 120,
     },
   },
 ];
@@ -384,7 +386,7 @@ export function createExpansionPlanetGraph(
         stackCount: 1,
         veinResource: 'crude_oil',
         veinPorts: 1,
-        veinYieldRate: 36,
+        veinYieldRate: 150,
       },
     },
   ];
@@ -555,11 +557,21 @@ export function normalizeTerrainBoardGraph(
       node.data.buildingId === 'ore_vein' &&
       node.data.veinResource === 'crude_oil' &&
       typeof node.data.veinYieldRate === 'number' &&
-      node.data.veinYieldRate > 60;
+      (node.data.veinYieldRate <= 60 || node.data.veinYieldRate > 200);
 
     if (!needsDraggableLock && !posChanged && !needsYieldRebalance) {
       return node;
     }
+
+    const oldYield = node.data.veinYieldRate ?? 36;
+    const nextYield =
+      oldYield > 200
+        ? 180
+        : oldYield >= 40
+          ? 180
+          : oldYield >= 34
+            ? 150
+            : 120;
 
     changed = true;
     return {
@@ -570,14 +582,77 @@ export function normalizeTerrainBoardGraph(
         ? {
             data: {
               ...node.data,
-              veinYieldRate: (node.data.veinYieldRate ?? 0) >= 200 ? 45 : 30,
+              veinYieldRate: nextYield,
             },
           }
         : {}),
     };
   });
 
-  if (!changed) {
+  // Backfill billing metadata & coupling flags on legacy edges so old saves
+  // never owe retroactive materials and still get full fair refunds on demolish.
+  const nodeById = new Map(nextNodes.map((n) => [n.id, n]));
+  let edgesBackfilled = false;
+  const finalEdges = workingGraph.edges.map((edge) => {
+    const srcNode = nodeById.get(edge.source);
+    const tgtNode = nodeById.get(edge.target);
+    const isVein = isVeinCouplingBuildingPair(
+      srcNode?.data.buildingId,
+      tgtNode?.data.buildingId,
+    );
+    const isUnderground =
+      edge.data?.isUnderground === true ||
+      (edge.sourceHandle === 'ug-out' && edge.targetHandle === 'ug-in');
+
+    const hasBilling =
+      edge.data?.billedSegments !== undefined && edge.data?.paidCost !== undefined;
+    const hasCouplingFlag = Boolean(edge.data?.isVeinCoupling) === isVein;
+    const hasUndergroundFlag = Boolean(edge.data?.isUnderground) === isUnderground;
+
+    if (hasBilling && hasCouplingFlag && hasUndergroundFlag) {
+      return edge;
+    }
+
+    edgesBackfilled = true;
+    const beltTier = edge.data?.beltTier ?? 1;
+    if (isVein) {
+      return {
+        ...edge,
+        data: {
+          ...edge.data,
+          beltTier,
+          isVeinCoupling: true,
+          isUnderground: false,
+          billedSegments: 0,
+          paidCost: {},
+        },
+      };
+    }
+
+    const approxDist =
+      srcNode && tgtNode
+        ? Math.abs(tgtNode.position.x - srcNode.position.x) +
+          Math.abs(tgtNode.position.y - srcNode.position.y)
+        : 160;
+    const billedSegments =
+      edge.data?.billedSegments ?? computeBeltSegmentsFromLength(approxDist);
+    const paidCost =
+      edge.data?.paidCost ?? computeBeltBuildCost(beltTier, billedSegments);
+
+    return {
+      ...edge,
+      data: {
+        ...edge.data,
+        beltTier,
+        isVeinCoupling: false,
+        ...(isUnderground ? { isUnderground: true } : {}),
+        billedSegments,
+        paidCost,
+      },
+    };
+  });
+
+  if (!changed && !edgesBackfilled) {
     return graph;
   }
 
@@ -593,6 +668,7 @@ export function normalizeTerrainBoardGraph(
   return {
     ...workingGraph,
     nodes: nextNodes,
+    edges: finalEdges,
     viewport: nextViewport,
   };
 }

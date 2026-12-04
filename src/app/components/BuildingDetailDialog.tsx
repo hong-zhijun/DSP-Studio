@@ -25,7 +25,7 @@ import {
   ITEMS_BY_ID,
   SOLID_ORE_IDS,
   THERMAL_FUEL_IDS,
-  type BuildingMaterialId,
+  type ItemId,
 } from '@/data/items';
 import { getRecipesForBuilding } from '@/data/recipes';
 import {
@@ -109,7 +109,7 @@ const BUILDING_UPGRADE_CHAINS: Partial<Record<BuildingId, BuildingChainStep[]>> 
     { buildingId: 'ray_receiver', metric: '+15.0 MW 并网' },
   ],
   em_rail_ejector: [
-    { buildingId: 'em_rail_ejector', metric: '10 枚/m 弹射' },
+    { buildingId: 'em_rail_ejector', metric: '20 枚/m 弹射' },
     { buildingId: 'ray_receiver', metric: '+15.0 MW 接收' },
   ],
 };
@@ -167,11 +167,15 @@ function buildTechUpgradeSteps(building: BuildingDef): TechUpgradeStep[] {
       effects.push(`采集速率全局强化 +${pct}%`);
     }
 
-    if (building.id === 'splitter' && tech.unlockBeltTier && tech.unlockBeltTier > 1) {
+    if (
+      (building.id === 'splitter' || building.id === 'underground_tunnel') &&
+      tech.unlockBeltTier &&
+      tech.unlockBeltTier > 1
+    ) {
       effects.push(
         tech.unlockBeltTier === 2
-          ? '配套高速绿带 Mk.II (300/m)'
-          : '配套极速蓝带 Mk.III (900/m)',
+          ? '配套高速绿带 Mk.II (720/m)'
+          : '配套极速蓝带 Mk.III (1800/m)',
       );
     }
 
@@ -217,7 +221,7 @@ export function BuildingDetailDialog({
   onOpenTechTree,
 }: BuildingDetailDialogProps) {
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
-  const materials = useRuntimeStore((s) => s.global.materials);
+  const warehouse = useRuntimeStore((s) => s.global.warehouse);
 
   const building = buildingId ? BUILDINGS_BY_ID[buildingId] : null;
 
@@ -235,7 +239,7 @@ export function BuildingDetailDialog({
     if (!building) return [];
     return Object.entries(building.buildCost).filter(
       ([, amt]) => typeof amt === 'number' && amt > 0,
-    ) as Array<[BuildingMaterialId, number]>;
+    ) as Array<[ItemId, number]>;
   }, [building]);
 
   const recipes = useMemo(
@@ -350,7 +354,7 @@ export function BuildingDetailDialog({
               <div className="grid grid-cols-2 gap-1.5">
                 {costEntries.map(([matId, amt]) => {
                   const item = ITEMS_BY_ID[matId];
-                  const owned = Math.floor(materials[matId] ?? 0);
+                  const owned = Math.floor(warehouse[matId] ?? 0);
                   const enough = owned >= amt;
                   return (
                     <div
@@ -691,7 +695,7 @@ export function BuildingDetailDialog({
                     />
                     <span className="font-semibold text-fg-primary">{ore.name}</span>
                     <span className="text-teal font-bold">
-                      {(30 * miningBonus).toFixed(1)}/m
+                      {(180 * miningBonus).toFixed(0)}/m
                     </span>
                   </div>
                 );
@@ -709,7 +713,7 @@ export function BuildingDetailDialog({
               />
               <span className="font-semibold text-fg-primary">水</span>
               <span className="font-bold text-teal">
-                {(60 * miningBonus).toFixed(1)}/m
+                {(50 * miningBonus).toFixed(1)}/m
               </span>
             </div>
           ) : building.id === 'oil_extractor' ? (
@@ -724,7 +728,7 @@ export function BuildingDetailDialog({
               />
               <span className="font-semibold text-fg-primary">原油</span>
               <span className="font-bold text-amber">
-                {(30 * miningBonus).toFixed(0)}~{(45 * miningBonus).toFixed(0)}/m（随油井丰度）
+                {(120 * miningBonus).toFixed(0)}~{(180 * miningBonus).toFixed(0)}/m（随油井丰度）
               </span>
             </div>
           ) : building.id === 'thermal_power_plant' ? (
@@ -766,7 +770,7 @@ export function BuildingDetailDialog({
                 fallbackCode="SAL"
                 fallbackTone="orange"
               />
-              <span className="font-semibold text-fg-primary">太阳帆 ×10/m</span>
+              <span className="font-semibold text-fg-primary">太阳帆 ×20/m</span>
               <ArrowRight className="h-3.5 w-3.5 text-amber" />
               <span className="font-bold text-amber">在轨戴森云 (+36 kW/枚)</span>
             </div>

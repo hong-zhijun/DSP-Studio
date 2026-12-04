@@ -10,18 +10,21 @@ import {
   type Viewport,
 } from '@xyflow/react';
 import { create } from 'zustand';
-import type { BeltTier } from '@/data/belts';
+import {
+  computeBeltBuildCost,
+  type BeltTier,
+} from '@/data/belts';
 import {
   BUILDINGS_BY_ID,
   type BuildingId,
   type MaterialCost,
 } from '@/data/buildings';
+import type { ItemId } from '@/data/items';
 import {
-  BUILDING_MATERIAL_IDS,
-  type BuildingMaterialId,
-  type MaterialPool,
-} from '@/data/items';
-import { getNodePorts, validateConnection } from '@/data/ports';
+  getNodePorts,
+  isVeinCouplingBuildingPair,
+  validateConnection,
+} from '@/data/ports';
 import { getDefaultRecipeForBuilding } from '@/data/recipes';
 import {
   createExpansionPlanetGraph,
@@ -48,6 +51,7 @@ import type {
   CanvasBoard,
   EngineeringEdgeData,
   FactoryNodeData,
+  NodeRotation,
   SaveSummary,
 } from '@/types';
 
@@ -58,17 +62,18 @@ function nextId(prefix: string): string {
 }
 
 export function canAffordMaterialCost(
-  pool: MaterialPool,
+  pool: Partial<Record<ItemId, number>>,
   cost: MaterialCost,
   multiplier = 1,
-): { ok: boolean; missing: Partial<Record<BuildingMaterialId, number>> } {
-  const missing: Partial<Record<BuildingMaterialId, number>> = {};
+): { ok: boolean; missing: Partial<Record<ItemId, number>> } {
+  const missing: Partial<Record<ItemId, number>> = {};
   let ok = true;
-  for (const key of BUILDING_MATERIAL_IDS) {
-    const need = (cost[key] ?? 0) * multiplier;
-    if (need > 0 && (pool[key] ?? 0) < need) {
+  for (const [rawKey, rawVal] of Object.entries(cost)) {
+    const key = rawKey as ItemId;
+    const need = (rawVal ?? 0) * multiplier;
+    if (need > 0 && Math.floor(pool[key] ?? 0) < need) {
       ok = false;
-      missing[key] = need - (pool[key] ?? 0);
+      missing[key] = need - Math.floor(pool[key] ?? 0);
     }
   }
   return { ok, missing };
@@ -77,11 +82,11 @@ export function canAffordMaterialCost(
 export function negateMaterialCost(
   cost: MaterialCost,
   multiplier = 1,
-): Partial<Record<BuildingMaterialId, number>> {
-  const deltas: Partial<Record<BuildingMaterialId, number>> = {};
-  for (const key of BUILDING_MATERIAL_IDS) {
-    const amt = (cost[key] ?? 0) * multiplier;
-    if (amt > 0) deltas[key] = -amt;
+): Partial<Record<ItemId, number>> {
+  const deltas: Partial<Record<ItemId, number>> = {};
+  for (const [rawKey, rawVal] of Object.entries(cost)) {
+    const amt = (rawVal ?? 0) * multiplier;
+    if (amt > 0) deltas[rawKey as ItemId] = -amt;
   }
   return deltas;
 }
@@ -89,18 +94,38 @@ export function negateMaterialCost(
 export function scaleMaterialCost(
   cost: MaterialCost,
   multiplier = 1,
-): Partial<Record<BuildingMaterialId, number>> {
-  const deltas: Partial<Record<BuildingMaterialId, number>> = {};
-  for (const key of BUILDING_MATERIAL_IDS) {
-    const amt = (cost[key] ?? 0) * multiplier;
-    if (amt > 0) deltas[key] = amt;
+): Partial<Record<ItemId, number>> {
+  const deltas: Partial<Record<ItemId, number>> = {};
+  for (const [rawKey, rawVal] of Object.entries(cost)) {
+    const amt = (rawVal ?? 0) * multiplier;
+    if (amt > 0) deltas[rawKey as ItemId] = amt;
   }
   return deltas;
+}
+
+export function mergeMaterialCosts(
+  ...costs: Array<MaterialCost | undefined>
+): MaterialCost {
+  const out: MaterialCost = {};
+  for (const cost of costs) {
+    if (!cost) continue;
+    for (const [rawKey, rawVal] of Object.entries(cost)) {
+      if (typeof rawVal === 'number' && rawVal > 0) {
+        const key = rawKey as ItemId;
+        out[key] = (out[key] ?? 0) + rawVal;
+      }
+    }
+  }
+  return out;
 }
 
 export function computeNodeTotalBuildCost(data: FactoryNodeData): MaterialCost {
   if (data.buildingId === 'blueprint_module' && data.blueprint) {
     return data.blueprint.buildCost;
+  }
+  // Paired underground tunnels bill full pair housing cost on the entry node only
+  if (data.buildingId === 'underground_tunnel' && data.tunnelRole === 'exit') {
+    return {};
   }
   const def = BUILDINGS_BY_ID[data.buildingId];
   if (!def) return {};
@@ -134,6 +159,28 @@ export interface ConnectAttemptResult {
   reason?: string;
 }
 
+export interface ConnectBeltOptions {
+  beltTier?: BeltTier;
+  billedSegments?: number;
+  paidCost?: MaterialCost;
+  isVeinCoupling?: boolean;
+  isUnderground?: boolean;
+}
+
+export interface MergeOntoEdgeParams {
+  sourceNodeId: string;
+  sourceHandle: string;
+  targetEdgeId: string;
+  dropPoint: { x: number; y: number };
+  splitRatio: number;
+  junctionRotation: NodeRotation;
+  sideHandleId: 'in-1' | 'in-2';
+  sideBeltTier: BeltTier;
+  sideBilledSegments: number;
+  sidePaidCost: MaterialCost;
+  sideItemId?: ItemId;
+}
+
 export interface GraphState {
   boards: CanvasBoard[];
   activeBoardId: string;
@@ -153,7 +200,10 @@ export interface GraphState {
   // React Flow topology actions
   onNodesChange: (changes: NodeChange<Node<FactoryNodeData>>[]) => void;
   onEdgesChange: (changes: EdgeChange<Edge<EngineeringEdgeData>>[]) => void;
-  onConnect: (connection: Connection) => ConnectAttemptResult;
+  onConnect: (
+    connection: Connection,
+    options?: ConnectBeltOptions,
+  ) => ConnectAttemptResult;
   setActiveViewport: (viewport: Viewport) => void;
 
   // Selection actions
@@ -166,15 +216,35 @@ export interface GraphState {
     buildingId: BuildingId,
     position?: { x: number; y: number },
   ) => Node<FactoryNodeData>;
+  addUndergroundTunnelPair: (
+    position: { x: number; y: number } | undefined,
+    beltTier: BeltTier,
+    billedSegments: number,
+    undergroundPaidCost: MaterialCost,
+  ) => {
+    entry: Node<FactoryNodeData>;
+    exit: Node<FactoryNodeData>;
+    edge: Edge<EngineeringEdgeData>;
+  };
+  convertEdgeToUndergroundTunnel: (
+    edgeId: string,
+  ) => { ok: true; tunnelCode: string } | { ok: false; reason: string };
+  mergeBranchOntoEdge: (
+    params: MergeOntoEdgeParams,
+  ) => { ok: true; junctionId: string } | { ok: false; reason: string };
   addBlueprintNode: (
     blueprint: BlueprintModuleSpec,
     position?: { x: number; y: number },
   ) => Node<FactoryNodeData>;
   duplicateNode: (nodeId: string) => Node<FactoryNodeData> | null;
   deleteNode: (nodeId: string) => MaterialCost | null;
-  deleteEdge: (edgeId: string) => void;
+  deleteEdge: (edgeId: string) => MaterialCost | null;
   updateNodeData: (nodeId: string, patch: Partial<FactoryNodeData>) => void;
-  updateEdgeBeltTier: (edgeId: string, beltTier: BeltTier) => void;
+  updateEdgeBeltTier: (
+    edgeId: string,
+    beltTier: BeltTier,
+    nextPaidCost?: MaterialCost,
+  ) => void;
 
   // Blueprint packing & unpacking
   packNodesToBlueprint: (
@@ -394,7 +464,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     }));
   },
 
-  onConnect: (connection) => {
+  onConnect: (connection, options) => {
     const state = get();
     const boardId = state.activeBoardId;
     const current = state.graphs[boardId];
@@ -418,30 +488,75 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     }
 
     const sourceNode = current.nodes.find((n) => n.id === connection.source);
+    const targetNode = current.nodes.find((n) => n.id === connection.target);
     const srcPorts = sourceNode ? getNodePorts(sourceNode.data).outputs : [];
+    const tgtPorts = targetNode ? getNodePorts(targetNode.data).inputs : [];
     const matchedSrcPort = srcPorts.find(
       (p) => p.id === (connection.sourceHandle ?? srcPorts[0]?.id),
     );
+    const srcHandle = connection.sourceHandle ?? srcPorts[0]?.id ?? 'out-0';
+    const tgtHandle = connection.targetHandle ?? tgtPorts[0]?.id ?? 'in-0';
+    const matchedTgtPort = tgtPorts.find((p) => p.id === tgtHandle);
+
+    // Smart auto-bind: when an unfiltered storage_mk1 connects its out-0 directly
+    // to a concrete single-item downstream port, lock storageOutFilter to that item.
+    const autoBindStorageItem =
+      sourceNode?.data.buildingId === 'storage_mk1' &&
+      !sourceNode.data.storageOutFilter &&
+      srcHandle === 'out-0' &&
+      matchedTgtPort?.kind === 'item' &&
+      matchedTgtPort.itemId
+        ? matchedTgtPort.itemId
+        : null;
+
+    const isVeinCoupling =
+      options?.isVeinCoupling ??
+      isVeinCouplingBuildingPair(
+        sourceNode?.data.buildingId,
+        targetNode?.data.buildingId,
+      );
+    const isUnderground =
+      options?.isUnderground ??
+      (srcHandle === 'ug-out' && tgtHandle === 'ug-in');
 
     const newEdge: Edge<EngineeringEdgeData> = {
       ...connection,
       id: nextId('edge'),
       source: connection.source,
-      sourceHandle: connection.sourceHandle ?? srcPorts[0]?.id ?? 'out-0',
+      sourceHandle: srcHandle,
       target: connection.target,
-      targetHandle: connection.targetHandle ?? 'in-0',
+      targetHandle: tgtHandle,
       type: 'engineering',
       data: {
-        beltTier: 1,
-        itemId: matchedSrcPort?.itemId,
+        beltTier: options?.beltTier ?? 1,
+        itemId: matchedSrcPort?.itemId ?? autoBindStorageItem ?? undefined,
+        isVeinCoupling,
+        ...(isUnderground ? { isUnderground: true } : {}),
+        billedSegments: isVeinCoupling ? 0 : (options?.billedSegments ?? 1),
+        paidCost: isVeinCoupling ? {} : (options?.paidCost ?? {}),
       },
     };
+
+    const nextNodes = autoBindStorageItem
+      ? current.nodes.map((n) =>
+          n.id === sourceNode!.id
+            ? {
+                ...n,
+                data: {
+                  ...n.data,
+                  storageOutFilter: autoBindStorageItem,
+                },
+              }
+            : n,
+        )
+      : current.nodes;
 
     set((s) => ({
       graphs: {
         ...s.graphs,
         [boardId]: {
           ...current,
+          nodes: nextNodes,
           edges: addEdge(newEdge, current.edges),
         },
       },
@@ -568,7 +683,9 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         ...(buildingId === 'splitter'
           ? { splitterMode: 'even' as const, splitterFilterItem: null }
           : {}),
-        ...(buildingId === 'storage_mk1' ? { storageLimitRatio: 1 } : {}),
+        ...(buildingId === 'storage_mk1'
+          ? { storageLimitRatio: 1, storageOutFilter: null }
+          : {}),
       },
     };
 
@@ -590,6 +707,387 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     }));
 
     return newNode;
+  },
+
+  addUndergroundTunnelPair: (
+    position,
+    beltTier,
+    billedSegments,
+    undergroundPaidCost,
+  ) => {
+    const state = get();
+    const boardId = state.activeBoardId;
+    const current = state.graphs[boardId] ?? { nodes: [], edges: [] };
+
+    const existingEntries = current.nodes.filter(
+      (n) =>
+        n.data.buildingId === 'underground_tunnel' &&
+        n.data.tunnelRole !== 'exit',
+    ).length;
+    const seqNum = String(existingEntries + 1).padStart(2, '0');
+    const tunnelCode = `T${seqNum}`;
+
+    const entryPos = position ?? findFreeBuildSlot(current.nodes, 400, 180);
+    const exitPos = { x: Math.round(entryPos.x + 300), y: Math.round(entryPos.y) };
+
+    const entryId = nextId('tun-in');
+    const exitId = nextId('tun-out');
+
+    const entry: Node<FactoryNodeData> = {
+      id: entryId,
+      type: 'factoryNode',
+      position: { x: Math.round(entryPos.x), y: Math.round(entryPos.y) },
+      selected: true,
+      data: {
+        buildingId: 'underground_tunnel',
+        label: `隧道 ${tunnelCode} 入地`,
+        enabled: true,
+        stackCount: 1,
+        tunnelRole: 'entry',
+        tunnelPairId: exitId,
+        tunnelCode,
+      },
+    };
+
+    const exit: Node<FactoryNodeData> = {
+      id: exitId,
+      type: 'factoryNode',
+      position: exitPos,
+      selected: false,
+      data: {
+        buildingId: 'underground_tunnel',
+        label: `隧道 ${tunnelCode} 出地`,
+        enabled: true,
+        stackCount: 1,
+        tunnelRole: 'exit',
+        tunnelPairId: entryId,
+        tunnelCode,
+      },
+    };
+
+    const edge: Edge<EngineeringEdgeData> = {
+      id: nextId('edge-ug'),
+      source: entryId,
+      sourceHandle: 'ug-out',
+      target: exitId,
+      targetHandle: 'ug-in',
+      type: 'engineering',
+      data: {
+        beltTier,
+        isUnderground: true,
+        isVeinCoupling: false,
+        label: `地下 ${tunnelCode}`,
+        billedSegments,
+        paidCost: undergroundPaidCost,
+      },
+    };
+
+    set((s) => ({
+      graphs: {
+        ...s.graphs,
+        [boardId]: {
+          ...current,
+          nodes: [
+            ...current.nodes.map((n) => ({ ...n, selected: false })),
+            entry,
+            exit,
+          ],
+          edges: [
+            ...current.edges.map((e) => ({ ...e, selected: false })),
+            edge,
+          ],
+        },
+      },
+      selectedNodeId: entryId,
+      selectedEdgeId: null,
+      revision: s.revision + 1,
+    }));
+
+    return { entry, exit, edge };
+  },
+
+  convertEdgeToUndergroundTunnel: (edgeId) => {
+    const state = get();
+    const boardId = state.activeBoardId;
+    const current = state.graphs[boardId];
+    if (!current) return { ok: false, reason: '画布不存在。' };
+
+    const edge = current.edges.find((e) => e.id === edgeId);
+    if (!edge) return { ok: false, reason: '目标传送带不存在。' };
+    if (edge.data?.isUnderground) {
+      return { ok: false, reason: '该连线已经是地下隧道通道。' };
+    }
+    if (edge.data?.isVeinCoupling) {
+      return { ok: false, reason: '矿脉耦合连接不支持转换为地下隧道。' };
+    }
+
+    const srcNode = current.nodes.find((n) => n.id === edge.source);
+    const tgtNode = current.nodes.find((n) => n.id === edge.target);
+    if (!srcNode || !tgtNode) {
+      return { ok: false, reason: '传送带端点节点缺失。' };
+    }
+
+    const existingEntries = current.nodes.filter(
+      (n) =>
+        n.data.buildingId === 'underground_tunnel' &&
+        n.data.tunnelRole !== 'exit',
+    ).length;
+    const seqNum = String(existingEntries + 1).padStart(2, '0');
+    const tunnelCode = `T${seqNum}`;
+
+    const dx = tgtNode.position.x - srcNode.position.x;
+    const dy = tgtNode.position.y - srcNode.position.y;
+    const entryPos = {
+      x: Math.round(srcNode.position.x + dx * 0.28),
+      y: Math.round(srcNode.position.y + dy * 0.28),
+    };
+    const exitPos = {
+      x: Math.round(srcNode.position.x + dx * 0.72),
+      y: Math.round(srcNode.position.y + dy * 0.72),
+    };
+
+    const entryId = nextId('tun-in');
+    const exitId = nextId('tun-out');
+    const beltTier = edge.data?.beltTier ?? 1;
+
+    const entry: Node<FactoryNodeData> = {
+      id: entryId,
+      type: 'factoryNode',
+      position: entryPos,
+      selected: false,
+      data: {
+        buildingId: 'underground_tunnel',
+        label: `隧道 ${tunnelCode} 入地`,
+        enabled: true,
+        stackCount: 1,
+        tunnelRole: 'entry',
+        tunnelPairId: exitId,
+        tunnelCode,
+      },
+    };
+
+    const exit: Node<FactoryNodeData> = {
+      id: exitId,
+      type: 'factoryNode',
+      position: exitPos,
+      selected: false,
+      data: {
+        buildingId: 'underground_tunnel',
+        label: `隧道 ${tunnelCode} 出地`,
+        enabled: true,
+        stackCount: 1,
+        tunnelRole: 'exit',
+        tunnelPairId: entryId,
+        tunnelCode,
+      },
+    };
+
+    // Preserve exact original belt billedSegments & paidCost on the underground span
+    // so total material accounting remains 100% conserved on later upgrades or demolish.
+    const edgeIn: Edge<EngineeringEdgeData> = {
+      id: nextId('edge'),
+      source: edge.source,
+      sourceHandle: edge.sourceHandle ?? 'out-0',
+      target: entryId,
+      targetHandle: 'in-0',
+      type: 'engineering',
+      data: {
+        beltTier,
+        itemId: edge.data?.itemId,
+        isVeinCoupling: false,
+        billedSegments: 0,
+        paidCost: {},
+      },
+    };
+
+    const edgeUg: Edge<EngineeringEdgeData> = {
+      id: nextId('edge-ug'),
+      source: entryId,
+      sourceHandle: 'ug-out',
+      target: exitId,
+      targetHandle: 'ug-in',
+      type: 'engineering',
+      selected: true,
+      data: {
+        beltTier,
+        itemId: edge.data?.itemId,
+        isUnderground: true,
+        isVeinCoupling: false,
+        label: `地下 ${tunnelCode}`,
+        billedSegments: edge.data?.billedSegments ?? 1,
+        paidCost: edge.data?.paidCost ?? {},
+      },
+    };
+
+    const edgeOut: Edge<EngineeringEdgeData> = {
+      id: nextId('edge'),
+      source: exitId,
+      sourceHandle: 'out-0',
+      target: edge.target,
+      targetHandle: edge.targetHandle ?? 'in-0',
+      type: 'engineering',
+      data: {
+        beltTier,
+        itemId: edge.data?.itemId,
+        isVeinCoupling: false,
+        billedSegments: 0,
+        paidCost: {},
+      },
+    };
+
+    set((s) => ({
+      graphs: {
+        ...s.graphs,
+        [boardId]: {
+          ...current,
+          nodes: [
+            ...current.nodes.map((n) => ({ ...n, selected: false })),
+            entry,
+            exit,
+          ],
+          edges: [
+            ...current.edges
+              .filter((e) => e.id !== edgeId)
+              .map((e) => ({ ...e, selected: false })),
+            edgeIn,
+            edgeUg,
+            edgeOut,
+          ],
+        },
+      },
+      selectedNodeId: null,
+      selectedEdgeId: edgeUg.id,
+      revision: s.revision + 1,
+    }));
+
+    return { ok: true, tunnelCode };
+  },
+
+  mergeBranchOntoEdge: (params) => {
+    const state = get();
+    const boardId = state.activeBoardId;
+    const current = state.graphs[boardId];
+    if (!current) return { ok: false, reason: '画布不存在。' };
+
+    const targetEdge = current.edges.find((e) => e.id === params.targetEdgeId);
+    if (!targetEdge) return { ok: false, reason: '目标传送带不存在。' };
+    if (targetEdge.data?.isVeinCoupling) {
+      return { ok: false, reason: '无法向矿脉采集耦合线并带。' };
+    }
+    if (targetEdge.data?.isUnderground) {
+      return { ok: false, reason: '无法直接并入地下隧道虚线段，请在地上段并带。' };
+    }
+    if (
+      targetEdge.source === params.sourceNodeId ||
+      targetEdge.target === params.sourceNodeId
+    ) {
+      return { ok: false, reason: '不能将节点并入自身相连的传送带。' };
+    }
+
+    const tier = targetEdge.data?.beltTier ?? 1;
+    const totalSeg = Math.max(0, targetEdge.data?.billedSegments ?? 1);
+    const ratio = Math.max(0.1, Math.min(0.9, params.splitRatio));
+    const upSeg = Math.max(0, Math.round(totalSeg * ratio));
+    const downSeg = Math.max(0, totalSeg - upSeg);
+
+    const totalPaid = targetEdge.data?.paidCost ?? {};
+    const upPaid: MaterialCost = {};
+    const downPaid: MaterialCost = {};
+    const idealUp = upSeg > 0 ? computeBeltBuildCost(tier, upSeg) : {};
+    for (const [k, rawTot] of Object.entries(totalPaid)) {
+      const tot = typeof rawTot === 'number' ? rawTot : 0;
+      if (tot <= 0) continue;
+      const key = k as ItemId;
+      const takeUp = Math.min(tot, idealUp[key] ?? 0);
+      const takeDown = tot - takeUp;
+      if (takeUp > 0) upPaid[key] = takeUp;
+      if (takeDown > 0) downPaid[key] = takeDown;
+    }
+
+    const junctionId = nextId('jnc');
+    const junctionNode: Node<FactoryNodeData> = {
+      id: junctionId,
+      type: 'beltJunction',
+      position: {
+        x: Math.round(params.dropPoint.x - 10),
+        y: Math.round(params.dropPoint.y - 10),
+      },
+      selected: false,
+      data: {
+        buildingId: 'belt_junction',
+        label: '顺路并带接头',
+        enabled: true,
+        stackCount: 1,
+        rotation: params.junctionRotation,
+      },
+    };
+
+    const edgeUp: Edge<EngineeringEdgeData> = {
+      id: nextId('edge'),
+      source: targetEdge.source,
+      sourceHandle: targetEdge.sourceHandle ?? 'out-0',
+      target: junctionId,
+      targetHandle: 'in-0',
+      type: 'engineering',
+      data: {
+        beltTier: tier,
+        itemId: targetEdge.data?.itemId,
+        isVeinCoupling: false,
+        billedSegments: upSeg,
+        paidCost: upPaid,
+      },
+    };
+
+    const edgeDown: Edge<EngineeringEdgeData> = {
+      id: nextId('edge'),
+      source: junctionId,
+      sourceHandle: 'out-0',
+      target: targetEdge.target,
+      targetHandle: targetEdge.targetHandle ?? 'in-0',
+      type: 'engineering',
+      data: {
+        beltTier: tier,
+        itemId: targetEdge.data?.itemId ?? params.sideItemId,
+        isVeinCoupling: false,
+        billedSegments: downSeg,
+        paidCost: downPaid,
+      },
+    };
+
+    const edgeSide: Edge<EngineeringEdgeData> = {
+      id: nextId('edge'),
+      source: params.sourceNodeId,
+      sourceHandle: params.sourceHandle,
+      target: junctionId,
+      targetHandle: params.sideHandleId,
+      type: 'engineering',
+      data: {
+        beltTier: params.sideBeltTier,
+        itemId: params.sideItemId ?? targetEdge.data?.itemId,
+        isVeinCoupling: false,
+        billedSegments: params.sideBilledSegments,
+        paidCost: params.sidePaidCost,
+      },
+    };
+
+    set((s) => ({
+      graphs: {
+        ...s.graphs,
+        [boardId]: {
+          ...current,
+          nodes: [...current.nodes, junctionNode],
+          edges: [
+            ...current.edges.filter((e) => e.id !== params.targetEdgeId),
+            edgeUp,
+            edgeDown,
+            edgeSide,
+          ],
+        },
+      },
+      revision: s.revision + 1,
+    }));
+
+    return { ok: true, junctionId };
   },
 
   addBlueprintNode: (blueprint, position) => {
@@ -691,20 +1189,44 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       return null;
     }
 
-    const refund = computeNodeTotalBuildCost(target.data);
+    // Cascade delete paired underground tunnel end if applicable
+    const idsToDelete = new Set<string>([nodeId]);
+    if (
+      target.data.buildingId === 'underground_tunnel' &&
+      target.data.tunnelPairId
+    ) {
+      idsToDelete.add(target.data.tunnelPairId);
+    }
+
+    const removedNodes = current.nodes.filter((n) => idsToDelete.has(n.id));
+    const removedEdges = current.edges.filter(
+      (e) => idsToDelete.has(e.source) || idsToDelete.has(e.target),
+    );
+
+    const refund = mergeMaterialCosts(
+      ...removedNodes.map((n) => computeNodeTotalBuildCost(n.data)),
+      ...removedEdges.map((e) => e.data?.paidCost),
+    );
 
     set((s) => ({
       graphs: {
         ...s.graphs,
         [boardId]: {
           ...current,
-          nodes: current.nodes.filter((n) => n.id !== nodeId),
+          nodes: current.nodes.filter((n) => !idsToDelete.has(n.id)),
           edges: current.edges.filter(
-            (e) => e.source !== nodeId && e.target !== nodeId,
+            (e) => !idsToDelete.has(e.source) && !idsToDelete.has(e.target),
           ),
         },
       },
-      selectedNodeId: s.selectedNodeId === nodeId ? null : s.selectedNodeId,
+      selectedNodeId:
+        s.selectedNodeId && idsToDelete.has(s.selectedNodeId)
+          ? null
+          : s.selectedNodeId,
+      selectedEdgeId:
+        s.selectedEdgeId && removedEdges.some((e) => e.id === s.selectedEdgeId)
+          ? null
+          : s.selectedEdgeId,
       revision: s.revision + 1,
     }));
 
@@ -715,19 +1237,77 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const state = get();
     const boardId = state.activeBoardId;
     const current = state.graphs[boardId];
-    if (!current) return;
+    if (!current) return null;
+
+    const targetEdge = current.edges.find((e) => e.id === edgeId);
+    if (!targetEdge) return null;
+
+    const refund: MaterialCost = targetEdge.data?.paidCost
+      ? { ...targetEdge.data.paidCost }
+      : {};
+
+    let nextNodes = current.nodes;
+    let nextEdges = current.edges.filter((e) => e.id !== edgeId);
+
+    // Auto-dissolve a belt_junction if removing a side branch leaves only 1 straight pass-through
+    // with matching belt tier, or remove orphan junctions with zero remaining connections.
+    const touchedIds = [targetEdge.source, targetEdge.target];
+    for (const candidateId of touchedIds) {
+      const jnc = nextNodes.find(
+        (n) => n.id === candidateId && n.data.buildingId === 'belt_junction',
+      );
+      if (!jnc) continue;
+      const inEdges = nextEdges.filter((e) => e.target === jnc.id);
+      const outEdges = nextEdges.filter((e) => e.source === jnc.id);
+      if (inEdges.length === 0 && outEdges.length === 0) {
+        nextNodes = nextNodes.filter((n) => n.id !== jnc.id);
+      } else if (
+        inEdges.length === 1 &&
+        outEdges.length === 1 &&
+        (inEdges[0].data?.beltTier ?? 1) === (outEdges[0].data?.beltTier ?? 1) &&
+        !inEdges[0].data?.isUnderground &&
+        !outEdges[0].data?.isUnderground
+      ) {
+        const up = inEdges[0];
+        const down = outEdges[0];
+        const mergedEdge: Edge<EngineeringEdgeData> = {
+          id: nextId('edge'),
+          source: up.source,
+          sourceHandle: up.sourceHandle ?? 'out-0',
+          target: down.target,
+          targetHandle: down.targetHandle ?? 'in-0',
+          type: 'engineering',
+          data: {
+            beltTier: up.data?.beltTier ?? 1,
+            itemId: up.data?.itemId ?? down.data?.itemId,
+            isVeinCoupling: false,
+            billedSegments:
+              (up.data?.billedSegments ?? 0) + (down.data?.billedSegments ?? 0),
+            paidCost: mergeMaterialCosts(up.data?.paidCost, down.data?.paidCost),
+          },
+        };
+        nextNodes = nextNodes.filter((n) => n.id !== jnc.id);
+        nextEdges = [
+          ...nextEdges.filter((e) => e.id !== up.id && e.id !== down.id),
+          mergedEdge,
+        ];
+      }
+    }
 
     set((s) => ({
       graphs: {
         ...s.graphs,
         [boardId]: {
           ...current,
-          edges: current.edges.filter((e) => e.id !== edgeId),
+          nodes: nextNodes,
+          edges: nextEdges,
         },
       },
       selectedEdgeId: s.selectedEdgeId === edgeId ? null : s.selectedEdgeId,
       revision: s.revision + 1,
     }));
+
+    return refund;
   },
 
   updateNodeData: (nodeId, patch) => {
@@ -774,7 +1354,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     }));
   },
 
-  updateEdgeBeltTier: (edgeId, beltTier) => {
+  updateEdgeBeltTier: (edgeId, beltTier, nextPaidCost) => {
     const state = get();
     const boardId = state.activeBoardId;
     const current = state.graphs[boardId];
@@ -787,7 +1367,14 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           ...current,
           edges: current.edges.map((e) =>
             e.id === edgeId
-              ? { ...e, data: { ...(e.data ?? { beltTier }), beltTier } }
+              ? {
+                  ...e,
+                  data: {
+                    ...(e.data ?? { beltTier }),
+                    beltTier,
+                    ...(nextPaidCost !== undefined ? { paidCost: nextPaidCost } : {}),
+                  },
+                }
               : e,
           ),
         },
@@ -856,6 +1443,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           target: edge.target,
           targetHandle: edge.targetHandle ?? 'in-0',
           beltTier: edge.data?.beltTier ?? 1,
+          ...(edge.data?.isUnderground ? { isUnderground: true } : {}),
         });
       } else if (!srcIn && tgtIn) {
         incomingBoundaryEdges.push(edge);
@@ -912,18 +1500,12 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     }
 
     // Sum total build cost & base power
-    const buildCost: MaterialCost = {};
+    let buildCost: MaterialCost = {};
     let totalBasePowerKw = 0;
     for (const n of selectedNodes) {
       const def = BUILDINGS_BY_ID[n.data.buildingId];
       totalBasePowerKw += def.powerKw * Math.max(1, n.data.stackCount || 1);
-      const nodeCost = computeNodeTotalBuildCost(n.data);
-      for (const matId of BUILDING_MATERIAL_IDS) {
-        const amt = nodeCost[matId] ?? 0;
-        if (amt > 0) {
-          buildCost[matId] = (buildCost[matId] ?? 0) + amt;
-        }
-      }
+      buildCost = mergeMaterialCosts(buildCost, computeNodeTotalBuildCost(n.data));
     }
 
     const templateId = nextId('bptpl');
@@ -1024,7 +1606,10 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       idMap.set(inner.id, freshId);
       return {
         id: freshId,
-        type: 'factoryNode',
+        type:
+          inner.data.buildingId === 'belt_junction'
+            ? 'beltJunction'
+            : 'factoryNode',
         position: {
           x: Math.round(bpNode.position.x + inner.position.x),
           y: Math.round(bpNode.position.y + inner.position.y),
@@ -1046,7 +1631,10 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           target: tgt,
           targetHandle: ie.targetHandle ?? 'in-0',
           type: 'engineering',
-          data: { beltTier: ie.beltTier ?? 1 },
+          data: {
+            beltTier: ie.beltTier ?? 1,
+            ...(ie.isUnderground ? { isUnderground: true } : {}),
+          },
         });
       }
     }
@@ -1117,20 +1705,16 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const current = state.graphs[boardId];
     if (!current) return {};
 
-    // Keep indestructible terrain veins & landing pod, refund all destructible buildings
+    // Keep indestructible terrain veins & landing pod, refund all destructible buildings & belts
     const keptNodes = current.nodes.filter(
       (n) => BUILDINGS_BY_ID[n.data.buildingId]?.destructible === false,
     );
-    const refund: MaterialCost = {};
-    for (const n of current.nodes) {
-      if (BUILDINGS_BY_ID[n.data.buildingId]?.destructible !== false) {
-        const cost = computeNodeTotalBuildCost(n.data);
-        for (const matId of BUILDING_MATERIAL_IDS) {
-          const amt = cost[matId] ?? 0;
-          if (amt > 0) refund[matId] = (refund[matId] ?? 0) + amt;
-        }
-      }
-    }
+    const refund = mergeMaterialCosts(
+      ...current.nodes
+        .filter((n) => BUILDINGS_BY_ID[n.data.buildingId]?.destructible !== false)
+        .map((n) => computeNodeTotalBuildCost(n.data)),
+      ...current.edges.map((e) => e.data?.paidCost),
+    );
 
     set((s) => ({
       graphs: {
@@ -1186,6 +1770,8 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           splitterFilterItem: n.data.splitterFilterItem,
           storageSyncMaterials: n.data.storageSyncMaterials,
           storageLimitRatio: n.data.storageLimitRatio,
+          storageOutFilter: n.data.storageOutFilter,
+          tunnelRole: n.data.tunnelRole,
           blueprint: n.data.blueprint,
         });
       }
@@ -1198,6 +1784,8 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           target: e.target,
           targetHandle: e.targetHandle ?? 'in-0',
           beltTier: e.data?.beltTier ?? 1,
+          isUnderground: e.data?.isUnderground,
+          isVeinCoupling: e.data?.isVeinCoupling,
         });
       }
     }

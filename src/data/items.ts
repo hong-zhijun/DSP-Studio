@@ -18,6 +18,9 @@ export type ItemId =
   | 'gear'
   | 'magnetic_coil'
   | 'circuit_board'
+  | 'electric_motor'
+  | 'electromagnetic_turbine'
+  | 'super_magnetic_ring'
   | 'prism'
   | 'photon_combiner'
   | 'sulfuric_acid'
@@ -51,7 +54,7 @@ export interface ItemDef {
   isBuildingMaterial?: boolean;
 }
 
-export const BACKPACK_SLOT_LIMIT = 12;
+export const BACKPACK_SLOT_LIMIT = 20;
 export const STORAGE_SLOTS_PER_STACK = 20;
 
 export const ITEMS_LIST: ItemDef[] = [
@@ -91,7 +94,7 @@ export const ITEMS_LIST: ItemDef[] = [
     state: 'solid',
     tone: 'muted',
     stackSize: 100,
-    fuelBurnRatePerMin: 15,
+    fuelBurnRatePerMin: 60,
   },
   {
     id: 'water',
@@ -169,7 +172,7 @@ export const ITEMS_LIST: ItemDef[] = [
     state: 'solid',
     tone: 'orange',
     stackSize: 100,
-    fuelBurnRatePerMin: 7.5,
+    fuelBurnRatePerMin: 24,
   },
 
   // Refined fluids
@@ -181,7 +184,7 @@ export const ITEMS_LIST: ItemDef[] = [
     state: 'fluid',
     tone: 'orange',
     stackSize: 100,
-    fuelBurnRatePerMin: 10,
+    fuelBurnRatePerMin: 40,
   },
   {
     id: 'hydrogen',
@@ -191,7 +194,7 @@ export const ITEMS_LIST: ItemDef[] = [
     state: 'fluid',
     tone: 'blue',
     stackSize: 100,
-    fuelBurnRatePerMin: 10,
+    fuelBurnRatePerMin: 18,
   },
 
   // Industrial components
@@ -224,6 +227,33 @@ export const ITEMS_LIST: ItemDef[] = [
     tone: 'teal',
     stackSize: 200,
     isBuildingMaterial: true,
+  },
+  {
+    id: 'electric_motor',
+    name: '电动机',
+    shortCode: 'MTR',
+    category: 'component',
+    state: 'solid',
+    tone: 'orange',
+    stackSize: 100,
+  },
+  {
+    id: 'electromagnetic_turbine',
+    name: '电磁涡轮',
+    shortCode: 'TRB',
+    category: 'component',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 100,
+  },
+  {
+    id: 'super_magnetic_ring',
+    name: '超级磁场环',
+    shortCode: 'SMR',
+    category: 'component',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 100,
   },
   {
     id: 'prism',
@@ -312,10 +342,10 @@ export type BuildingMaterialId = (typeof BUILDING_MATERIAL_IDS)[number];
 export type MaterialPool = Record<BuildingMaterialId, number>;
 
 export const STARTER_MATERIALS: MaterialPool = {
-  iron_ingot: 80,
+  iron_ingot: 100,
   copper_ingot: 60,
   stone_brick: 40,
-  gear: 30,
+  gear: 40,
   magnetic_coil: 30,
   circuit_board: 30,
 };

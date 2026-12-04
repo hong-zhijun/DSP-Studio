@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { validateConnection } from '@/data/ports';
+import {
+  BELT_SPECS,
+  computeBeltBuildCost,
+  computeBeltSegmentsFromLength,
+  computeBeltTransitionDelta,
+} from '@/data/belts';
+import { BACKPACK_SLOT_LIMIT } from '@/data/items';
+import { getNodePorts, validateConnection } from '@/data/ports';
 import { TECH_TREE_LIST, type TechId } from '@/data/techTree';
 import type { BlueprintModuleSpec } from '@/types';
 import { FixedTimestepEngine } from '../loop';
@@ -145,14 +152,14 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     expect(telemetry.nodes.miner.status).toBe('RUN');
     expect(telemetry.nodes.smelter.status).toBe('RUN');
     expect(telemetry.nodes.assembler.status).toBe('RUN');
-    // Assembler Mk.I is 0.75x => craft_gear (2s) produces ~22.5/min (~15 gears in 40s)
-    expect(telemetry.nodes.assembler.throughputPerMin).toBeGreaterThan(18);
-    expect(engine.getMaterials().gear).toBeGreaterThan(initialGears + 10);
+    // Assembler Mk.I is 0.75x => vanilla craft_gear (1s) produces ~45/min (~30 gears in 40s)
+    expect(telemetry.nodes.assembler.throughputPerMin).toBeGreaterThan(38);
+    expect(engine.getMaterials().gear).toBeGreaterThan(initialGears + 22);
     expect(telemetry.edges['e-smelter-asm'].itemId).toBe('iron_ingot');
     expect(telemetry.edges['e-asm-pod'].itemId).toBe('gear');
   });
 
-  it('fills 2000-unit storage_mk1 steadily at 30/min without auto-draining by default', () => {
+  it('fills 2000-unit storage_mk1 steadily at vanilla 180/min (6 veins) without auto-draining by default', () => {
     const storageGraph: EngineGraphSnapshot = {
       activeBoardId: 'b1',
       nodes: [
@@ -162,7 +169,7 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
         { id: 'str', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1, storageSyncMaterials: false },
       ],
       edges: [
-        { id: 'e1', boardId: 'b1', source: 'v-fe', sourceHandle: 'out-0', target: 'miner', targetHandle: 'in-0', beltTier: 1 },
+        { id: 'e1', boardId: 'b1', source: 'v-fe', sourceHandle: 'out-0', target: 'miner', targetHandle: 'in-0', beltTier: 1, isVeinCoupling: true },
         { id: 'e2', boardId: 'b1', source: 'miner', sourceHandle: 'out-0', target: 'str', targetHandle: 'in-0', beltTier: 1 },
       ],
     };
@@ -170,7 +177,7 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     const engine = new FixedTimestepEngine({ tickRateHz: 60 });
     engine.initFromSnapshot(storageGraph, undefined, 1);
 
-    // Run 60 seconds (3600 ticks): 30/min miner deposits ~30 iron_ore into 2000-cap storage (~1.5% full)
+    // Run 60 seconds (3600 ticks): 180/min miner deposits ~180 iron_ore into 20-slot storage (2 slots used)
     for (let i = 0; i < 3600; i++) {
       engine.stepOnce(1 / 60);
     }
@@ -178,14 +185,14 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     const telemetry = engine.getTelemetrySnapshot();
     const storedOre = telemetry.nodes.str.storageSummary?.find((s) => s.itemId === 'iron_ore')?.amount ?? 0;
     expect(telemetry.nodes.miner.status).toBe('RUN');
-    expect(telemetry.nodes.miner.throughputPerMin).toBeGreaterThan(25);
-    expect(telemetry.nodes.miner.throughputPerMin).toBeLessThan(35);
+    expect(telemetry.nodes.miner.throughputPerMin).toBeGreaterThan(170);
+    expect(telemetry.nodes.miner.throughputPerMin).toBeLessThan(190);
     expect(telemetry.nodes.str.status).toBe('RUN');
-    expect(storedOre).toBeGreaterThan(25);
-    expect(storedOre).toBeLessThan(35);
-    expect(telemetry.nodes.str.storageUsedSlots).toBe(1);
+    expect(storedOre).toBeGreaterThan(170);
+    expect(storedOre).toBeLessThan(190);
+    expect(telemetry.nodes.str.storageUsedSlots).toBe(2);
     expect(telemetry.nodes.str.storageSlotLimit).toBe(20);
-    expect(telemetry.nodes.str.bufferRatio).toBeLessThanOrEqual(0.05);
+    expect(telemetry.nodes.str.bufferRatio).toBeCloseTo(0.1, 2);
   });
 
   it('triggers dual-output backpressure BLOCKED on oil_refinery and resolves deadlock via priority splitter + thermal plant', () => {
@@ -269,7 +276,8 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     expect(lowPower.global.powerSatisfaction).toBeCloseTo(300 / 840, 2);
     expect(lowPower.nodes.m1.status).toBe('LOW_PWR');
     expect(lowPower.nodes.thm.status).toBe('STARVED');
-    expect(lowPower.nodes.m1.throughputPerMin).toBeLessThan(15);
+    // 180/m * (300/840) ≈ 64.3/m during brownout
+    expect(lowPower.nodes.m1.throughputPerMin).toBeLessThan(75);
 
     // Connect coal miner m1 to thermal power plant -> thermal plant fires up (+2160 kW), grid recovers to 100%!
     engine.patchGraph('b1', brownoutGraph.nodes, [
@@ -297,10 +305,11 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     engine.initFromSnapshot(
       graph,
       makeEngineState({
-        activeTechId: 'thermal_power', // costs 40 em_matrix
+        activeTechId: 'thermal_power', // costs 80 em_matrix (2x scaled for vanilla recipe speed)
+        warehouse: { em_matrix: 90 },
         nodeStates: {
           'lab-res': {
-            inputs: { 'in-0': { itemId: 'em_matrix', amount: 45 } },
+            inputs: { 'in-0': { itemId: 'em_matrix', amount: 40 } },
             outputs: {},
           },
         },
@@ -308,8 +317,8 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
       1,
     );
 
-    // 2 layers consume 24/min = 0.4/sec -> 40 matrices takes 100s (6000 ticks)
-    for (let i = 0; i < 6600; i++) {
+    // 2 layers consume 40/min = 2/3 per sec -> 80 matrices takes 120s (7200 ticks)
+    for (let i = 0; i < 7500; i++) {
       engine.stepOnce(1 / 60);
     }
 
@@ -345,16 +354,16 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
       1,
     );
 
-    // Run 60s -> ejector fires ~10 sails (10/min) -> 10 * 36 kW = 360 kW orbit -> ray receiver outputs 80% (~288 kW)
+    // Run 60s -> ejector fires ~20 sails (20/min vanilla DSP) -> 20 * 36 kW = 720 kW orbit -> ray receiver outputs 80% (~576 kW)
     for (let i = 0; i < 3600; i++) {
       engine.stepOnce(1 / 60);
     }
 
     const telemetry = engine.getTelemetrySnapshot();
     expect(telemetry.nodes.emr.status).toBe('FIRING');
-    expect(engine.getSolarSails()).toBeGreaterThan(8);
-    expect(telemetry.global.dysonOrbitPowerKw).toBeGreaterThan(280);
-    expect(telemetry.global.rayReceivedKw).toBeGreaterThan(220);
+    expect(engine.getSolarSails()).toBeGreaterThan(17);
+    expect(telemetry.global.dysonOrbitPowerKw).toBeGreaterThan(600);
+    expect(telemetry.global.rayReceivedKw).toBeGreaterThan(480);
     expect(telemetry.nodes.ray.status).toBe('RUN');
   });
 
@@ -491,7 +500,7 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     ).toBe(false);
   });
 
-  it('supports backpack 12-slot cap, storage_mk1 20-slot/layer & lock limit, hand-mining, craft queue, and storage <-> backpack transfers', () => {
+  it('supports expanded backpack 20-slot cap, storage_mk1 20-slot/layer & lock limit, hand-mining, craft queue, and storage <-> backpack transfers', () => {
     const graph: EngineGraphSnapshot = {
       activeBoardId: 'b1',
       nodes: [
@@ -511,11 +520,12 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
       1,
     );
 
-    // Backpack starts with 6 starter material slots used out of 12; storage contents stay separate until withdrawn
+    // Backpack starts with 6 starter material slots used out of 20; storage contents stay separate until withdrawn
     const initial = engine.getTelemetrySnapshot();
     expect(initial.global.materials.iron_ingot).toBe(80);
     expect(initial.global.backpackUsedSlots).toBe(6);
-    expect(initial.global.backpackSlotLimit).toBe(12);
+    expect(initial.global.backpackSlotLimit).toBe(BACKPACK_SLOT_LIMIT);
+    expect(BACKPACK_SLOT_LIMIT).toBe(20);
     expect(initial.nodes.str.storageUsedSlots).toBe(2);
     expect(initial.nodes.str.storageSlotLimit).toBe(20);
     expect(initial.nodes.str.storageAutoLimitSlots).toBe(5); // 25% of 20 slots
@@ -539,15 +549,15 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     expect(engine.enqueueCraft('matrix_blue', 1)).toBe(false);
     expect(engine.enqueueCraft('refine_plasma', 1)).toBe(false);
 
-    // Enqueue 3 iron ingots (smelt_iron_ingot: 1 iron_ore -> 1 iron_ingot, 0.8s each)
+    // Enqueue 3 iron ingots (smelt_iron_ingot: 1 iron_ore -> 1 iron_ingot, vanilla 1.0s each)
     expect(engine.enqueueCraft('smelt_iron_ingot', 3)).toBe(true);
     const afterEnqueue = engine.getTelemetrySnapshot().global;
     expect(afterEnqueue.warehouse.iron_ore).toBe(2); // 5 - 3 reserved
     expect(afterEnqueue.craftQueue.length).toBe(1);
     expect(afterEnqueue.craftQueue[0].totalCount).toBe(3);
 
-    // Step 1 second (60 ticks): 1 unit completes (0.8s), 2 remaining
-    for (let i = 0; i < 60; i++) engine.stepOnce(1 / 60);
+    // Step 1.1 seconds (66 ticks): 1 unit completes (1.0s), 2 remaining
+    for (let i = 0; i < 66; i++) engine.stepOnce(1 / 60);
     const mid = engine.getTelemetrySnapshot().global;
     expect(mid.materials.iron_ingot).toBe(51);
     expect(mid.craftQueue[0].completedCount).toBe(1);
@@ -557,6 +567,165 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     const afterCancel = engine.getTelemetrySnapshot().global;
     expect(afterCancel.craftQueue.length).toBe(0);
     expect(afterCancel.warehouse.iron_ore).toBe(4);
+  });
+
+  it('computes vanilla DSP belt costs, upgrade deltas, and proves Mk.I -> Mk.II throughput bottleneck relief', () => {
+    expect(BELT_SPECS[1].ratePerMin).toBe(360);
+    expect(BELT_SPECS[2].ratePerMin).toBe(720);
+    expect(BELT_SPECS[3].ratePerMin).toBe(1800);
+
+    expect(computeBeltSegmentsFromLength(150)).toBe(1);
+    expect(computeBeltSegmentsFromLength(320)).toBe(2);
+    expect(computeBeltBuildCost(1, 2)).toEqual({ iron_ingot: 4, gear: 2 });
+
+    // Vanilla upgrade Mk.I -> Mk.II costs 1 electromagnetic_turbine per batch
+    const up12 = computeBeltTransitionDelta(1, 2, 3);
+    expect(up12.spend).toEqual({ electromagnetic_turbine: 3 });
+    expect(up12.refund).toEqual({});
+
+    // Vanilla upgrade Mk.II -> Mk.III costs 1 super_magnetic_ring + 1 graphene per batch
+    const up23 = computeBeltTransitionDelta(2, 3, 2);
+    expect(up23.spend).toEqual({ super_magnetic_ring: 2, graphene: 2 });
+    expect(up23.refund).toEqual({});
+
+    // Downgrade Mk.III -> Mk.I refunds all upgrade materials
+    const down31 = computeBeltTransitionDelta(3, 1, 2);
+    expect(down31.spend).toEqual({});
+    expect(down31.refund).toEqual({
+      electromagnetic_turbine: 2,
+      super_magnetic_ring: 2,
+      graphene: 2,
+    });
+
+    // Bottleneck verification: 3 miners (540/m) merged via splitters saturate Mk.I (360/m) and clear on Mk.II (720/m)
+    const graph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        { id: 'pod', boardId: 'b1', buildingId: 'landing_pod', enabled: true, stackCount: 1 },
+        { id: 'v', boardId: 'b1', buildingId: 'ore_vein', enabled: true, stackCount: 1, veinResource: 'iron_ore', veinPorts: 3 },
+        { id: 'm1', boardId: 'b1', buildingId: 'miner_mk1', enabled: true, stackCount: 1 },
+        { id: 'm2', boardId: 'b1', buildingId: 'miner_mk1', enabled: true, stackCount: 1 },
+        { id: 'm3', boardId: 'b1', buildingId: 'miner_mk1', enabled: true, stackCount: 1 },
+        { id: 'sp1', boardId: 'b1', buildingId: 'splitter', enabled: true, stackCount: 1, splitterMode: 'top_priority' },
+        { id: 'sp2', boardId: 'b1', buildingId: 'splitter', enabled: true, stackCount: 1, splitterMode: 'top_priority' },
+        { id: 'str', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 4 },
+      ],
+      edges: [
+        { id: 'v1', boardId: 'b1', source: 'v', sourceHandle: 'out-0', target: 'm1', targetHandle: 'in-0', beltTier: 1, isVeinCoupling: true },
+        { id: 'v2', boardId: 'b1', source: 'v', sourceHandle: 'out-1', target: 'm2', targetHandle: 'in-0', beltTier: 1, isVeinCoupling: true },
+        { id: 'v3', boardId: 'b1', source: 'v', sourceHandle: 'out-2', target: 'm3', targetHandle: 'in-0', beltTier: 1, isVeinCoupling: true },
+        { id: 'b1', boardId: 'b1', source: 'm1', sourceHandle: 'out-0', target: 'sp1', targetHandle: 'in-0', beltTier: 2 },
+        { id: 'b2', boardId: 'b1', source: 'm2', sourceHandle: 'out-0', target: 'sp1', targetHandle: 'in-1', beltTier: 2 },
+        { id: 'b3', boardId: 'b1', source: 'sp1', sourceHandle: 'out-0', target: 'sp2', targetHandle: 'in-0', beltTier: 2 },
+        { id: 'b4', boardId: 'b1', source: 'm3', sourceHandle: 'out-0', target: 'sp2', targetHandle: 'in-1', beltTier: 2 },
+        { id: 'trunk', boardId: 'b1', source: 'sp2', sourceHandle: 'out-0', target: 'str', targetHandle: 'in-0', beltTier: 1 },
+      ],
+    };
+
+    const engine = new FixedTimestepEngine({ tickRateHz: 60 });
+    engine.initFromSnapshot(graph, undefined, 1);
+    for (let i = 0; i < 600; i++) engine.stepOnce(1 / 60);
+
+    const mk1Trunk = engine.getTelemetrySnapshot().edges.trunk;
+    expect(mk1Trunk.flowRatePerMin).toBeGreaterThan(350);
+    expect(mk1Trunk.flowRatePerMin).toBeLessThanOrEqual(361);
+    expect(mk1Trunk.utilization).toBeGreaterThan(0.95);
+
+    // Upgrade trunk edge to Mk.II (720/m) -> backed-up buffer drains, then settles to steady 540/m (75% util)
+    engine.patchGraph(
+      'b1',
+      graph.nodes,
+      graph.edges.map((e) => (e.id === 'trunk' ? { ...e, beltTier: 2 as const } : e)),
+    );
+    for (let i = 0; i < 2400; i++) engine.stepOnce(1 / 60);
+    const mk2Trunk = engine.getTelemetrySnapshot().edges.trunk;
+    expect(mk2Trunk.flowRatePerMin).toBeGreaterThan(520);
+    expect(mk2Trunk.flowRatePerMin).toBeLessThan(560);
+    expect(mk2Trunk.utilization).toBeCloseTo(540 / 720, 1);
+  });
+
+  it('relays cargo through paired underground_tunnel nodes and enforces underground port rules', () => {
+    const validationNodes = [
+      { id: 'tin', data: { buildingId: 'underground_tunnel' as const, label: '入地', enabled: true, stackCount: 1, tunnelRole: 'entry' as const } },
+      { id: 'tout', data: { buildingId: 'underground_tunnel' as const, label: '出地', enabled: true, stackCount: 1, tunnelRole: 'exit' as const } },
+      { id: 'sml', data: { buildingId: 'arc_smelter' as const, label: '熔炉', enabled: true, stackCount: 1, recipeId: 'smelt_iron_ingot' as const } },
+    ];
+
+    expect(
+      validateConnection(
+        { source: 'tin', sourceHandle: 'ug-out', target: 'tout', targetHandle: 'ug-in' },
+        validationNodes,
+        [],
+      ).valid,
+    ).toBe(true);
+    expect(
+      validateConnection(
+        { source: 'tin', sourceHandle: 'ug-out', target: 'sml', targetHandle: 'in-0' },
+        validationNodes,
+        [],
+      ).valid,
+    ).toBe(false);
+
+    const tunnelGraph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        { id: 'pod', boardId: 'b1', buildingId: 'landing_pod', enabled: true, stackCount: 1 },
+        { id: 'v', boardId: 'b1', buildingId: 'ore_vein', enabled: true, stackCount: 1, veinResource: 'iron_ore', veinPorts: 1 },
+        { id: 'm', boardId: 'b1', buildingId: 'miner_mk1', enabled: true, stackCount: 1 },
+        { id: 'tin', boardId: 'b1', buildingId: 'underground_tunnel', enabled: true, stackCount: 1, tunnelRole: 'entry' },
+        { id: 'tout', boardId: 'b1', buildingId: 'underground_tunnel', enabled: true, stackCount: 1, tunnelRole: 'exit' },
+        { id: 'str', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+      ],
+      edges: [
+        { id: 'e0', boardId: 'b1', source: 'v', sourceHandle: 'out-0', target: 'm', targetHandle: 'in-0', beltTier: 1, isVeinCoupling: true },
+        { id: 'e1', boardId: 'b1', source: 'm', sourceHandle: 'out-0', target: 'tin', targetHandle: 'in-0', beltTier: 1 },
+        { id: 'e-ug', boardId: 'b1', source: 'tin', sourceHandle: 'ug-out', target: 'tout', targetHandle: 'ug-in', beltTier: 1, isUnderground: true },
+        { id: 'e2', boardId: 'b1', source: 'tout', sourceHandle: 'out-0', target: 'str', targetHandle: 'in-0', beltTier: 1 },
+      ],
+    };
+
+    const engine = new FixedTimestepEngine({ tickRateHz: 60 });
+    engine.initFromSnapshot(tunnelGraph, undefined, 1);
+    for (let i = 0; i < 600; i++) engine.stepOnce(1 / 60);
+
+    const tel = engine.getTelemetrySnapshot();
+    expect(tel.nodes.tin.status).toBe('SYNC');
+    expect(tel.nodes.tout.status).toBe('SYNC');
+    expect(tel.edges['e-ug'].itemId).toBe('iron_ore');
+    expect(tel.edges['e-ug'].flowRatePerMin).toBeGreaterThan(165);
+    const stored = tel.nodes.str.storageSummary?.find((s) => s.itemId === 'iron_ore')?.amount ?? 0;
+    expect(stored).toBeGreaterThan(25);
+  });
+
+  it('merges multiple miners directly onto one main belt via belt_junction with vanilla straight-first priority', () => {
+    const mergeGraph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        { id: 'pod', boardId: 'b1', buildingId: 'landing_pod', enabled: true, stackCount: 1 },
+        { id: 'v', boardId: 'b1', buildingId: 'ore_vein', enabled: true, stackCount: 1, veinResource: 'iron_ore', veinPorts: 2 },
+        { id: 'm1', boardId: 'b1', buildingId: 'miner_mk1', enabled: true, stackCount: 1 },
+        { id: 'm2', boardId: 'b1', buildingId: 'miner_mk1', enabled: true, stackCount: 1 },
+        { id: 'jnc', boardId: 'b1', buildingId: 'belt_junction', enabled: true, stackCount: 1 },
+        { id: 'str', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 2 },
+      ],
+      edges: [
+        { id: 'v1', boardId: 'b1', source: 'v', sourceHandle: 'out-0', target: 'm1', targetHandle: 'in-0', beltTier: 1, isVeinCoupling: true },
+        { id: 'v2', boardId: 'b1', source: 'v', sourceHandle: 'out-1', target: 'm2', targetHandle: 'in-0', beltTier: 1, isVeinCoupling: true },
+        { id: 'e-main', boardId: 'b1', source: 'm1', sourceHandle: 'out-0', target: 'jnc', targetHandle: 'in-0', beltTier: 1 },
+        { id: 'e-side', boardId: 'b1', source: 'm2', sourceHandle: 'out-0', target: 'jnc', targetHandle: 'in-1', beltTier: 1 },
+        { id: 'e-out', boardId: 'b1', source: 'jnc', sourceHandle: 'out-0', target: 'str', targetHandle: 'in-0', beltTier: 1 },
+      ],
+    };
+
+    const engine = new FixedTimestepEngine({ tickRateHz: 60 });
+    engine.initFromSnapshot(mergeGraph, undefined, 1);
+    for (let i = 0; i < 600; i++) engine.stepOnce(1 / 60);
+
+    const tel = engine.getTelemetrySnapshot();
+    expect(tel.nodes.jnc.status).toBe('SYNC');
+    // 2 miners (180 + 180 = 360/m) saturate a single Mk.I yellow belt cleanly!
+    expect(tel.edges['e-out'].flowRatePerMin).toBeGreaterThan(345);
+    expect(tel.edges['e-out'].flowRatePerMin).toBeLessThanOrEqual(361);
   });
 
   it('does not run offline catch-up production when reopening a saved state after tab close', () => {
@@ -578,5 +747,235 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     expect(settlement).toBeNull();
     expect(engine.getTickCount()).toBe(500);
     expect(engine.getMaterials().gear).toBe(30);
+  });
+
+  it('enforces explicit storageOutFilter on storage_mk1 (ports, strict emission, recipe-switch block, and null fallback)', () => {
+    // 1. Port contract & validateConnection rules
+    const filteredStorageNode = {
+      id: 'str-src',
+      data: {
+        buildingId: 'storage_mk1' as const,
+        label: '出仓过滤仓',
+        enabled: true,
+        stackCount: 1,
+        storageOutFilter: 'iron_ore' as const,
+      },
+    };
+    const ports = getNodePorts(filteredStorageNode.data);
+    const outPort = ports.outputs.find((p) => p.id === 'out-0');
+    expect(outPort?.itemId).toBe('iron_ore');
+    expect(outPort?.label).toContain('铁矿');
+
+    const validationNodes = [
+      filteredStorageNode,
+      {
+        id: 'sml-fe',
+        data: {
+          buildingId: 'arc_smelter' as const,
+          label: '铁熔炉',
+          enabled: true,
+          stackCount: 1,
+          recipeId: 'smelt_iron_ingot' as const,
+        },
+      },
+      {
+        id: 'sml-cu',
+        data: {
+          buildingId: 'arc_smelter' as const,
+          label: '铜熔炉',
+          enabled: true,
+          stackCount: 1,
+          recipeId: 'smelt_copper_ingot' as const,
+        },
+      },
+      {
+        id: 'spl',
+        data: {
+          buildingId: 'splitter' as const,
+          label: '分流器',
+          enabled: true,
+          stackCount: 1,
+        },
+      },
+    ];
+
+    // Matching concrete target: allowed
+    expect(
+      validateConnection(
+        { source: 'str-src', sourceHandle: 'out-0', target: 'sml-fe', targetHandle: 'in-0' },
+        validationNodes,
+        [],
+      ).valid,
+    ).toBe(true);
+    // Generic target (splitter): allowed
+    expect(
+      validateConnection(
+        { source: 'str-src', sourceHandle: 'out-0', target: 'spl', targetHandle: 'in-0' },
+        validationNodes,
+        [],
+      ).valid,
+    ).toBe(true);
+    // Mismatched concrete target (copper smelter): rejected
+    expect(
+      validateConnection(
+        { source: 'str-src', sourceHandle: 'out-0', target: 'sml-cu', targetHandle: 'in-0' },
+        validationNodes,
+        [],
+      ).valid,
+    ).toBe(false);
+
+    // 2. Mixed storage feeding a generic downstream storage: strictly emits only iron_ore, never leaks copper_ore
+    const genericGraph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        { id: 'pod', boardId: 'b1', buildingId: 'landing_pod', enabled: true, stackCount: 1 },
+        {
+          id: 'src',
+          boardId: 'b1',
+          buildingId: 'storage_mk1',
+          enabled: true,
+          stackCount: 1,
+          storageSyncMaterials: false,
+          storageOutFilter: 'iron_ore',
+        },
+        {
+          id: 'dst',
+          boardId: 'b1',
+          buildingId: 'storage_mk1',
+          enabled: true,
+          stackCount: 1,
+          storageSyncMaterials: false,
+        },
+      ],
+      edges: [
+        {
+          id: 'e-generic',
+          boardId: 'b1',
+          source: 'src',
+          sourceHandle: 'out-0',
+          target: 'dst',
+          targetHandle: 'in-0',
+          beltTier: 1,
+        },
+      ],
+    };
+
+    const genericEngine = new FixedTimestepEngine({ tickRateHz: 60 });
+    genericEngine.initFromSnapshot(
+      genericGraph,
+      makeEngineState({
+        nodeStates: {
+          src: { inputs: {}, outputs: {}, storage: { iron_ore: 5, copper_ore: 20 } },
+        },
+      }),
+      1,
+    );
+
+    // Run 5 seconds (300 ticks): Mk.I belt moves 30 items max -> all 5 iron_ore move, 20 copper_ore stay untouched
+    for (let i = 0; i < 300; i++) genericEngine.stepOnce(1 / 60);
+
+    const genericTel = genericEngine.getTelemetrySnapshot();
+    const srcCopper =
+      genericTel.nodes.src.storageSummary?.find((s) => s.itemId === 'copper_ore')?.amount ?? 0;
+    const srcIron =
+      genericTel.nodes.src.storageSummary?.find((s) => s.itemId === 'iron_ore')?.amount ?? 0;
+    const dstIron =
+      genericTel.nodes.dst.storageSummary?.find((s) => s.itemId === 'iron_ore')?.amount ?? 0;
+    const dstCopper =
+      genericTel.nodes.dst.storageSummary?.find((s) => s.itemId === 'copper_ore')?.amount ?? 0;
+
+    expect(srcIron).toBe(0);
+    expect(srcCopper).toBe(20);
+    expect(dstIron).toBe(5);
+    expect(dstCopper).toBe(0);
+    expect(genericTel.edges['e-generic'].active).toBe(false);
+    expect(genericTel.edges['e-generic'].blocked).toBe(false);
+
+    // 3. Downstream recipe switches mid-run from smelt_iron_ingot -> smelt_copper_ingot:
+    //    Strict filter must block the belt and never leak copper_ore; clearing filter to null restores auto-match!
+    const recipeSwitchGraph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        { id: 'pod', boardId: 'b1', buildingId: 'landing_pod', enabled: true, stackCount: 1 },
+        {
+          id: 'src',
+          boardId: 'b1',
+          buildingId: 'storage_mk1',
+          enabled: true,
+          stackCount: 1,
+          storageSyncMaterials: false,
+          storageOutFilter: 'iron_ore',
+        },
+        {
+          id: 'sml',
+          boardId: 'b1',
+          buildingId: 'arc_smelter',
+          enabled: true,
+          stackCount: 1,
+          recipeId: 'smelt_iron_ingot',
+        },
+      ],
+      edges: [
+        {
+          id: 'e-feed',
+          boardId: 'b1',
+          source: 'src',
+          sourceHandle: 'out-0',
+          target: 'sml',
+          targetHandle: 'in-0',
+          beltTier: 1,
+        },
+      ],
+    };
+
+    const switchEngine = new FixedTimestepEngine({ tickRateHz: 60 });
+    switchEngine.initFromSnapshot(
+      recipeSwitchGraph,
+      makeEngineState({
+        nodeStates: {
+          src: { inputs: {}, outputs: {}, storage: { iron_ore: 20, copper_ore: 20 } },
+        },
+      }),
+      1,
+    );
+
+    // Feed a little iron_ore first
+    for (let i = 0; i < 60; i++) switchEngine.stepOnce(1 / 60);
+    const beforeSwitch = switchEngine.getTelemetrySnapshot();
+    expect(beforeSwitch.nodes.src.storageSummary?.find((s) => s.itemId === 'copper_ore')?.amount).toBe(20);
+
+    // Switch smelter recipe to smelt_copper_ingot (in-0 now wants copper_ore, rejects iron_ore)
+    switchEngine.patchGraph(
+      'b1',
+      recipeSwitchGraph.nodes.map((n) =>
+        n.id === 'sml' ? { ...n, recipeId: 'smelt_copper_ingot' as const } : n,
+      ),
+      recipeSwitchGraph.edges,
+    );
+
+    for (let i = 0; i < 120; i++) switchEngine.stepOnce(1 / 60);
+    const blockedTel = switchEngine.getTelemetrySnapshot();
+    expect(blockedTel.edges['e-feed'].active).toBe(false);
+    expect(blockedTel.edges['e-feed'].blocked).toBe(true);
+    expect(blockedTel.nodes.src.storageSummary?.find((s) => s.itemId === 'copper_ore')?.amount).toBe(20);
+
+    // Clear storageOutFilter to null -> legacy auto-match fallback resumes and feeds copper_ore
+    switchEngine.patchGraph(
+      'b1',
+      recipeSwitchGraph.nodes.map((n) => {
+        if (n.id === 'sml') return { ...n, recipeId: 'smelt_copper_ingot' as const };
+        if (n.id === 'src') return { ...n, storageOutFilter: null };
+        return n;
+      }),
+      recipeSwitchGraph.edges,
+    );
+
+    for (let i = 0; i < 120; i++) switchEngine.stepOnce(1 / 60);
+    const fallbackTel = switchEngine.getTelemetrySnapshot();
+    expect(fallbackTel.edges['e-feed'].blocked).toBe(false);
+    expect(fallbackTel.edges['e-feed'].itemId).toBe('copper_ore');
+    expect(
+      fallbackTel.nodes.src.storageSummary?.find((s) => s.itemId === 'copper_ore')?.amount ?? 20,
+    ).toBeLessThan(20);
   });
 });

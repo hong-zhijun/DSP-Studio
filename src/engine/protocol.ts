@@ -5,7 +5,7 @@
 
 import type { BeltTier } from '@/data/belts';
 import type { BuildingId } from '@/data/buildings';
-import type { BuildingMaterialId, ItemId, MaterialPool } from '@/data/items';
+import type { ItemId, MaterialPool } from '@/data/items';
 import type { RecipeId } from '@/data/recipes';
 import type { TechId } from '@/data/techTree';
 import type {
@@ -13,6 +13,7 @@ import type {
   LabMode,
   SemanticTone,
   SplitterMode,
+  TunnelRole,
 } from '@/types';
 
 export type EngineNodeStatus =
@@ -40,6 +41,8 @@ export interface EngineNodeDescriptor {
   splitterFilterItem?: ItemId | null;
   storageSyncMaterials?: boolean;
   storageLimitRatio?: number;
+  storageOutFilter?: ItemId | null;
+  tunnelRole?: TunnelRole;
   blueprint?: BlueprintModuleSpec;
 }
 
@@ -51,6 +54,8 @@ export interface EngineEdgeDescriptor {
   target: string;
   targetHandle?: string | null;
   beltTier: BeltTier;
+  isUnderground?: boolean;
+  isVeinCoupling?: boolean;
 }
 
 export interface EngineGraphSnapshot {
@@ -198,7 +203,7 @@ export type EngineCommand =
     }
   | {
       type: 'ADJUST_MATERIALS';
-      deltas: Partial<Record<BuildingMaterialId, number>>;
+      deltas: Partial<Record<ItemId, number>>;
     }
   | {
       type: 'HAND_MINE';

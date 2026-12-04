@@ -15,6 +15,7 @@ import {
   ModuleBox,
   StateTag,
 } from '@/components/ui';
+import { BELT_TIER_LIST } from '@/data/belts';
 import {
   BUILDINGS_BY_ID,
   BUILDINGS_LIST,
@@ -23,7 +24,6 @@ import {
 import {
   ITEMS_BY_ID,
   SOLID_ORE_IDS,
-  isBuildingMaterial,
   type ItemId,
 } from '@/data/items';
 import {
@@ -101,12 +101,22 @@ export function ItemDetailDialog({
   }, [itemId]);
 
   const usedInBuildings = useMemo(() => {
-    if (!itemId || !isBuildingMaterial(itemId)) return [];
+    if (!itemId) return [];
     return BUILDINGS_LIST.filter(
       (b) => b.placeable && (b.buildCost[itemId] ?? 0) > 0,
     ).map((b) => ({
       building: b,
       amount: b.buildCost[itemId] ?? 0,
+    }));
+  }, [itemId]);
+
+  const usedInBelts = useMemo(() => {
+    if (!itemId) return [];
+    return BELT_TIER_LIST.filter(
+      (spec) => (spec.unitBuildCost[itemId] ?? 0) > 0,
+    ).map((spec) => ({
+      spec,
+      amount: spec.unitBuildCost[itemId] ?? 0,
     }));
   }, [itemId]);
 
@@ -425,7 +435,7 @@ export function ItemDetailDialog({
                     <div className="text-[12px] text-fg-secondary tabular-nums">
                       连接画布上的「{item.name}」矿脉，产出{' '}
                       <strong className="text-teal">
-                        {(30 * miningBonus).toFixed(1)}/m
+                        {(180 * miningBonus).toFixed(0)}/m
                       </strong>
                       ；也可直接在矿脉节点上点击 [手采 +5]。
                     </div>
@@ -448,7 +458,7 @@ export function ItemDetailDialog({
                     <div className="text-[12px] text-fg-secondary tabular-nums">
                       解锁「流体与光学」科技后，将抽水站接入海岸水源点，稳定产出{' '}
                       <strong className="text-teal">
-                        {(60 * miningBonus).toFixed(1)}/m
+                        {(50 * miningBonus).toFixed(1)}/m
                       </strong>
                       。
                     </div>
@@ -471,7 +481,7 @@ export function ItemDetailDialog({
                     <div className="text-[12px] text-fg-secondary tabular-nums">
                       解锁「等离子精炼」科技后，将原油萃取站接入原油渗出点，按油井丰度产出{' '}
                       <strong className="text-amber">
-                        {(30 * miningBonus).toFixed(0)}~{(45 * miningBonus).toFixed(0)}/m
+                        {(120 * miningBonus).toFixed(0)}~{(180 * miningBonus).toFixed(0)}/m
                       </strong>
                       。
                     </div>
@@ -609,8 +619,8 @@ export function ItemDetailDialog({
           ) : null}
         </ModuleBox>
 
-        {/* Section 3: Used In (Downstream Recipes & Buildings) */}
-        {usedInRecipes.length > 0 || usedInBuildings.length > 0 ? (
+        {/* Section 3: Used In (Downstream Recipes, Buildings & Belts) */}
+        {usedInRecipes.length > 0 || usedInBuildings.length > 0 || usedInBelts.length > 0 ? (
           <ModuleBox
             title="USAGE // 下游用途与建造需求"
             status={<Layers className="h-3.5 w-3.5 text-teal" />}
@@ -667,6 +677,32 @@ export function ItemDetailDialog({
                           fallbackTone={building.accent}
                         />
                         <span>{building.name}</span>
+                        <span className="font-bold text-teal">×{amount}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              {usedInBelts.length > 0 ? (
+                <div className="space-y-1.5 border-t border-subtle pt-2">
+                  <div className="text-[11.5px] font-semibold text-fg-muted">
+                    用于传送带铺设与升级（每组）
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 tabular-nums">
+                    {usedInBelts.map(({ spec, amount }) => (
+                      <span
+                        key={spec.tier}
+                        className="inline-flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2 py-1 text-[12px] text-fg-primary"
+                      >
+                        <GameIcon
+                          kind="building"
+                          id={spec.iconId}
+                          size={16}
+                          alt={spec.name}
+                          fallbackCode={spec.code}
+                          fallbackTone={spec.tone}
+                        />
+                        <span>{spec.name}</span>
                         <span className="font-bold text-teal">×{amount}</span>
                       </span>
                     ))}

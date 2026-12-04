@@ -218,6 +218,17 @@ export const FactoryNode = memo(function FactoryNode({
       });
     }
 
+    if (data.buildingId === 'underground_tunnel' && data.tunnelPairId) {
+      entries.push({
+        id: 'jump-tunnel-pair',
+        label:
+          data.tunnelRole === 'exit' ? '选中配对入地口' : '选中配对出地口',
+        icon: <ArrowRight className="h-3.5 w-3.5 text-sky" />,
+        onSelect: () =>
+          useGraphStore.getState().setSelectedNodeId(data.tunnelPairId!),
+      });
+    }
+
     if (canRotate) {
       entries.push({
         id: 'rotate',
@@ -365,6 +376,10 @@ export const FactoryNode = memo(function FactoryNode({
     data.buildingId === 'storage_mk1' && runtime?.storageSummary?.[0]
       ? ITEMS_BY_ID[runtime.storageSummary[0].itemId]
       : null;
+  const storageFilterItem =
+    data.buildingId === 'storage_mk1' && data.storageOutFilter
+      ? ITEMS_BY_ID[data.storageOutFilter]
+      : null;
 
   const extractorItemId: ItemId | null =
     data.buildingId === 'miner_mk1' ||
@@ -423,6 +438,12 @@ export const FactoryNode = memo(function FactoryNode({
   } else if (data.buildingId === 'splitter') {
     headerMeta = '2进 / 2出';
     headerMetaTone = 'blue';
+  } else if (data.buildingId === 'underground_tunnel') {
+    headerMeta =
+      data.tunnelRole === 'exit'
+        ? `${data.tunnelCode ?? 'TUN'} · 出地`
+        : `${data.tunnelCode ?? 'TUN'} · 入地`;
+    headerMetaTone = data.tunnelRole === 'exit' ? 'teal' : 'blue';
   } else if (data.buildingId === 'storage_mk1') {
     headerMeta =
       storageAutoLimitRatio < 1
@@ -573,6 +594,51 @@ export const FactoryNode = memo(function FactoryNode({
       );
     }
 
+    // 3b. Underground Tunnel Portal (xs: 176px)
+    if (data.buildingId === 'underground_tunnel') {
+      const flowItem = runtime?.activeItemId
+        ? ITEMS_BY_ID[runtime.activeItemId]
+        : null;
+      return (
+        <div className="flex w-full items-center gap-2">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[3px] border border-subtle bg-cell">
+            {flowItem ? (
+              <GameIcon
+                kind="item"
+                id={flowItem.id}
+                size={28}
+                alt={flowItem.name}
+                fallbackCode={flowItem.shortCode}
+                fallbackTone={flowItem.tone}
+              />
+            ) : (
+              <span className="text-[9.5px] font-bold text-sky">
+                {data.tunnelRole === 'exit' ? 'OUT' : 'IN'}
+              </span>
+            )}
+          </div>
+          <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+            <span className="truncate text-[11px] font-semibold text-fg-secondary">
+              {flowItem
+                ? flowItem.name
+                : data.tunnelRole === 'exit'
+                  ? '地下通道出地口'
+                  : '地下通道入地口'}
+            </span>
+            <span
+              className={cn(
+                'text-[14px] font-extrabold leading-tight tabular-nums',
+                throughput > 0 ? 'text-teal' : 'text-fg-muted',
+              )}
+            >
+              {throughput.toFixed(1)}{' '}
+              <span className="text-[10px] font-semibold">/m</span>
+            </span>
+          </div>
+        </div>
+      );
+    }
+
     // 4. Icarus Landing Pod (pod: 226px, no buffer bar)
     if (data.buildingId === 'landing_pod') {
       return (
@@ -583,32 +649,53 @@ export const FactoryNode = memo(function FactoryNode({
       );
     }
 
-    // 5. Storage Mk.I (md: 210px, compact icon + count + slot readout, right-click to transfer)
+    // 5. Storage Mk.I (md: 210px, compact icon + count + optional output filter + slot readout)
     if (data.buildingId === 'storage_mk1') {
+      const displayItem = storageFilterItem ?? topStoredItem;
+      const filteredStock = storageFilterItem
+        ? Math.round(
+            runtime?.storageSummary?.find(
+              (entry) => entry.itemId === storageFilterItem.id,
+            )?.amount ?? 0,
+          )
+        : storedCount;
       return (
         <div className="flex w-full items-center gap-2">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[3px] border border-subtle bg-cell">
-            {topStoredItem ? (
+          <div
+            className={cn(
+              'flex h-10 w-10 shrink-0 items-center justify-center rounded-[3px] border bg-cell',
+              storageFilterItem ? 'border-teal/55' : 'border-subtle',
+            )}
+          >
+            {displayItem ? (
               <GameIcon
                 kind="item"
-                id={topStoredItem.id}
+                id={displayItem.id}
                 size={34}
-                alt={topStoredItem.name}
-                fallbackCode={topStoredItem.shortCode}
-                fallbackTone={topStoredItem.tone}
+                alt={displayItem.name}
+                fallbackCode={displayItem.shortCode}
+                fallbackTone={displayItem.tone}
               />
             ) : (
               <span className="text-[10.5px] font-bold text-fg-muted">空仓</span>
             )}
           </div>
           <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-            <span className="truncate text-[12px] font-semibold leading-tight text-fg-primary">
-              {topStoredItem ? topStoredItem.name : '待入库仓储'}
-            </span>
+            {storageFilterItem ? (
+              <span className="truncate text-[11px] font-bold leading-tight text-teal">
+                滤: {storageFilterItem.name}
+              </span>
+            ) : (
+              <span className="truncate text-[12px] font-semibold leading-tight text-fg-primary">
+                {topStoredItem ? topStoredItem.name : '待入库仓储'}
+              </span>
+            )}
             <span className="truncate text-[15px] font-extrabold leading-tight text-sky tabular-nums">
-              {storedCount}{' '}
+              {filteredStock}{' '}
               <span className="text-[10.5px] font-semibold text-fg-muted">
-                · 右键取货
+                {storageFilterItem && storedCount !== filteredStock
+                  ? `/ 总 ${storedCount}`
+                  : '· 右键取货'}
               </span>
             </span>
           </div>

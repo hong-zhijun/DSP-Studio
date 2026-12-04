@@ -1,15 +1,29 @@
+import type { Connection } from '@xyflow/react';
 import { toast } from '@/components/ui';
+import {
+  BELT_SPECS,
+  computeBeltBuildCost,
+  computeBeltSegmentsFromLength,
+  computeBeltTransitionDelta,
+  type BeltTier,
+} from '@/data/belts';
 import { BUILDINGS_BY_ID, type BuildingId } from '@/data/buildings';
 import {
   BACKPACK_SLOT_LIMIT,
   ITEMS_BY_ID,
   SOLID_ORE_IDS,
   calcSlotHeadroom,
-  type BuildingMaterialId,
   type ItemId,
 } from '@/data/items';
+import {
+  getNodePorts,
+  isVeinCouplingBuildingPair,
+  validateConnection,
+} from '@/data/ports';
 import { RECIPES_BY_ID, type RecipeId } from '@/data/recipes';
 import {
+  TECH_BY_ID,
+  getMaxBeltTier,
   getMaxStackCount,
   getRequiredTechForBuilding,
   getRequiredTechForRecipe,
@@ -28,6 +42,7 @@ import {
   canAffordMaterialCost,
   computeNodeTotalBuildCost,
   computeSaveSummary,
+  mergeMaterialCosts,
   negateMaterialCost,
   scaleMaterialCost,
   useAuthStore,
@@ -35,29 +50,77 @@ import {
   usePreferencesStore,
   useRuntimeStore,
 } from '@/stores';
-import type { BlueprintModuleSpec } from '@/types';
+import type { BlueprintModuleSpec, NodeRotation } from '@/types';
 
-function formatMissingMaterials(
-  missing: Partial<Record<BuildingMaterialId, number>>,
+function formatMaterialSummary(
+  cost: Partial<Record<ItemId, number>>,
 ): string {
-  return Object.entries(missing)
-    .filter(([, amt]) => (amt ?? 0) > 0)
-    .map(([id, amt]) => `${ITEMS_BY_ID[id as BuildingMaterialId].name}×${amt}`)
+  return Object.entries(cost)
+    .filter(([, amt]) => typeof amt === 'number' && amt > 0)
+    .map(([id, amt]) => `${ITEMS_BY_ID[id as ItemId]?.name ?? id}×${amt}`)
     .join('、');
 }
 
 export function applyMaterialDelta(
-  deltas: Partial<Record<BuildingMaterialId, number>>,
+  deltas: Partial<Record<ItemId, number>>,
 ): void {
   if (Object.keys(deltas).length === 0) return;
   useRuntimeStore.getState().applyOptimisticMaterialDelta(deltas);
   engineClient.send({ type: 'ADJUST_MATERIALS', deltas });
 }
 
+export function tryPlaceUndergroundTunnelPair(
+  position?: { x: number; y: number },
+): boolean {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('当前处于只读观摩模式', {
+      description: '请先返回自己的母星再建造地下隧道。',
+    });
+    return false;
+  }
+
+  const runtimeGlobal = useRuntimeStore.getState().global;
+  const unlocked = getUnlockedBuildings(runtimeGlobal.unlockedTechIds);
+  if (!unlocked.has('underground_tunnel')) {
+    toast.warning('地下隧道尚未解锁');
+    return false;
+  }
+
+  const maxTier = getMaxBeltTier(runtimeGlobal.unlockedTechIds);
+  const preferredTier = usePreferencesStore.getState().activeBeltTier;
+  const beltTier = Math.min(preferredTier, maxTier) as BeltTier;
+
+  const def = BUILDINGS_BY_ID.underground_tunnel;
+  const defaultSpanSegments = computeBeltSegmentsFromLength(300);
+  const beltCost = computeBeltBuildCost(beltTier, defaultSpanSegments);
+  const totalCost = mergeMaterialCosts(def.buildCost, beltCost);
+
+  const afford = canAffordMaterialCost(runtimeGlobal.warehouse, totalCost, 1);
+  if (!afford.ok) {
+    toast.warning('背包材料不足，无法部署地下隧道', {
+      description: `缺少：${formatMaterialSummary(afford.missing)}`,
+    });
+    return false;
+  }
+
+  applyMaterialDelta(negateMaterialCost(totalCost, 1));
+  const { entry } = useGraphStore
+    .getState()
+    .addUndergroundTunnelPair(position, beltTier, defaultSpanSegments, beltCost);
+  toast.success('已成对部署地下隧道', {
+    description: `${entry.data.tunnelCode ?? 'TUN'} · ${BELT_SPECS[beltTier].name}（拖动入/出地口即可跨越挡路产线）`,
+  });
+  return true;
+}
+
 export function tryPlaceBuilding(
   buildingId: BuildingId,
   position?: { x: number; y: number },
 ): boolean {
+  if (buildingId === 'underground_tunnel') {
+    return tryPlaceUndergroundTunnelPair(position);
+  }
+
   if (useAuthStore.getState().visitorMode.active) {
     toast.warning('当前处于只读观摩模式', {
       description: '请先返回自己的母星再建造新设施。',
@@ -76,10 +139,10 @@ export function tryPlaceBuilding(
   }
 
   const def = BUILDINGS_BY_ID[buildingId];
-  const afford = canAffordMaterialCost(runtimeGlobal.materials, def.buildCost, 1);
+  const afford = canAffordMaterialCost(runtimeGlobal.warehouse, def.buildCost, 1);
   if (!afford.ok) {
     toast.warning('背包建材不足', {
-      description: `缺少：${formatMissingMaterials(afford.missing)}（可右键画布储物仓取出到背包，或在背包中手搓）`,
+      description: `缺少：${formatMaterialSummary(afford.missing)}（可右键画布储物仓取出到背包，或在背包中手搓）`,
     });
     return false;
   }
@@ -89,6 +152,323 @@ export function tryPlaceBuilding(
   toast.success('已部署设施', {
     description: `[${def.code}] ${node.data.label}`,
   });
+  return true;
+}
+
+export function tryConnectBelt(connection: Connection): boolean {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止修改传送带');
+    return false;
+  }
+
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId];
+  if (!activeGraph || !connection.source || !connection.target) {
+    return false;
+  }
+
+  const validation = validateConnection(
+    {
+      source: connection.source,
+      sourceHandle: connection.sourceHandle,
+      target: connection.target,
+      targetHandle: connection.targetHandle,
+    },
+    activeGraph.nodes,
+    activeGraph.edges,
+  );
+  if (!validation.valid) {
+    toast.warning('传送带连接被拒绝', { description: validation.reason });
+    return false;
+  }
+
+  const srcNode = activeGraph.nodes.find((n) => n.id === connection.source);
+  const tgtNode = activeGraph.nodes.find((n) => n.id === connection.target);
+  const isVein = isVeinCouplingBuildingPair(
+    srcNode?.data.buildingId,
+    tgtNode?.data.buildingId,
+  );
+
+  if (isVein) {
+    const res = graphState.onConnect(connection, {
+      beltTier: 1,
+      isVeinCoupling: true,
+      billedSegments: 0,
+      paidCost: {},
+    });
+    if (!res.ok && res.reason) {
+      toast.warning('矿脉连接失败', { description: res.reason });
+      return false;
+    }
+    return true;
+  }
+
+  const runtimeGlobal = useRuntimeStore.getState().global;
+  const maxUnlockedTier = getMaxBeltTier(runtimeGlobal.unlockedTechIds);
+  const preferredTier = usePreferencesStore.getState().activeBeltTier;
+  const beltTier = Math.min(preferredTier, maxUnlockedTier) as BeltTier;
+
+  const distPx =
+    srcNode && tgtNode
+      ? Math.abs(tgtNode.position.x - srcNode.position.x) +
+        Math.abs(tgtNode.position.y - srcNode.position.y)
+      : 160;
+  const segments = computeBeltSegmentsFromLength(distPx);
+  const cost = computeBeltBuildCost(beltTier, segments);
+
+  const afford = canAffordMaterialCost(runtimeGlobal.warehouse, cost, 1);
+  if (!afford.ok) {
+    toast.warning(`背包材料不足，无法铺设 ${BELT_SPECS[beltTier].name} (${segments} 组)`, {
+      description: `缺少：${formatMaterialSummary(afford.missing)}`,
+    });
+    return false;
+  }
+
+  const res = graphState.onConnect(connection, {
+    beltTier,
+    billedSegments: segments,
+    paidCost: cost,
+    isVeinCoupling: false,
+  });
+  if (!res.ok) {
+    if (res.reason) toast.warning('传送带连接被拒绝', { description: res.reason });
+    return false;
+  }
+
+  applyMaterialDelta(negateMaterialCost(cost, 1));
+  return true;
+}
+
+export function tryMergeBeltOntoEdge(params: {
+  sourceNodeId: string;
+  sourceHandle?: string | null;
+  targetEdgeId: string;
+  dropPoint: { x: number; y: number };
+  splitRatio: number;
+  junctionRotation: NodeRotation;
+  sideHandleId: 'in-1' | 'in-2';
+}): boolean {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止修改传送带');
+    return false;
+  }
+
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId];
+  if (!activeGraph) return false;
+
+  const srcNode = activeGraph.nodes.find((n) => n.id === params.sourceNodeId);
+  const targetEdge = activeGraph.edges.find((e) => e.id === params.targetEdgeId);
+  if (!srcNode || !targetEdge) return false;
+
+  if (srcNode.data.buildingId === 'ore_vein') {
+    toast.warning('天然矿脉需先接入采矿机，不能直接并入传送带');
+    return false;
+  }
+
+  const srcPorts = getNodePorts(srcNode.data).outputs;
+  const srcHandle = params.sourceHandle ?? srcPorts[0]?.id ?? 'out-0';
+  const srcPort = srcPorts.find((p) => p.id === srcHandle);
+  if (!srcPort || srcPort.kind === 'underground') {
+    toast.warning('该输出端口不支持直接顺路并带');
+    return false;
+  }
+
+  const srcOccupied = activeGraph.edges.some(
+    (e) =>
+      e.source === params.sourceNodeId &&
+      (e.sourceHandle ?? 'out-0') === srcHandle,
+  );
+  if (srcOccupied) {
+    toast.warning('单口单带：该输出口已连接传送带');
+    return false;
+  }
+
+  // Check item compatibility against the main belt's carried or downstream required item
+  const runtimeState = useRuntimeStore.getState();
+  const edgeRuntimeItem = runtimeState.edgesById[targetEdge.id]?.itemId;
+  const tgtNode = activeGraph.nodes.find((n) => n.id === targetEdge.target);
+  const tgtPort = tgtNode
+    ? getNodePorts(tgtNode.data).inputs.find(
+        (p) => p.id === (targetEdge.targetHandle ?? 'in-0'),
+      )
+    : undefined;
+  const mainExpectedItem =
+    tgtPort?.kind === 'item' && tgtPort.itemId
+      ? tgtPort.itemId
+      : (edgeRuntimeItem ?? targetEdge.data?.itemId ?? null);
+
+  if (srcPort.itemId && mainExpectedItem && srcPort.itemId !== mainExpectedItem) {
+    toast.warning('物料不匹配，无法并入该主干带', {
+      description: `主干传送带传输 ${ITEMS_BY_ID[mainExpectedItem].name}，而该端口产出 ${ITEMS_BY_ID[srcPort.itemId].name}。`,
+    });
+    return false;
+  }
+
+  const runtimeGlobal = runtimeState.global;
+  const maxUnlockedTier = getMaxBeltTier(runtimeGlobal.unlockedTechIds);
+  const preferredTier = usePreferencesStore.getState().activeBeltTier;
+  const sideBeltTier = Math.min(preferredTier, maxUnlockedTier) as BeltTier;
+
+  const distPx =
+    Math.abs(params.dropPoint.x - srcNode.position.x) +
+    Math.abs(params.dropPoint.y - srcNode.position.y);
+  const sideSegments = computeBeltSegmentsFromLength(distPx);
+  const sideCost = computeBeltBuildCost(sideBeltTier, sideSegments);
+
+  const afford = canAffordMaterialCost(runtimeGlobal.warehouse, sideCost, 1);
+  if (!afford.ok) {
+    toast.warning(
+      `背包材料不足，无法铺设并带支线 (${BELT_SPECS[sideBeltTier].name} · ${sideSegments} 组)`,
+      { description: `缺少：${formatMaterialSummary(afford.missing)}` },
+    );
+    return false;
+  }
+
+  const res = graphState.mergeBranchOntoEdge({
+    sourceNodeId: params.sourceNodeId,
+    sourceHandle: srcHandle,
+    targetEdgeId: params.targetEdgeId,
+    dropPoint: params.dropPoint,
+    splitRatio: params.splitRatio,
+    junctionRotation: params.junctionRotation,
+    sideHandleId: params.sideHandleId,
+    sideBeltTier,
+    sideBilledSegments: sideSegments,
+    sidePaidCost: sideCost,
+    sideItemId: srcPort.itemId,
+  });
+
+  if (!res.ok) {
+    toast.warning('顺路并带失败', { description: res.reason });
+    return false;
+  }
+
+  applyMaterialDelta(negateMaterialCost(sideCost, 1));
+  toast.success('已顺路并入主干传送带', {
+    description: `${BELT_SPECS[sideBeltTier].name} 支线 (${sideSegments} 组) 已 T 型汇流（直行优先 · 零接头造价）`,
+  });
+  return true;
+}
+
+export function tryUpgradeEdgeBeltTier(
+  edgeId: string,
+  targetTier: BeltTier,
+): boolean {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止修改传送带');
+    return false;
+  }
+
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId];
+  const edge = activeGraph?.edges.find((e) => e.id === edgeId);
+  if (!edge) return false;
+  if (edge.data?.isVeinCoupling) {
+    toast.info('矿脉耦合连接不受传送带等级限制');
+    return false;
+  }
+
+  const currentTier: BeltTier = edge.data?.beltTier ?? 1;
+  if (currentTier === targetTier) return true;
+
+  const runtimeGlobal = useRuntimeStore.getState().global;
+  const maxUnlockedTier = getMaxBeltTier(runtimeGlobal.unlockedTechIds);
+  if (targetTier > maxUnlockedTier) {
+    const reqTech = TECH_BY_ID[BELT_SPECS[targetTier].requiredTechId];
+    toast.warning('传送带等级尚未解锁', {
+      description: `请先研究科技：${reqTech.name}`,
+    });
+    return false;
+  }
+
+  const segments = Math.max(1, edge.data?.billedSegments ?? 1);
+  const { spend, refund } = computeBeltTransitionDelta(
+    currentTier,
+    targetTier,
+    segments,
+  );
+
+  if (Object.keys(spend).length > 0) {
+    const afford = canAffordMaterialCost(runtimeGlobal.warehouse, spend, 1);
+    if (!afford.ok) {
+      toast.warning(`升级材料不足（${segments} 组）`, {
+        description: `缺少：${formatMaterialSummary(afford.missing)}`,
+      });
+      return false;
+    }
+    applyMaterialDelta(negateMaterialCost(spend, 1));
+  }
+
+  if (Object.keys(refund).length > 0) {
+    applyMaterialDelta(refund);
+  }
+
+  const nextPaidCost = computeBeltBuildCost(targetTier, segments);
+  graphState.updateEdgeBeltTier(edgeId, targetTier, nextPaidCost);
+
+  const spec = BELT_SPECS[targetTier];
+  const isUpgrade = targetTier > currentTier;
+  toast.success(
+    isUpgrade
+      ? `已升级为 ${spec.name} (${spec.ratePerMin}/m)`
+      : `已降级为 ${spec.name} 并退还差价材料`,
+    {
+      description: isUpgrade
+        ? `消耗 (${segments} 组)：${formatMaterialSummary(spend)}`
+        : `退还：${formatMaterialSummary(refund)}`,
+    },
+  );
+  return true;
+}
+
+export function tryConvertEdgeToTunnel(edgeId: string): boolean {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止修改传送带');
+    return false;
+  }
+
+  const runtimeGlobal = useRuntimeStore.getState().global;
+  const housingCost = BUILDINGS_BY_ID.underground_tunnel.buildCost;
+  const afford = canAffordMaterialCost(runtimeGlobal.warehouse, housingCost, 1);
+  if (!afford.ok) {
+    toast.warning('背包材料不足，无法建造隧道出入口', {
+      description: `缺少：${formatMaterialSummary(afford.missing)}`,
+    });
+    return false;
+  }
+
+  const res = useGraphStore.getState().convertEdgeToUndergroundTunnel(edgeId);
+  if (!res.ok) {
+    toast.warning('无法转换为地下隧道', { description: res.reason });
+    return false;
+  }
+
+  applyMaterialDelta(negateMaterialCost(housingCost, 1));
+  toast.success(`已转为地下隧道 ${res.tunnelCode}`, {
+    description: '原传送带已保留等级并改为地下工程虚线跨线，可自由拖动入/出地口位置。',
+  });
+  return true;
+}
+
+export function demolishEdgeWithRefund(edgeId: string): boolean {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止拆除传送带');
+    return false;
+  }
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId];
+  const edge = activeGraph?.edges.find((e) => e.id === edgeId);
+  if (!edge) return false;
+
+  // Deleting an underground span removes the paired tunnel cleanly with full refund
+  if (edge.data?.isUnderground) {
+    return demolishNodeWithRefund(edge.source);
+  }
+
+  const refund = graphState.deleteEdge(edgeId);
+  if (!refund) return false;
+  applyMaterialDelta(refund);
   return true;
 }
 
@@ -104,10 +484,10 @@ export function tryPlaceBlueprint(
   }
 
   const runtimeGlobal = useRuntimeStore.getState().global;
-  const afford = canAffordMaterialCost(runtimeGlobal.materials, blueprint.buildCost, 1);
+  const afford = canAffordMaterialCost(runtimeGlobal.warehouse, blueprint.buildCost, 1);
   if (!afford.ok) {
     toast.warning('封装子模块建材不足', {
-      description: `缺少：${formatMissingMaterials(afford.missing)}`,
+      description: `缺少：${formatMaterialSummary(afford.missing)}`,
     });
     return false;
   }
@@ -137,16 +517,22 @@ export function tryDuplicateNode(nodeId: string): boolean {
     toast.warning('该核心地形/基地节点不可复制');
     return false;
   }
+  if (original.data.buildingId === 'underground_tunnel') {
+    return tryPlaceUndergroundTunnelPair({
+      x: original.position.x + 40,
+      y: original.position.y + 80,
+    });
+  }
 
   const cost = computeNodeTotalBuildCost(original.data);
   const afford = canAffordMaterialCost(
-    useRuntimeStore.getState().global.materials,
+    useRuntimeStore.getState().global.warehouse,
     cost,
     1,
   );
   if (!afford.ok) {
     toast.warning('工程建材不足，无法复制', {
-      description: `缺少：${formatMissingMaterials(afford.missing)}`,
+      description: `缺少：${formatMaterialSummary(afford.missing)}`,
     });
     return false;
   }
@@ -183,13 +569,13 @@ export function tryChangeNodeStackCount(
   const def = BUILDINGS_BY_ID[node.data.buildingId];
   if (diff > 0) {
     const afford = canAffordMaterialCost(
-      runtimeGlobal.materials,
+      runtimeGlobal.warehouse,
       def.buildCost,
       diff,
     );
     if (!afford.ok) {
       toast.warning('建材不足，无法增加阵列/堆叠层数', {
-        description: `缺少：${formatMissingMaterials(afford.missing)}`,
+        description: `缺少：${formatMaterialSummary(afford.missing)}`,
       });
       return false;
     }

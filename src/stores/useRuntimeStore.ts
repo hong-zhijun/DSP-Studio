@@ -1,11 +1,9 @@
 import { create } from 'zustand';
 import {
   BACKPACK_SLOT_LIMIT,
-  BUILDING_MATERIAL_IDS,
   STARTER_MATERIALS,
   calcInventoryUsedSlots,
   isBuildingMaterial,
-  type BuildingMaterialId,
   type ItemId,
 } from '@/data/items';
 import { INITIAL_UNLOCKED_TECHS } from '@/data/techTree';
@@ -39,7 +37,7 @@ export interface RuntimeState {
   setWorkerConnected: (connected: boolean) => void;
   applyTelemetry: (snapshot: EngineTelemetrySnapshot) => void;
   applyOptimisticMaterialDelta: (
-    deltas: Partial<Record<BuildingMaterialId, number>>,
+    deltas: Partial<Record<ItemId, number>>,
   ) => void;
   applyOptimisticWarehouseDelta: (
     deltas: Partial<Record<ItemId, number>>,
@@ -117,12 +115,14 @@ export const useRuntimeStore = create<RuntimeState>((set) => ({
     set((state) => {
       const nextMaterials = { ...state.global.materials };
       const nextWarehouse = { ...state.global.warehouse };
-      for (const key of BUILDING_MATERIAL_IDS) {
-        const d = deltas[key];
+      for (const [rawId, d] of Object.entries(deltas)) {
+        const itemId = rawId as ItemId;
         if (typeof d === 'number' && Number.isFinite(d)) {
-          const val = Math.max(0, (nextMaterials[key] ?? 0) + d);
-          nextMaterials[key] = val;
-          nextWarehouse[key] = Math.max(0, (nextWarehouse[key] ?? 0) + d);
+          const nextVal = Math.max(0, (nextWarehouse[itemId] ?? 0) + d);
+          nextWarehouse[itemId] = nextVal;
+          if (isBuildingMaterial(itemId)) {
+            nextMaterials[itemId] = Math.max(0, (nextMaterials[itemId] ?? 0) + d);
+          }
         }
       }
       return {

@@ -3,10 +3,12 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  useStoreApi,
   useViewport,
   type Connection,
   type EdgeTypes,
   type NodeTypes,
+  type OnConnectEnd,
 } from '@xyflow/react';
 import { Maximize2, PlusCircle, Trash2 } from 'lucide-react';
 import {
@@ -18,6 +20,7 @@ import {
   type MouseEvent,
 } from 'react';
 import {
+  BeltJunctionNode,
   CanvasToolbar,
   EngineeringEdge,
   FactoryNode,
@@ -25,21 +28,35 @@ import {
   stepNodeRotation,
 } from '@/canvas';
 import {
+  buildSmoothStepGeometry,
+  pickJunctionSideHandle,
+  projectPointOntoPolyline,
+  resolveHandlePosition,
+} from '@/canvas/beltGeometry';
+import {
   AppContextMenu,
   toast,
   useConfirm,
   type AppMenuEntry,
 } from '@/components/ui';
+import {
+  BELT_SPECS,
+  type BeltTier,
+} from '@/data/belts';
 import { BUILDINGS_BY_ID, type BuildingId } from '@/data/buildings';
 import { getNodePorts } from '@/data/ports';
 import {
   STARTER_DEFAULT_VIEWPORT,
   isFixedTerrainBuilding,
 } from '@/data/starterPlanet';
-import { getUnlockedBuildings } from '@/data/techTree';
+import { getMaxBeltTier, getUnlockedBuildings } from '@/data/techTree';
 import { cn } from '@/lib/cn';
 import {
   clearBoardWithRefund,
+  demolishEdgeWithRefund,
+  demolishNodeWithRefund,
+  tryConnectBelt,
+  tryMergeBeltOntoEdge,
   tryPlaceBlueprint,
   tryPlaceBuilding,
 } from '@/services/factoryActions';
@@ -53,6 +70,7 @@ import { DRAG_BLUEPRINT_MIME, DRAG_BUILDING_MIME } from './LeftPaletteSidebar';
 
 const NODE_TYPES: NodeTypes = {
   factoryNode: FactoryNode,
+  beltJunction: BeltJunctionNode,
 };
 
 const EDGE_TYPES: EdgeTypes = {
@@ -67,6 +85,7 @@ const QUICK_ADD_BUILDINGS: BuildingId[] = [
   'arc_smelter',
   'assembler_mk1',
   'splitter',
+  'underground_tunnel',
   'matrix_lab',
 ];
 
@@ -102,6 +121,7 @@ function CadGridBackdrop() {
 
 function CanvasStageInner() {
   const { screenToFlowPosition, fitView } = useReactFlow();
+  const rfStoreApi = useStoreApi();
   const confirm = useConfirm();
   const lastContextPointRef = useRef<{ x: number; y: number }>({ x: 320, y: 200 });
   const multiSelectPointerRef = useRef(false);
@@ -114,7 +134,6 @@ function CanvasStageInner() {
   const graph = useGraphStore((s) => s.graphs[s.activeBoardId]);
   const onNodesChange = useGraphStore((s) => s.onNodesChange);
   const onEdgesChange = useGraphStore((s) => s.onEdgesChange);
-  const onConnectStore = useGraphStore((s) => s.onConnect);
   const setSelectedNodeId = useGraphStore((s) => s.setSelectedNodeId);
   const toggleNodeSelection = useGraphStore((s) => s.toggleNodeSelection);
   const setSelectedEdgeId = useGraphStore((s) => s.setSelectedEdgeId);
@@ -134,16 +153,109 @@ function CanvasStageInner() {
 
   const handleConnect = useCallback(
     (connection: Connection) => {
-      if (isVisitor) {
-        toast.warning('只读观摩模式禁止修改传送带');
-        return;
-      }
-      const res = onConnectStore(connection);
-      if (!res.ok && res.reason) {
-        toast.warning('传送带连接被拒绝', { description: res.reason });
-      }
+      tryConnectBelt(connection);
     },
-    [isVisitor, onConnectStore],
+    [],
+  );
+
+  // Vanilla DSP direct belt merge: dropping a dragged belt onto any existing surface belt
+  // seamlessly inserts a 0-cost T-junction right at the drop point and merges along the track.
+  const handleConnectEnd = useCallback<OnConnectEnd>(
+    (event, connectionState) => {
+      if (isVisitor) return;
+      if (connectionState.isValid) return;
+      const fromNode = connectionState.fromNode;
+      const fromHandle = connectionState.fromHandle;
+      if (!fromNode || !fromHandle || fromHandle.type !== 'source') return;
+
+      const clientPoint =
+        'changedTouches' in event && event.changedTouches.length > 0
+          ? {
+              x: event.changedTouches[0].clientX,
+              y: event.changedTouches[0].clientY,
+            }
+          : 'clientX' in event
+            ? { x: event.clientX, y: event.clientY }
+            : null;
+      if (!clientPoint) return;
+
+      const dropFlow = screenToFlowPosition(clientPoint);
+      const rfState = rfStoreApi.getState();
+      const zoom = rfState.transform[2] || 1;
+      const hitRadius = Math.max(24, 28 / Math.max(0.4, zoom));
+
+      const nodeLookup = rfState.nodeLookup;
+      const fromInternal = nodeLookup.get(fromNode.id);
+      const branchSourcePos = fromInternal
+        ? resolveHandlePosition(fromInternal, 'source', fromHandle.id)
+        : { x: fromNode.position.x, y: fromNode.position.y };
+
+      let bestMatch: {
+        edgeId: string;
+        distance: number;
+        point: { x: number; y: number };
+        splitRatio: number;
+        rotation: 0 | 90 | 180 | 270;
+      } | null = null;
+
+      for (const edge of rfState.edges) {
+        if (edge.source === fromNode.id || edge.target === fromNode.id) continue;
+        const edgeData = edge.data as
+          | { isVeinCoupling?: boolean; isUnderground?: boolean }
+          | undefined;
+        if (edgeData?.isVeinCoupling || edgeData?.isUnderground) continue;
+
+        const srcInt = nodeLookup.get(edge.source);
+        const tgtInt = nodeLookup.get(edge.target);
+        if (!srcInt || !tgtInt) continue;
+
+        const start = resolveHandlePosition(srcInt, 'source', edge.sourceHandle);
+        const end = resolveHandlePosition(tgtInt, 'target', edge.targetHandle);
+        const geom = buildSmoothStepGeometry(start, end);
+
+        if (
+          dropFlow.x < geom.minX - hitRadius ||
+          dropFlow.x > geom.maxX + hitRadius ||
+          dropFlow.y < geom.minY - hitRadius ||
+          dropFlow.y > geom.maxY + hitRadius
+        ) {
+          continue;
+        }
+
+        const proj = projectPointOntoPolyline(geom, dropFlow);
+        if (
+          proj.distance <= hitRadius &&
+          (!bestMatch || proj.distance < bestMatch.distance)
+        ) {
+          bestMatch = {
+            edgeId: edge.id,
+            distance: proj.distance,
+            point: proj.point,
+            splitRatio: proj.splitRatio,
+            rotation: proj.rotation,
+          };
+        }
+      }
+
+      if (!bestMatch) return;
+
+      const sideHandleId = pickJunctionSideHandle(
+        bestMatch.rotation,
+        bestMatch.point,
+        branchSourcePos,
+      );
+
+      tryMergeBeltOntoEdge({
+        sourceNodeId: fromNode.id,
+        sourceHandle: fromHandle.id,
+        targetEdgeId: bestMatch.edgeId,
+        dropPoint: bestMatch.point,
+        splitRatio: bestMatch.splitRatio,
+        junctionRotation: bestMatch.rotation,
+        sideHandleId,
+      });
+    },
+    [isVisitor, rfStoreApi, screenToFlowPosition],
   );
 
   const handleDragOver = useCallback(
@@ -196,12 +308,13 @@ function CanvasStageInner() {
     [],
   );
 
-  // Keyboard shortcut: press R (clockwise) / Shift+R (counter-clockwise) to rotate selected nodes
+  // Keyboard shortcuts:
+  // - R / Shift+R: rotate selected nodes 90°
+  // - 1 / 2 / 3: switch active conveyor belt tier (Mk.I / Mk.II / Mk.III)
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (isVisitor) return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
-      if (event.key !== 'r' && event.key !== 'R') return;
 
       const target = event.target as HTMLElement | null;
       if (
@@ -214,6 +327,23 @@ function CanvasStageInner() {
         return;
       }
       if (document.querySelector('[role="dialog"]')) return;
+
+      if (event.key === '1' || event.key === '2' || event.key === '3') {
+        const tier = Number(event.key) as BeltTier;
+        const maxTier = getMaxBeltTier(
+          useRuntimeStore.getState().global.unlockedTechIds,
+        );
+        if (tier <= maxTier) {
+          event.preventDefault();
+          usePreferencesStore.getState().setActiveBeltTier(tier);
+          toast.info(`已切换铺设传送带：${BELT_SPECS[tier].name}`, {
+            description: `运力 ${BELT_SPECS[tier].ratePerMin}/m`,
+          });
+        }
+        return;
+      }
+
+      if (event.key !== 'r' && event.key !== 'R') return;
 
       const state = useGraphStore.getState();
       const activeGraph = state.graphs[state.activeBoardId];
@@ -348,14 +478,35 @@ function CanvasStageInner() {
                   ) {
                     return;
                   }
-                  onNodesChange(changes);
+                  const removeChanges = changes.filter((c) => c.type === 'remove');
+                  const otherChanges = changes.filter((c) => c.type !== 'remove');
+                  if (otherChanges.length > 0) {
+                    onNodesChange(otherChanges);
+                  }
+                  for (const rem of removeChanges) {
+                    demolishNodeWithRefund(rem.id);
+                  }
                 }
           }
-          onEdgesChange={isVisitor ? (changes) => {
-            const selectOnly = changes.filter((c) => c.type === 'select');
-            if (selectOnly.length > 0) onEdgesChange(selectOnly);
-          } : onEdgesChange}
+          onEdgesChange={
+            isVisitor
+              ? (changes) => {
+                  const selectOnly = changes.filter((c) => c.type === 'select');
+                  if (selectOnly.length > 0) onEdgesChange(selectOnly);
+                }
+              : (changes) => {
+                  const removeChanges = changes.filter((c) => c.type === 'remove');
+                  const otherChanges = changes.filter((c) => c.type !== 'remove');
+                  if (otherChanges.length > 0) {
+                    onEdgesChange(otherChanges);
+                  }
+                  for (const rem of removeChanges) {
+                    demolishEdgeWithRefund(rem.id);
+                  }
+                }
+          }
           onConnect={handleConnect}
+          onConnectEnd={handleConnectEnd}
           onPaneClick={() => {
             setSelectedNodeId(null);
             setSelectedEdgeId(null);

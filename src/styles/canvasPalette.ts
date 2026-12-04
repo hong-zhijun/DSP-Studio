@@ -21,6 +21,17 @@ export interface CanvasPalette {
   purpleSoft: string;
   gridMinor: string;
   gridMajor: string;
+  // Double-rail LOD conveyor belt tokens
+  beltBed: string;
+  beltRailMk1: string;
+  beltArrowMk1: string;
+  beltRailMk2: string;
+  beltArrowMk2: string;
+  beltRailMk3: string;
+  beltArrowMk3: string;
+  beltTrayBg: string;
+  beltTrayBorder: string;
+  tunnelDash: string;
 }
 
 export const DARK_CANVAS_PALETTE: CanvasPalette = {
@@ -44,6 +55,16 @@ export const DARK_CANVAS_PALETTE: CanvasPalette = {
   purpleSoft: 'rgba(167, 139, 250, 0.45)',
   gridMinor: 'rgba(56, 189, 248, 0.05)',
   gridMajor: 'rgba(56, 189, 248, 0.11)',
+  beltBed: '#141e2a',
+  beltRailMk1: '#9a5b1e',
+  beltArrowMk1: '#fbbf24',
+  beltRailMk2: '#0f766e',
+  beltArrowMk2: '#5eead4',
+  beltRailMk3: '#0369a1',
+  beltArrowMk3: '#7dd3fc',
+  beltTrayBg: '#11161c',
+  beltTrayBorder: '#364960',
+  tunnelDash: 'rgba(56, 189, 248, 0.55)',
 };
 
 export const LIGHT_CANVAS_PALETTE: CanvasPalette = {
@@ -67,6 +88,16 @@ export const LIGHT_CANVAS_PALETTE: CanvasPalette = {
   purpleSoft: 'rgba(124, 58, 237, 0.45)',
   gridMinor: 'rgba(100, 116, 139, 0.16)',
   gridMajor: 'rgba(100, 116, 139, 0.28)',
+  beltBed: '#cbd5e1',
+  beltRailMk1: '#b45309',
+  beltArrowMk1: '#d97706',
+  beltRailMk2: '#0d9488',
+  beltArrowMk2: '#0f766e',
+  beltRailMk3: '#0284c7',
+  beltArrowMk3: '#0369a1',
+  beltTrayBg: '#ffffff',
+  beltTrayBorder: '#94a3b8',
+  tunnelDash: 'rgba(2, 132, 199, 0.52)',
 };
 
 export function getCanvasPalette(theme: ResolvedTheme): CanvasPalette {

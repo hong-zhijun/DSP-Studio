@@ -9,10 +9,12 @@ export {
   canAffordMaterialCost,
   computeNodeTotalBuildCost,
   computeSaveSummary,
+  mergeMaterialCosts,
   negateMaterialCost,
   scaleMaterialCost,
   useGraphStore,
   type ConnectAttemptResult,
+  type ConnectBeltOptions,
   type GraphState,
 } from './useGraphStore';
 export {

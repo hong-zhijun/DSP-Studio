@@ -1,17 +1,53 @@
-import {
-  getSmoothStepPath,
-  Position,
-  useStoreApi,
-  type InternalNode,
-} from '@xyflow/react';
+import { useStoreApi } from '@xyflow/react';
 import { useEffect, useRef } from 'react';
+import {
+  buildSmoothStepGeometry,
+  resolveHandlePosition,
+  sampleGeometryAtDistance,
+  type PolylineGeometry,
+} from '@/canvas/beltGeometry';
+import type { BeltTier } from '@/data/belts';
+import type { ItemId } from '@/data/items';
+import { isVeinCouplingBuildingPair } from '@/data/ports';
 import { usePreferencesStore, useRuntimeStore } from '@/stores';
 import { getCanvasPalette, type CanvasPalette } from '@/styles/canvasPalette';
-import type { EngineeringEdgeData, SemanticTone } from '@/types';
+import type { EngineeringEdgeData, FactoryNodeData, SemanticTone } from '@/types';
 
-interface Point2D {
-  x: number;
-  y: number;
+type DecodedIcon = ImageBitmap | HTMLImageElement;
+
+// Singleton pre-decoded item icon bitmap cache (zero decode jank during rAF)
+const itemIconCache = new Map<ItemId, DecodedIcon | 'loading' | 'failed'>();
+
+function getPredecodedItemIcon(itemId: ItemId): DecodedIcon | null {
+  const cached = itemIconCache.get(itemId);
+  if (cached && cached !== 'loading' && cached !== 'failed') {
+    return cached;
+  }
+  if (cached === 'loading' || cached === 'failed') {
+    return null;
+  }
+
+  itemIconCache.set(itemId, 'loading');
+  const img = new Image();
+  img.decoding = 'async';
+  img.src = `/icons/items/${itemId}.png`;
+  img.onload = () => {
+    if (typeof createImageBitmap === 'function') {
+      createImageBitmap(img)
+        .then((bmp) => {
+          itemIconCache.set(itemId, bmp);
+        })
+        .catch(() => {
+          itemIconCache.set(itemId, img);
+        });
+    } else {
+      itemIconCache.set(itemId, img);
+    }
+  };
+  img.onerror = () => {
+    itemIconCache.set(itemId, 'failed');
+  };
+  return null;
 }
 
 function toneToColor(
@@ -35,122 +71,97 @@ function toneToColor(
   }
 }
 
-interface ResolvedHandle {
-  x: number;
-  y: number;
-  position: Position;
-}
-
-const SVG_SEGMENT_RE = /([MLQ])\s*([-\d.]+)[,\s]+([-\d.]+)(?:[,\s]+([-\d.]+)[,\s]+([-\d.]+))?/g;
-
-function buildSmoothStepPolyline(
-  start: ResolvedHandle,
-  end: ResolvedHandle,
-): Point2D[] {
-  const [svgPath] = getSmoothStepPath({
-    sourceX: start.x,
-    sourceY: start.y,
-    sourcePosition: start.position,
-    targetX: end.x,
-    targetY: end.y,
-    targetPosition: end.position,
-    borderRadius: 0,
-    offset: 18,
-  });
-
-  const points: Point2D[] = [];
-  SVG_SEGMENT_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = SVG_SEGMENT_RE.exec(svgPath)) !== null) {
-    const cmd = match[1];
-    const x = Number(cmd === 'Q' && match[4] !== undefined ? match[4] : match[2]);
-    const y = Number(cmd === 'Q' && match[5] !== undefined ? match[5] : match[3]);
-    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-    const prev = points[points.length - 1];
-    if (!prev || Math.abs(prev.x - x) > 0.01 || Math.abs(prev.y - y) > 0.01) {
-      points.push({ x, y });
-    }
-  }
-
-  return points.length >= 2
-    ? points
-    : [
-        { x: start.x, y: start.y },
-        { x: end.x, y: end.y },
-      ];
-}
-
-function samplePointOnPolyline(points: Point2D[], t: number): Point2D {
-  let totalLen = 0;
-  const segLens: number[] = [];
-
-  for (let i = 0; i < points.length - 1; i++) {
-    const dx = points[i + 1].x - points[i].x;
-    const dy = points[i + 1].y - points[i].y;
-    const d = Math.hypot(dx, dy);
-    segLens.push(d);
-    totalLen += d;
-  }
-
-  if (totalLen <= 0.001) return points[0];
-
-  let target = ((t % 1) + 1) % 1;
-  target *= totalLen;
-
-  for (let i = 0; i < segLens.length; i++) {
-    const len = segLens[i];
-    if (target <= len || i === segLens.length - 1) {
-      const ratio = len <= 0.001 ? 0 : target / len;
+function getTierVisualStyle(
+  tier: BeltTier,
+  palette: CanvasPalette,
+): { rail: string; arrow: string; speedPxPerSec: number } {
+  switch (tier) {
+    case 3:
       return {
-        x: points[i].x + (points[i + 1].x - points[i].x) * ratio,
-        y: points[i].y + (points[i + 1].y - points[i].y) * ratio,
+        rail: palette.beltRailMk3,
+        arrow: palette.beltArrowMk3,
+        speedPxPerSec: 120,
       };
-    }
-    target -= len;
+    case 2:
+      return {
+        rail: palette.beltRailMk2,
+        arrow: palette.beltArrowMk2,
+        speedPxPerSec: 74,
+      };
+    case 1:
+    default:
+      return {
+        rail: palette.beltRailMk1,
+        arrow: palette.beltArrowMk1,
+        speedPxPerSec: 38,
+      };
   }
-  return points[points.length - 1];
 }
 
-function resolveHandlePosition(
-  nodeInternal: InternalNode,
-  kind: 'source' | 'target',
-  handleId?: string | null,
-): ResolvedHandle {
-  const abs = nodeInternal.internals.positionAbsolute;
-  const fallbackPosition = kind === 'source' ? Position.Right : Position.Left;
-  const list = nodeInternal.internals.handleBounds?.[kind];
-  if (list && list.length > 0) {
-    const matched =
-      (handleId ? list.find((h) => h.id === handleId) : undefined) ?? list[0];
-    const pos = matched.position ?? fallbackPosition;
-    const hx = abs.x + matched.x;
-    const hy = abs.y + matched.y;
-    switch (pos) {
-      case Position.Top:
-        return { x: hx + matched.width / 2, y: hy, position: pos };
-      case Position.Right:
-        return { x: hx + matched.width, y: hy + matched.height / 2, position: pos };
-      case Position.Bottom:
-        return { x: hx + matched.width / 2, y: hy + matched.height, position: pos };
-      case Position.Left:
-      default:
-        return { x: hx, y: hy + matched.height / 2, position: pos };
-    }
-  }
+function drawDoubleRailTrack(
+  ctx: CanvasRenderingContext2D,
+  geom: PolylineGeometry,
+  trackWidth: number,
+  railColor: string,
+  bedColor: string,
+  arrowColor: string,
+  chevronOffset: number,
+  drawChevrons: boolean,
+): void {
+  const pts = geom.points;
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'round';
 
-  const width = nodeInternal.measured?.width ?? 220;
-  const height = nodeInternal.measured?.height ?? 110;
-  return {
-    x: kind === 'source' ? abs.x + width : abs.x,
-    y: abs.y + height / 2,
-    position: fallbackPosition,
-  };
+  // 1. Outer metallic side rails
+  ctx.strokeStyle = railColor;
+  ctx.lineWidth = trackWidth + 3;
+  ctx.beginPath();
+  for (let i = 0; i < pts.length; i++) {
+    if (i === 0) ctx.moveTo(pts[i].x, pts[i].y);
+    else ctx.lineTo(pts[i].x, pts[i].y);
+  }
+  ctx.stroke();
+
+  // 2. Inner conveyor bed
+  ctx.strokeStyle = bedColor;
+  ctx.lineWidth = trackWidth - 1;
+  ctx.beginPath();
+  for (let i = 0; i < pts.length; i++) {
+    if (i === 0) ctx.moveTo(pts[i].x, pts[i].y);
+    else ctx.lineTo(pts[i].x, pts[i].y);
+  }
+  ctx.stroke();
+
+  // 3. Animated directional chevrons (skipped when extremely zoomed out to save draw calls)
+  if (!drawChevrons || geom.totalLen < 22) return;
+
+  const step = 20;
+  ctx.strokeStyle = arrowColor;
+  ctx.lineWidth = 1.3;
+  ctx.lineCap = 'square';
+  for (let d = ((chevronOffset % step) + step) % step; d < geom.totalLen - 8; d += step) {
+    if (d < 8) continue;
+    const s = sampleGeometryAtDistance(geom, d);
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    ctx.rotate(s.angle);
+    ctx.beginPath();
+    ctx.moveTo(-3, -3.2);
+    ctx.lineTo(2, 0);
+    ctx.lineTo(-3, 3.2);
+    ctx.stroke();
+    ctx.restore();
+  }
 }
 
 /**
- * Viewport-Synced Transparent Canvas 2D High-Frequency Square Pulse Layer.
- * Reads viewport (x, y, zoom), node internals, and runtime telemetry directly
- * inside requestAnimationFrame with ZERO React re-renders.
+ * Scheme 2 — LOD Adaptive Double-Rail Conveyor Belt & Pulse Canvas Layer.
+ * - Renders beneath React Flow nodes (`z-[1]`, above CAD grid) so tracks never overlap cards.
+ * - Viewport AABB culling skips off-screen belts in O(1).
+ * - Smooth LOD cross-fade around zoom 0.65×:
+ *     zoom < 0.58× -> ultra-clean solid square pulses
+ *     zoom > 0.72× -> pre-decoded real item icons inside engineering trays on double-rail belts
+ * - Underground tunnel edges draw lightweight dashed-link pulses (no heavy rail track).
  */
 export function ParticleFlowOverlay() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -187,7 +198,7 @@ export function ParticleFlowOverlay() {
 
     let rafId = 0;
     let lastTime = performance.now();
-    let phase = 0;
+    let elapsedSec = 0;
 
     const renderFrame = (now: number) => {
       const dtSec = Math.min((now - lastTime) / 1000, 0.1);
@@ -196,7 +207,7 @@ export function ParticleFlowOverlay() {
       const runtime = useRuntimeStore.getState();
       const speed = runtime.speed;
       if (speed > 0) {
-        phase += dtSec * 0.14 * speed;
+        elapsedSec += dtSec * speed;
       }
 
       const rfState = storeApi.getState();
@@ -210,19 +221,22 @@ export function ParticleFlowOverlay() {
       const edges = rfState.edges;
       const nodeLookup = rfState.nodeLookup;
 
-      if (edges.length > 0) {
+      if (edges.length > 0 && zoom > 0.01) {
         ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, dpr * vx, dpr * vy);
 
-        const blockSize = 5.5;
-        const halfBlock = blockSize / 2;
+        // World-space viewport culling bounds (padded by 80px)
+        const pad = 80 / zoom;
+        const viewMinX = -vx / zoom - pad;
+        const viewMinY = -vy / zoom - pad;
+        const viewMaxX = (width - vx) / zoom + pad;
+        const viewMaxY = (height - vy) / zoom + pad;
+
+        // LOD cross-fade centered at zoom = 0.65 (0.58 -> 0.72)
+        const iconAlpha = Math.max(0, Math.min(1, (zoom - 0.58) / 0.14));
+        const showChevrons = zoom >= 0.36;
 
         for (let eIdx = 0; eIdx < edges.length; eIdx++) {
           const edge = edges[eIdx];
-          const edgeMetric = runtime.edgesById[edge.id];
-          if (!edgeMetric || (!edgeMetric.active && !edgeMetric.blocked)) {
-            continue;
-          }
-
           const srcNode = nodeLookup.get(edge.source);
           const tgtNode = nodeLookup.get(edge.target);
           if (!srcNode || !tgtNode) continue;
@@ -238,28 +252,155 @@ export function ParticleFlowOverlay() {
             edge.targetHandle,
           );
 
-          const polyline = buildSmoothStepPolyline(start, end);
+          const geom = buildSmoothStepGeometry(start, end);
 
-          const data = edge.data as EngineeringEdgeData | undefined;
-          const utilization = edgeMetric.utilization;
-          const flowSpeed = edgeMetric.blocked ? 0 : edgeMetric.flowSpeed;
-
-          const particleColor = edgeMetric.blocked
-            ? palette.red
-            : utilization > 0.92
-              ? palette.orange
-              : toneToColor(edgeMetric.itemTone ?? data?.tone, palette);
-
-          ctx.fillStyle = particleColor;
-
-          const pulseCount = edgeMetric.blocked ? 3 : 4;
-          for (let p = 0; p < pulseCount; p++) {
-            const t = edgeMetric.blocked
-              ? (p + 0.5) / pulseCount
-              : (phase * flowSpeed + p / pulseCount + eIdx * 0.13) % 1;
-            const pt = samplePointOnPolyline(polyline, t);
-            ctx.fillRect(pt.x - halfBlock, pt.y - halfBlock, blockSize, blockSize);
+          // O(1) viewport AABB cull
+          if (
+            geom.maxX < viewMinX ||
+            geom.minX > viewMaxX ||
+            geom.maxY < viewMinY ||
+            geom.minY > viewMaxY
+          ) {
+            continue;
           }
+
+          const edgeData = edge.data as EngineeringEdgeData | undefined;
+          const srcData = srcNode.data as FactoryNodeData | undefined;
+          const tgtData = tgtNode.data as FactoryNodeData | undefined;
+
+          const isVeinCoupling =
+            edgeData?.isVeinCoupling === true ||
+            isVeinCouplingBuildingPair(srcData?.buildingId, tgtData?.buildingId);
+          const isUnderground =
+            edgeData?.isUnderground === true ||
+            (edge.sourceHandle === 'ug-out' && edge.targetHandle === 'ug-in');
+
+          const edgeMetric = runtime.edgesById[edge.id];
+          const beltTier: BeltTier = edgeData?.beltTier ?? 1;
+          const tierStyle = getTierVisualStyle(beltTier, palette);
+          const utilization = edgeMetric?.utilization ?? 0;
+          const isBlocked = Boolean(edgeMetric?.blocked);
+          const isOverloaded = !isBlocked && utilization > 0.92;
+          const isActive = Boolean(edgeMetric?.active);
+          const isSelected = Boolean(edge.selected);
+
+          const itemId = edgeMetric?.itemId ?? edgeData?.itemId ?? null;
+          const itemColor = isBlocked
+            ? palette.red
+            : isOverloaded
+              ? palette.orange
+              : toneToColor(edgeMetric?.itemTone ?? edgeData?.tone, palette);
+
+          // Case A: Underground tunnel span — subtle dashed pulses only (SVG draws dashed engineering path)
+          if (isUnderground) {
+            if (isActive || isBlocked) {
+              const spacing = 46;
+              const offset = isBlocked
+                ? 14
+                : (elapsedSec * tierStyle.speedPxPerSec * 0.8 + eIdx * 11) % spacing;
+              ctx.fillStyle = isBlocked ? palette.red : itemColor;
+              ctx.globalAlpha = isBlocked ? 0.75 : 0.65;
+              for (let d = offset; d < geom.totalLen - 8; d += spacing) {
+                if (d < 8) continue;
+                const pt = sampleGeometryAtDistance(geom, d);
+                ctx.fillRect(pt.x - 2.5, pt.y - 2.5, 5, 5);
+              }
+              ctx.globalAlpha = 1;
+            }
+            continue;
+          }
+
+          // Case B: Vein-to-extractor coupling — lightweight extraction pulses (no conveyor rails)
+          if (isVeinCoupling) {
+            if (isActive || isBlocked) {
+              const spacing = 34;
+              const offset = isBlocked
+                ? 12
+                : (elapsedSec * 52 + eIdx * 9) % spacing;
+              ctx.fillStyle = isBlocked ? palette.red : itemColor;
+              for (let d = offset; d < geom.totalLen - 6; d += spacing) {
+                if (d < 6) continue;
+                const pt = sampleGeometryAtDistance(geom, d);
+                ctx.fillRect(pt.x - 2.5, pt.y - 2.5, 5, 5);
+              }
+            }
+            continue;
+          }
+
+          // Case C: Surface Double-Rail Conveyor Belt (Scheme 2 LOD)
+          const railColor = isSelected
+            ? palette.teal
+            : isBlocked
+              ? palette.red
+              : isOverloaded
+                ? palette.orange
+                : tierStyle.rail;
+          const arrowColor = isBlocked
+            ? palette.redSoft
+            : isOverloaded
+              ? palette.orange
+              : tierStyle.arrow;
+
+          const chevronOffset =
+            isBlocked || speed === 0
+              ? 0
+              : elapsedSec * tierStyle.speedPxPerSec * (isActive ? 0.72 : 0.24);
+
+          const trackWidth = beltTier === 3 ? 13 : beltTier === 2 ? 12 : 11;
+          drawDoubleRailTrack(
+            ctx,
+            geom,
+            trackWidth,
+            railColor,
+            palette.beltBed,
+            arrowColor,
+            chevronOffset,
+            showChevrons,
+          );
+
+          // Draw flowing cargo items / pulses along belt
+          if (!isActive && !isBlocked) continue;
+
+          // Cargo spacing tightens subtly under higher utilization or jam
+          const spacing = isBlocked
+            ? 24
+            : Math.max(24, 42 - utilization * 14);
+          const speedMult = isActive ? 0.55 + utilization * 0.45 : 0;
+          const cargoOffset = isBlocked
+            ? 14
+            : (elapsedSec * tierStyle.speedPxPerSec * speedMult + eIdx * 13) %
+              spacing;
+
+          const icon =
+            iconAlpha > 0.01 && itemId ? getPredecodedItemIcon(itemId) : null;
+
+          for (let d = cargoOffset; d < geom.totalLen - 10; d += spacing) {
+            if (d < 10) continue;
+            const pt = sampleGeometryAtDistance(geom, d);
+
+            // Far-zoom solid square pulse (or fallback while icon loads)
+            if (iconAlpha < 0.99 || !icon) {
+              ctx.globalAlpha = icon ? 1 - iconAlpha : 1;
+              ctx.fillStyle = itemColor;
+              ctx.fillRect(pt.x - 3.5, pt.y - 3.5, 7, 7);
+            }
+
+            // Near-zoom real pre-decoded item icon on crisp engineering tray
+            if (iconAlpha > 0.01 && icon) {
+              ctx.globalAlpha = iconAlpha;
+              ctx.fillStyle = palette.beltTrayBg;
+              ctx.fillRect(pt.x - 8, pt.y - 8, 16, 16);
+              ctx.strokeStyle = isBlocked
+                ? palette.red
+                : isOverloaded
+                  ? palette.orange
+                  : palette.beltTrayBorder;
+              ctx.lineWidth = 1;
+              ctx.strokeRect(pt.x - 8, pt.y - 8, 16, 16);
+              ctx.drawImage(icon, pt.x - 7, pt.y - 7, 14, 14);
+            }
+          }
+          ctx.globalAlpha = 1;
         }
       }
 
@@ -278,7 +419,7 @@ export function ParticleFlowOverlay() {
     <canvas
       ref={canvasRef}
       aria-hidden="true"
-      className="pointer-events-none absolute inset-0 z-[5]"
+      className="pointer-events-none absolute inset-0 z-[1]"
     />
   );
 }

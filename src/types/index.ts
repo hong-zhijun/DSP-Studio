@@ -13,6 +13,7 @@ export type SimulationSpeed = 0 | 1 | 2 | 4;
 export type SplitterMode = 'even' | 'top_priority' | 'bottom_priority';
 export type LabMode = 'craft' | 'research';
 export type NodeRotation = 0 | 90 | 180 | 270;
+export type TunnelRole = 'entry' | 'exit';
 
 export interface BlueprintPortMapping {
   handleId: string;
@@ -35,6 +36,7 @@ export interface BlueprintInternalEdge {
   target: string;
   targetHandle?: string | null;
   beltTier: BeltTier;
+  isUnderground?: boolean;
 }
 
 export interface BlueprintModuleSpec {
@@ -71,6 +73,12 @@ export interface FactoryNodeData extends Record<string, unknown> {
   storageSyncMaterials?: boolean;
   /** Automated intake slot cap ratio for storage_mk1 (0.25 | 0.5 | 0.75 | 1) */
   storageLimitRatio?: number;
+  /** Explicit output item filter for storage_mk1 (null/undefined = auto match) */
+  storageOutFilter?: ItemId | null;
+  /** For underground_tunnel */
+  tunnelRole?: TunnelRole;
+  tunnelPairId?: string;
+  tunnelCode?: string;
   /** For blueprint_module */
   blueprint?: BlueprintModuleSpec;
   notes?: string;
@@ -81,6 +89,14 @@ export interface EngineeringEdgeData extends Record<string, unknown> {
   itemId?: ItemId;
   label?: string;
   tone?: SemanticTone;
+  /** Underground dashed link between paired tunnel entry & exit */
+  isUnderground?: boolean;
+  /** Free vein-to-extractor coupling line */
+  isVeinCoupling?: boolean;
+  /** Billed belt segment units locked at placement time */
+  billedSegments?: number;
+  /** Exact material cost paid for this belt (100% refunded on demolish) */
+  paidCost?: MaterialCost;
 }
 
 export interface CanvasBoard {

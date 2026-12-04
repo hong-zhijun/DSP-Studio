@@ -1,4 +1,5 @@
 import { ITEMS_BY_ID, SOLID_ORE_IDS, isBuildingMaterial, isThermalFuel, type ItemId } from './items';
+import type { BuildingId } from './buildings';
 import { RECIPES_BY_ID } from './recipes';
 import type { FactoryNodeData } from '@/types';
 
@@ -7,10 +8,23 @@ export type PortKind =
   | 'vein_solid'
   | 'vein_water'
   | 'vein_oil'
+  | 'underground'
   | 'item'
   | 'fuel'
   | 'material'
   | 'any';
+
+export function isVeinCouplingBuildingPair(
+  sourceBuildingId?: BuildingId,
+  targetBuildingId?: BuildingId,
+): boolean {
+  return (
+    sourceBuildingId === 'ore_vein' &&
+    (targetBuildingId === 'miner_mk1' ||
+      targetBuildingId === 'water_pump' ||
+      targetBuildingId === 'oil_extractor')
+  );
+}
 
 export interface NodePortSpec {
   id: string;
@@ -178,11 +192,55 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
         ],
       };
 
-    case 'storage_mk1':
+    case 'belt_junction':
+      return {
+        inputs: [
+          { id: 'in-0', direction: 'in', label: '主干直行入', kind: 'any' },
+          { id: 'in-1', direction: 'in', label: '侧向并带 #1', kind: 'any' },
+          { id: 'in-2', direction: 'in', label: '侧向并带 #2', kind: 'any' },
+        ],
+        outputs: [
+          { id: 'out-0', direction: 'out', label: '合流主干出', kind: 'any' },
+        ],
+      };
+
+    case 'underground_tunnel':
+      if (data.tunnelRole === 'exit') {
+        return {
+          inputs: [
+            { id: 'ug-in', direction: 'in', label: '地下通道接入', kind: 'underground' },
+          ],
+          outputs: [
+            { id: 'out-0', direction: 'out', label: '地上出地口', kind: 'any' },
+          ],
+        };
+      }
+      return {
+        inputs: [
+          { id: 'in-0', direction: 'in', label: '地上入地口', kind: 'any' },
+        ],
+        outputs: [
+          { id: 'ug-out', direction: 'out', label: '地下通道输出', kind: 'underground' },
+        ],
+      };
+
+    case 'storage_mk1': {
+      const outFilter = data.storageOutFilter ?? null;
       return {
         inputs: [{ id: 'in-0', direction: 'in', label: '入仓入口', kind: 'any' }],
-        outputs: [{ id: 'out-0', direction: 'out', label: '出仓出口', kind: 'any' }],
+        outputs: [
+          {
+            id: 'out-0',
+            direction: 'out',
+            label: outFilter
+              ? `出仓 (${ITEMS_BY_ID[outFilter]?.name ?? outFilter})`
+              : '出仓出口',
+            kind: 'any',
+            ...(outFilter ? { itemId: outFilter } : {}),
+          },
+        ],
       };
+    }
 
     case 'thermal_power_plant':
       return {
@@ -341,6 +399,25 @@ export function validateConnection(
     if (tgtPort.kind === 'vein_oil' && res !== 'crude_oil') {
       return { valid: false, reason: '原油萃取站只能连接原油渗出点。' };
     }
+    return { valid: true };
+  }
+
+  // Rule 3b: Underground tunnel tube ports only connect to each other
+  const isSrcUnderground = srcPort.kind === 'underground';
+  const isTgtUnderground = tgtPort.kind === 'underground';
+  if (isSrcUnderground && !isTgtUnderground) {
+    return {
+      valid: false,
+      reason: '地下隧道的地下输出端只能连接另一座地下隧道的地下接入端。',
+    };
+  }
+  if (!isSrcUnderground && isTgtUnderground) {
+    return {
+      valid: false,
+      reason: '地下隧道的地下接入端只能连接配对地下隧道的地下输出端。',
+    };
+  }
+  if (isSrcUnderground && isTgtUnderground) {
     return { valid: true };
   }
 

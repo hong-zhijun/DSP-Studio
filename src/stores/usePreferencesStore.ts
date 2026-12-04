@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import type { BeltTier } from '@/data/belts';
 import type { ResolvedTheme, SimulationSpeed, ThemeMode } from '@/types';
 
 function resolveSystemTheme(): ResolvedTheme {
@@ -22,6 +23,7 @@ export interface PreferencesState {
   rightSidebarOpen: boolean;
   showGrid: boolean;
   simulationSpeed: SimulationSpeed;
+  activeBeltTier: BeltTier;
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   syncSystemTheme: () => void;
@@ -29,6 +31,7 @@ export interface PreferencesState {
   toggleRightSidebar: () => void;
   setShowGrid: (show: boolean) => void;
   setSimulationSpeed: (speed: SimulationSpeed) => void;
+  setActiveBeltTier: (tier: BeltTier) => void;
 }
 
 export const usePreferencesStore = create<PreferencesState>()(
@@ -40,6 +43,7 @@ export const usePreferencesStore = create<PreferencesState>()(
       rightSidebarOpen: true,
       showGrid: true,
       simulationSpeed: 1,
+      activeBeltTier: 1,
 
       setTheme: (theme) =>
         set({
@@ -69,6 +73,8 @@ export const usePreferencesStore = create<PreferencesState>()(
       setShowGrid: (showGrid) => set({ showGrid }),
 
       setSimulationSpeed: (simulationSpeed) => set({ simulationSpeed }),
+
+      setActiveBeltTier: (activeBeltTier) => set({ activeBeltTier }),
     }),
     {
       name: 'dsp-studio:preferences',
@@ -78,6 +84,7 @@ export const usePreferencesStore = create<PreferencesState>()(
         rightSidebarOpen: state.rightSidebarOpen,
         showGrid: state.showGrid,
         simulationSpeed: state.simulationSpeed,
+        activeBeltTier: state.activeBeltTier,
       }),
       onRehydrateStorage: () => (state) => {
         if (state) {

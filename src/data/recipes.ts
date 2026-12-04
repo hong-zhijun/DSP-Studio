@@ -11,6 +11,9 @@ export type RecipeId =
   | 'craft_gear'
   | 'craft_magnetic_coil'
   | 'craft_circuit_board'
+  | 'craft_electric_motor'
+  | 'craft_electromagnetic_turbine'
+  | 'craft_super_magnetic_ring'
   | 'craft_prism'
   | 'craft_photon_combiner'
   | 'craft_solar_sail'
@@ -45,12 +48,12 @@ export interface RecipeDef {
 }
 
 export const RECIPES_LIST: RecipeDef[] = [
-  // 1. Arc Smelter (6) — all hand-craftable
+  // 1. Arc Smelter (6) — vanilla DSP durations, all hand-craftable
   {
     id: 'smelt_iron_ingot',
     name: '铁块冶炼',
     facility: 'arc_smelter',
-    durationSec: 2.0,
+    durationSec: 1.0,
     inputs: [{ itemId: 'iron_ore', amount: 1 }],
     outputs: [{ itemId: 'iron_ingot', amount: 1 }],
     handCraftable: true,
@@ -59,7 +62,7 @@ export const RECIPES_LIST: RecipeDef[] = [
     id: 'smelt_magnet',
     name: '磁铁烧结',
     facility: 'arc_smelter',
-    durationSec: 3.0,
+    durationSec: 1.5,
     inputs: [{ itemId: 'iron_ore', amount: 1 }],
     outputs: [{ itemId: 'magnet', amount: 1 }],
     handCraftable: true,
@@ -68,7 +71,7 @@ export const RECIPES_LIST: RecipeDef[] = [
     id: 'smelt_copper_ingot',
     name: '铜块冶炼',
     facility: 'arc_smelter',
-    durationSec: 2.0,
+    durationSec: 1.0,
     inputs: [{ itemId: 'copper_ore', amount: 1 }],
     outputs: [{ itemId: 'copper_ingot', amount: 1 }],
     handCraftable: true,
@@ -77,7 +80,7 @@ export const RECIPES_LIST: RecipeDef[] = [
     id: 'smelt_stone_brick',
     name: '石材烧制',
     facility: 'arc_smelter',
-    durationSec: 2.0,
+    durationSec: 1.0,
     inputs: [{ itemId: 'stone_ore', amount: 1 }],
     outputs: [{ itemId: 'stone_brick', amount: 1 }],
     handCraftable: true,
@@ -86,7 +89,7 @@ export const RECIPES_LIST: RecipeDef[] = [
     id: 'smelt_glass',
     name: '玻璃熔炼',
     facility: 'arc_smelter',
-    durationSec: 4.0,
+    durationSec: 2.0,
     inputs: [{ itemId: 'stone_ore', amount: 2 }],
     outputs: [{ itemId: 'glass', amount: 1 }],
     handCraftable: true,
@@ -95,18 +98,18 @@ export const RECIPES_LIST: RecipeDef[] = [
     id: 'smelt_graphite',
     name: '高能石墨',
     facility: 'arc_smelter',
-    durationSec: 4.0,
+    durationSec: 2.0,
     inputs: [{ itemId: 'coal_ore', amount: 2 }],
     outputs: [{ itemId: 'energetic_graphite', amount: 1 }],
     handCraftable: true,
   },
 
-  // 2. Assembler Mk.I / Mk.II (6) — all hand-craftable
+  // 2. Assembler Mk.I / Mk.II (9) — vanilla DSP durations, all hand-craftable
   {
     id: 'craft_gear',
     name: '齿轮加工',
     facility: 'assembler',
-    durationSec: 2.0,
+    durationSec: 1.0,
     inputs: [{ itemId: 'iron_ingot', amount: 1 }],
     outputs: [{ itemId: 'gear', amount: 1 }],
     handCraftable: true,
@@ -115,7 +118,7 @@ export const RECIPES_LIST: RecipeDef[] = [
     id: 'craft_magnetic_coil',
     name: '磁线圈绕制',
     facility: 'assembler',
-    durationSec: 2.0,
+    durationSec: 1.0,
     inputs: [
       { itemId: 'magnet', amount: 2 },
       { itemId: 'copper_ingot', amount: 1 },
@@ -127,7 +130,7 @@ export const RECIPES_LIST: RecipeDef[] = [
     id: 'craft_circuit_board',
     name: '电路板装配',
     facility: 'assembler',
-    durationSec: 2.0,
+    durationSec: 1.0,
     inputs: [
       { itemId: 'iron_ingot', amount: 2 },
       { itemId: 'copper_ingot', amount: 1 },
@@ -136,10 +139,48 @@ export const RECIPES_LIST: RecipeDef[] = [
     handCraftable: true,
   },
   {
+    id: 'craft_electric_motor',
+    name: '电动机装配',
+    facility: 'assembler',
+    durationSec: 2.0,
+    inputs: [
+      { itemId: 'iron_ingot', amount: 2 },
+      { itemId: 'gear', amount: 1 },
+      { itemId: 'magnetic_coil', amount: 1 },
+    ],
+    outputs: [{ itemId: 'electric_motor', amount: 1 }],
+    handCraftable: true,
+  },
+  {
+    id: 'craft_electromagnetic_turbine',
+    name: '电磁涡轮组装',
+    facility: 'assembler',
+    durationSec: 2.0,
+    inputs: [
+      { itemId: 'electric_motor', amount: 2 },
+      { itemId: 'magnetic_coil', amount: 2 },
+    ],
+    outputs: [{ itemId: 'electromagnetic_turbine', amount: 1 }],
+    handCraftable: true,
+  },
+  {
+    id: 'craft_super_magnetic_ring',
+    name: '超级磁场环',
+    facility: 'assembler',
+    durationSec: 3.0,
+    inputs: [
+      { itemId: 'electromagnetic_turbine', amount: 2 },
+      { itemId: 'magnet', amount: 3 },
+      { itemId: 'energetic_graphite', amount: 1 },
+    ],
+    outputs: [{ itemId: 'super_magnetic_ring', amount: 1 }],
+    handCraftable: true,
+  },
+  {
     id: 'craft_prism',
     name: '棱镜研磨',
     facility: 'assembler',
-    durationSec: 4.0,
+    durationSec: 2.0,
     inputs: [{ itemId: 'glass', amount: 3 }],
     outputs: [{ itemId: 'prism', amount: 2 }],
     handCraftable: true,
@@ -148,7 +189,7 @@ export const RECIPES_LIST: RecipeDef[] = [
     id: 'craft_photon_combiner',
     name: '光子合并器',
     facility: 'assembler',
-    durationSec: 6.0,
+    durationSec: 3.0,
     inputs: [
       { itemId: 'prism', amount: 2 },
       { itemId: 'circuit_board', amount: 1 },
@@ -160,7 +201,7 @@ export const RECIPES_LIST: RecipeDef[] = [
     id: 'craft_solar_sail',
     name: '太阳帆组装',
     facility: 'assembler',
-    durationSec: 8.0,
+    durationSec: 4.0,
     inputs: [
       { itemId: 'graphene', amount: 1 },
       { itemId: 'photon_combiner', amount: 1 },
@@ -174,7 +215,7 @@ export const RECIPES_LIST: RecipeDef[] = [
     id: 'refine_plasma',
     name: '等离子精炼',
     facility: 'oil_refinery',
-    durationSec: 8.0,
+    durationSec: 4.0,
     inputs: [{ itemId: 'crude_oil', amount: 2 }],
     outputs: [
       { itemId: 'refined_oil', amount: 2 },
@@ -185,7 +226,7 @@ export const RECIPES_LIST: RecipeDef[] = [
     id: 'refine_xray',
     name: 'X射线裂解',
     facility: 'oil_refinery',
-    durationSec: 8.0,
+    durationSec: 4.0,
     inputs: [
       { itemId: 'refined_oil', amount: 1 },
       { itemId: 'hydrogen', amount: 2 },
@@ -201,7 +242,7 @@ export const RECIPES_LIST: RecipeDef[] = [
     id: 'chem_sulfuric_acid',
     name: '硫酸合成',
     facility: 'chemical_plant',
-    durationSec: 12.0,
+    durationSec: 6.0,
     inputs: [
       { itemId: 'refined_oil', amount: 6 },
       { itemId: 'stone_ore', amount: 8 },
@@ -213,7 +254,7 @@ export const RECIPES_LIST: RecipeDef[] = [
     id: 'chem_graphene',
     name: '石墨烯合成',
     facility: 'chemical_plant',
-    durationSec: 6.0,
+    durationSec: 3.0,
     inputs: [
       { itemId: 'sulfuric_acid', amount: 1 },
       { itemId: 'energetic_graphite', amount: 3 },
@@ -226,7 +267,7 @@ export const RECIPES_LIST: RecipeDef[] = [
     id: 'matrix_blue',
     name: '电磁矩阵 (蓝糖)',
     facility: 'matrix_lab',
-    durationSec: 6.0,
+    durationSec: 3.0,
     inputs: [
       { itemId: 'magnetic_coil', amount: 1 },
       { itemId: 'circuit_board', amount: 1 },
@@ -237,7 +278,7 @@ export const RECIPES_LIST: RecipeDef[] = [
     id: 'matrix_red',
     name: '能量矩阵 (红糖)',
     facility: 'matrix_lab',
-    durationSec: 12.0,
+    durationSec: 6.0,
     inputs: [
       { itemId: 'energetic_graphite', amount: 2 },
       { itemId: 'hydrogen', amount: 2 },
@@ -280,7 +321,7 @@ export function getDefaultRecipeForBuilding(buildingId: BuildingId): RecipeId | 
 }
 
 export function getHandCraftDurationSec(recipe: RecipeDef): number {
-  return Math.max(0.5, Number((recipe.durationSec * 0.4).toFixed(1)));
+  return Math.max(0.5, Number(recipe.durationSec.toFixed(1)));
 }
 
 export function getHandCraftRecipeForItem(itemId: ItemId): RecipeDef | undefined {
