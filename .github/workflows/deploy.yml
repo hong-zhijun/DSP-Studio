@@ -1,0 +1,103 @@
+name: Deploy
+
+# 推送 main 后自动部署到自己的服务器（Node 24 + 内置 node:sqlite + pm2，见 deploy/README.md）。
+# 仓库变量 DEPLOY_SERVER 设为 true 才会部署（Settings → Secrets and variables → Actions → Variables），
+# 没配好之前推送只会跳过，不会报错。
+
+on:
+  push:
+    branches: [main]
+  # 手动运行（Actions → Deploy → Run workflow）：可以选分支
+  workflow_dispatch:
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy-server:
+    if: vars.DEPLOY_SERVER == 'true'
+    # 用较老的 Ubuntu 构建，和服务器（Debian 12）的系统环境差得少一点
+    runs-on: ubuntu-22.04
+    # 卡住时不要一直挂着（GitHub 默认 6 小时）
+    timeout-minutes: 45
+    env:
+      SERVER_HOST: ${{ secrets.SERVER_HOST }}
+      SERVER_PORT: ${{ secrets.SERVER_PORT || '22' }}
+      SERVER_USER: ${{ secrets.SERVER_USER }}
+      APP_HOME: ${{ vars.SERVER_APP_DIR || '/www/wwwroot/dsp-studio' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm test
+
+      # 类型检查 + 前端 dist/
+      - run: pnpm build
+
+      # 部署包：前端 dist/、服务端 server/、部署脚本，加上服务端运行时仅需的 hono 与 @hono/node-server
+      # （数据库使用 Node 内置 node:sqlite，无原生编译依赖，服务器上不用安装依赖）。
+      - name: 打包
+        run: |
+          mkdir -p release
+          cp -r dist server deploy/server/deploy.sh release/
+          rm -rf release/server/__tests__
+          # 确保脚本为 LF 换行且具备可执行权限
+          sed -i 's/\r$//' release/deploy.sh
+          chmod +x release/deploy.sh
+          node -e '
+            const fs = require("node:fs");
+            const honoVer = JSON.parse(fs.readFileSync("./node_modules/hono/package.json", "utf8")).version;
+            const nodeServerVer = JSON.parse(fs.readFileSync("./node_modules/@hono/node-server/package.json", "utf8")).version;
+            const pkg = {
+              name: "dsp-studio-release",
+              private: true,
+              type: "module",
+              dependencies: {
+                "@hono/node-server": nodeServerVer,
+                "hono": honoVer
+              }
+            };
+            fs.writeFileSync("release/package.json", JSON.stringify(pkg, null, 2) + "\n");
+          '
+          (cd release && npm install --omit=dev --no-audit --no-fund)
+          # 打包冒烟检查：确认精简包下服务端入口与内置 node:sqlite 可正常加载
+          (cd release && node -e 'import("./server/app.ts").then(({ createApp }) => { const { db } = createApp({ dbPath: ":memory:", serveStaticFiles: false }); db.close(); })')
+          du -sh release release/node_modules
+
+      - name: 配置 SSH
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "${{ secrets.SERVER_SSH_KEY }}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -p "$SERVER_PORT" "$SERVER_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+      # 用 rsync 传到服务器上的 upload/（一直保留着）：只传和上次不一样的文件，断了能接着传。
+      # 跨境线路容易断流：SSH 每 15 秒探一次，1 分钟没反应就断开重试，最多 8 次。
+      - name: 上传
+        run: |
+          SSH_OPTS="-i $HOME/.ssh/id_deploy -p $SERVER_PORT -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+          ssh $SSH_OPTS "$SERVER_USER@$SERVER_HOST" "mkdir -p '$APP_HOME/upload'"
+          for i in 1 2 3 4 5 6 7 8; do
+            if rsync -rlcz --delete --partial --timeout=120 --stats -e "ssh $SSH_OPTS" release/ "$SERVER_USER@$SERVER_HOST:$APP_HOME/upload/"; then
+              exit 0
+            fi
+            echo "上传中断，5 秒后第 $i 次重试"
+            sleep 5
+          done
+          exit 1
+
+      - name: 部署
+        run: |
+          SSH_OPTS="-i $HOME/.ssh/id_deploy -p $SERVER_PORT -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+          ssh $SSH_OPTS "$SERVER_USER@$SERVER_HOST" "set -e; rm -rf '$APP_HOME/incoming'; cp -a '$APP_HOME/upload' '$APP_HOME/incoming'; bash '$APP_HOME/incoming/deploy.sh'"
