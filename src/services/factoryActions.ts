@@ -1240,3 +1240,10 @@ export function returnToOwnPlanet(): void {
         : '你的产线状态与编辑权限已完整恢复。',
   });
 }
+
+export function tryUpgradeNodeBuilding(
+  _nodeId: string,
+  _targetBuildingId: BuildingId,
+): boolean {
+  return false;
+}
