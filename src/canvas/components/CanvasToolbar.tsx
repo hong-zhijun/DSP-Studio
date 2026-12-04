@@ -14,11 +14,14 @@ import {
 import { useMemo, useState } from 'react';
 import { PackBlueprintDialog } from '@/app/components/PackBlueprintDialog';
 import { AppButton, AppTooltip, GameIcon, IconButton, toast } from '@/components/ui';
-import { BELT_TIER_LIST, type BeltTier } from '@/data/belts';
+import { BELT_SPECS, BELT_TIER_LIST, type BeltTier } from '@/data/belts';
 import { ITEMS_BY_ID, type ItemId } from '@/data/items';
 import { TECH_BY_ID, getMaxBeltTier } from '@/data/techTree';
 import { cn } from '@/lib/cn';
 import {
+  computeBatchUpgradePreview,
+  tryBatchUpgradeSelectedBelts,
+  tryBatchUpgradeSelectedBuildings,
   tryRedoGraphAction,
   tryUndoGraphAction,
 } from '@/services/factoryActions';
@@ -61,6 +64,8 @@ export function CanvasToolbar() {
   const effectiveBeltTier = Math.min(activeBeltTier, maxUnlockedTier) as BeltTier;
 
   const activeGraph = useGraphStore((s) => s.graphs[s.activeBoardId]);
+  const selectedNodeId = useGraphStore((s) => s.selectedNodeId);
+  const selectedEdgeId = useGraphStore((s) => s.selectedEdgeId);
   const canUndo = useGraphStore(
     (s) => (s.historyByBoard[s.activeBoardId]?.past.length ?? 0) > 0,
   );
@@ -70,6 +75,23 @@ export function CanvasToolbar() {
   const selectedNodeIds = useMemo(
     () => (activeGraph?.nodes ?? []).filter((n) => n.selected).map((n) => n.id),
     [activeGraph?.nodes],
+  );
+  const batchPreview = useMemo(
+    () =>
+      computeBatchUpgradePreview(
+        activeGraph?.nodes ?? [],
+        activeGraph?.edges ?? [],
+        selectedNodeId,
+        selectedEdgeId,
+        unlockedTechIds,
+      ),
+    [
+      activeGraph?.edges,
+      activeGraph?.nodes,
+      selectedEdgeId,
+      selectedNodeId,
+      unlockedTechIds,
+    ],
   );
 
   const [packOpen, setPackOpen] = useState(false);
@@ -221,7 +243,7 @@ export function CanvasToolbar() {
 
         <IconButton
           size="xs"
-          tooltip="撤销上一步拓扑变更"
+          tooltip="撤销画布布局移动/旋转"
           tooltipSide="top"
           shortcut="Ctrl+Z"
           disabled={isVisitor || !canUndo}
@@ -233,7 +255,7 @@ export function CanvasToolbar() {
 
         <IconButton
           size="xs"
-          tooltip="重做拓扑变更"
+          tooltip="重做画布布局移动/旋转"
           tooltipSide="top"
           shortcut="Ctrl+Y"
           disabled={isVisitor || !canRedo}
@@ -297,6 +319,82 @@ export function CanvasToolbar() {
                 : '[封装 / 分享码]'}
           </span>
         </AppButton>
+
+        {!isVisitor &&
+        (batchPreview.beltCount > 0 || batchPreview.buildingCount > 0) ? (
+          <>
+            <div className="mx-0.5 h-4 w-px bg-subtle" />
+
+            {batchPreview.beltCount > 0 ? (
+              <AppTooltip
+                side="top"
+                content={
+                  <div className="space-y-1 text-[11px] tabular-nums">
+                    <div className="font-bold text-fg-primary">
+                      一键升带 · {batchPreview.beltCount} 条 →{' '}
+                      {BELT_SPECS[batchPreview.beltTargetTier].name}
+                    </div>
+                    {Object.keys(batchPreview.beltSpend).length > 0 ? (
+                      <div className="text-amber">
+                        预计补扣：{formatUnitCost(batchPreview.beltSpend)}
+                      </div>
+                    ) : (
+                      <div className="text-teal">无需额外材料</div>
+                    )}
+                    {Object.keys(batchPreview.beltRefund).length > 0 ? (
+                      <div className="text-teal">
+                        预计退还：{formatUnitCost(batchPreview.beltRefund)}
+                      </div>
+                    ) : null}
+                  </div>
+                }
+              >
+                <AppButton
+                  size="xs"
+                  variant="primary"
+                  onClick={() => tryBatchUpgradeSelectedBelts()}
+                  className="gap-1 tabular-nums"
+                >
+                  <span>[⬆ 升带 · {batchPreview.beltCount}]</span>
+                </AppButton>
+              </AppTooltip>
+            ) : null}
+
+            {batchPreview.buildingCount > 0 ? (
+              <AppTooltip
+                side="top"
+                content={
+                  <div className="space-y-1 text-[11px] tabular-nums">
+                    <div className="font-bold text-fg-primary">
+                      一键升机 · {batchPreview.buildingCount} 座同系建筑升至最高已解锁等级
+                    </div>
+                    {Object.keys(batchPreview.buildingSpend).length > 0 ? (
+                      <div className="text-amber">
+                        预计补扣：{formatUnitCost(batchPreview.buildingSpend)}
+                      </div>
+                    ) : (
+                      <div className="text-teal">无需额外补扣</div>
+                    )}
+                    {Object.keys(batchPreview.buildingRefund).length > 0 ? (
+                      <div className="text-teal">
+                        预计退还：{formatUnitCost(batchPreview.buildingRefund)}
+                      </div>
+                    ) : null}
+                  </div>
+                }
+              >
+                <AppButton
+                  size="xs"
+                  variant="primary"
+                  onClick={() => tryBatchUpgradeSelectedBuildings()}
+                  className="gap-1 tabular-nums"
+                >
+                  <span>[⬆ 升机 · {batchPreview.buildingCount}]</span>
+                </AppButton>
+              </AppTooltip>
+            ) : null}
+          </>
+        ) : null}
       </div>
 
       <PackBlueprintDialog

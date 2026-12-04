@@ -72,6 +72,7 @@ import {
   usePreferencesStore,
   useRuntimeStore,
 } from '@/stores';
+import type { GraphHistorySnapshot } from '@/stores/useGraphStore';
 import { DRAG_BLUEPRINT_MIME, DRAG_BUILDING_MIME } from './LeftPaletteSidebar';
 
 const NODE_TYPES: NodeTypes = {
@@ -131,6 +132,7 @@ function CanvasStageInner() {
   const confirm = useConfirm();
   const lastContextPointRef = useRef<{ x: number; y: number }>({ x: 320, y: 200 });
   const multiSelectPointerRef = useRef(false);
+  const dragStartSnapshotRef = useRef<GraphHistorySnapshot | null>(null);
 
   const resolvedTheme = usePreferencesStore((s) => s.resolvedTheme);
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
@@ -317,9 +319,37 @@ function CanvasStageInner() {
     [],
   );
 
+  const handleDragLayoutStart = useCallback(() => {
+    if (isVisitor) return;
+    dragStartSnapshotRef.current = useGraphStore
+      .getState()
+      .captureLayoutSnapshot();
+  }, [isVisitor]);
+
+  const handleDragLayoutStop = useCallback(() => {
+    const prevSnap = dragStartSnapshotRef.current;
+    dragStartSnapshotRef.current = null;
+    if (isVisitor || !prevSnap) return;
+
+    const state = useGraphStore.getState();
+    const currGraph = state.graphs[state.activeBoardId];
+    if (!currGraph) return;
+
+    const prevById = new Map(prevSnap.nodes.map((n) => [n.id, n.position]));
+    const moved = currGraph.nodes.some((n) => {
+      const prev = prevById.get(n.id);
+      if (!prev) return false;
+      return Math.hypot(n.position.x - prev.x, n.position.y - prev.y) >= 1;
+    });
+
+    if (moved) {
+      state.pushLayoutSnapshot(prevSnap);
+    }
+  }, [isVisitor]);
+
   // Keyboard shortcuts:
-  // - Ctrl/Cmd+Z: undo topology action
-  // - Ctrl/Cmd+Y / Ctrl/Cmd+Shift+Z: redo topology action
+  // - Ctrl/Cmd+Z: undo canvas layout move/rotate
+  // - Ctrl/Cmd+Y / Ctrl/Cmd+Shift+Z: redo canvas layout move/rotate
   // - Ctrl/Cmd+C / Ctrl/Cmd+V: copy & paste selected nodes (with internal edges)
   // - Ctrl/Cmd+D: duplicate selected node
   // - R / Shift+R: rotate selected nodes 90°
@@ -581,13 +611,10 @@ function CanvasStageInner() {
                   }
                 }
           }
-          onNodeDragStart={
-            isVisitor
-              ? undefined
-              : () => {
-                  useGraphStore.getState().pushHistorySnapshot();
-                }
-          }
+          onNodeDragStart={isVisitor ? undefined : handleDragLayoutStart}
+          onNodeDragStop={isVisitor ? undefined : handleDragLayoutStop}
+          onSelectionDragStart={isVisitor ? undefined : handleDragLayoutStart}
+          onSelectionDragStop={isVisitor ? undefined : handleDragLayoutStop}
           onConnect={handleConnect}
           onConnectEnd={handleConnectEnd}
           onPaneClick={() => {

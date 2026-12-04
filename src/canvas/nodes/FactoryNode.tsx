@@ -1,6 +1,8 @@
 import { useUpdateNodeInternals, type Node, type NodeProps } from '@xyflow/react';
 import {
+  ArrowDownCircle,
   ArrowRight,
+  ArrowUpCircle,
   ArrowUpFromLine,
   Copy,
   PackageOpen,
@@ -24,24 +26,33 @@ import {
   useConfirm,
   type AppMenuEntry,
 } from '@/components/ui';
-import { BUILDINGS_BY_ID } from '@/data/buildings';
 import {
-  FLUID_TANK_SLOTS_PER_STACK,
+  BUILDINGS_BY_ID,
+  getNextBuildingTier,
+  getPrevBuildingTier,
+} from '@/data/buildings';
+import {
   ITEMS_BY_ID,
   SOLID_ORE_IDS,
-  STORAGE_SLOTS_PER_STACK,
+  getStorageSlotsPerStack,
   type ItemId,
 } from '@/data/items';
 import { getNodePorts } from '@/data/ports';
 import { RECIPES_BY_ID, getRecipesForBuilding } from '@/data/recipes';
 import { isFixedTerrainBuilding } from '@/data/starterPlanet';
-import { TECH_BY_ID, getUnlockedRecipes } from '@/data/techTree';
+import {
+  TECH_BY_ID,
+  getRequiredTechForBuilding,
+  getUnlockedBuildings,
+  getUnlockedRecipes,
+} from '@/data/techTree';
 import type { EngineNodeStatus } from '@/engine/protocol';
 import { cn } from '@/lib/cn';
 import {
   demolishNodeWithRefund,
   handMineResource,
   tryDuplicateNode,
+  tryUpgradeNodeBuilding,
 } from '@/services/factoryActions';
 import {
   useAuthStore,
@@ -207,10 +218,15 @@ export const FactoryNode = memo(function FactoryNode({
     () => getUnlockedRecipes(unlockedTechIds),
     [unlockedTechIds],
   );
+  const unlockedBuildings = useMemo(
+    () => getUnlockedBuildings(unlockedTechIds),
+    [unlockedTechIds],
+  );
 
+  const isMatrixLab =
+    data.buildingId === 'matrix_lab' || data.buildingId === 'matrix_lab_mk2';
   const isRecipeMachine =
-    buildingRecipes.length > 0 &&
-    !(data.buildingId === 'matrix_lab' && data.labMode === 'research');
+    buildingRecipes.length > 0 && !(isMatrixLab && data.labMode === 'research');
   const activeRecipe = data.recipeId ? RECIPES_BY_ID[data.recipeId] : undefined;
 
   const menuItems = useMemo<AppMenuEntry[]>(() => {
@@ -236,6 +252,7 @@ export const FactoryNode = memo(function FactoryNode({
 
     const canTransferStorage =
       data.buildingId === 'storage_mk1' ||
+      data.buildingId === 'storage_mk2' ||
       data.buildingId === 'fluid_tank' ||
       data.buildingId === 'planetary_logistics_station' ||
       data.buildingId === 'interstellar_logistics_station' ||
@@ -247,6 +264,40 @@ export const FactoryNode = memo(function FactoryNode({
         label: '取出材料到背包 / 存取',
         icon: <ArrowUpFromLine className="h-3.5 w-3.5 text-teal" />,
         onSelect: () => setStorageTransferOpen(true),
+      });
+    }
+
+    const nextTierId = getNextBuildingTier(data.buildingId);
+    const prevTierId = getPrevBuildingTier(data.buildingId);
+    if (nextTierId) {
+      const nextDef = BUILDINGS_BY_ID[nextTierId];
+      const nextUnlocked = unlockedBuildings.has(nextTierId);
+      const reqTech = !nextUnlocked
+        ? getRequiredTechForBuilding(nextTierId)
+        : undefined;
+      entries.push({
+        id: 'upgrade-tier',
+        label: nextUnlocked
+          ? `⬆ 升级至 ${nextDef.name}`
+          : `⬆ 升级至 ${nextDef.name} (需: ${reqTech?.name ?? '前置科技'})`,
+        icon: <ArrowUpCircle className="h-3.5 w-3.5 text-teal" />,
+        disabled: !nextUnlocked,
+        onSelect: () => {
+          tryUpgradeNodeBuilding(id, nextTierId);
+        },
+      });
+    }
+    if (prevTierId) {
+      const prevDef = BUILDINGS_BY_ID[prevTierId];
+      const prevUnlocked = unlockedBuildings.has(prevTierId);
+      entries.push({
+        id: 'downgrade-tier',
+        label: `⬇ 降级至 ${prevDef.name}`,
+        icon: <ArrowDownCircle className="h-3.5 w-3.5 text-amber" />,
+        disabled: !prevUnlocked,
+        onSelect: () => {
+          tryUpgradeNodeBuilding(id, prevTierId);
+        },
       });
     }
 
@@ -268,7 +319,9 @@ export const FactoryNode = memo(function FactoryNode({
         icon: <RotateCw className="h-3.5 w-3.5 text-teal" />,
         shortcut: 'R',
         onSelect: () => {
-          useGraphStore.getState().updateNodeData(id, {
+          const store = useGraphStore.getState();
+          store.pushHistorySnapshot();
+          store.updateNodeData(id, {
             rotation: stepNodeRotation(rotation, 90),
           });
         },
@@ -358,6 +411,7 @@ export const FactoryNode = memo(function FactoryNode({
     isVisitor,
     rotation,
     rotationSpec.shortLabel,
+    unlockedBuildings,
   ]);
 
   const handles = (
@@ -395,7 +449,9 @@ export const FactoryNode = memo(function FactoryNode({
 
   // Derived per-category telemetry
   const isSlotStorageNode =
-    data.buildingId === 'storage_mk1' || data.buildingId === 'fluid_tank';
+    data.buildingId === 'storage_mk1' ||
+    data.buildingId === 'storage_mk2' ||
+    data.buildingId === 'fluid_tank';
   const storedCount = isSlotStorageNode
     ? Math.round(
         (runtime?.storageSummary ?? []).reduce((a, b) => a + b.amount, 0),
@@ -404,9 +460,7 @@ export const FactoryNode = memo(function FactoryNode({
   const storageUsedSlots = runtime?.storageUsedSlots ?? 0;
   const storageSlotLimit =
     runtime?.storageSlotLimit ??
-    (data.buildingId === 'fluid_tank'
-      ? FLUID_TANK_SLOTS_PER_STACK
-      : STORAGE_SLOTS_PER_STACK) * stackCount;
+    getStorageSlotsPerStack(data.buildingId) * stackCount;
   const storageAutoLimitRatio = data.storageLimitRatio ?? 1;
   const topStoredItem =
     isSlotStorageNode && runtime?.storageSummary?.[0]
@@ -416,6 +470,16 @@ export const FactoryNode = memo(function FactoryNode({
     data.buildingId === 'storage_mk1' && data.storageOutFilter
       ? ITEMS_BY_ID[data.storageOutFilter]
       : null;
+
+  const rayReceiverLensBuf =
+    data.buildingId === 'ray_receiver'
+      ? runtime?.inputBuffers.find(
+          (b) => b.handleId === 'in-0' || b.itemId === 'graviton_lens',
+        )
+      : undefined;
+  const rayReceiverHasLens = (rayReceiverLensBuf?.amount ?? 0) > 0.0001;
+  const rayReceiverIsPhoton =
+    data.buildingId === 'ray_receiver' && data.receiverMode === 'photon';
 
   const extractorItemId: ItemId | null =
     data.buildingId === 'miner_mk1' ||
@@ -483,6 +547,7 @@ export const FactoryNode = memo(function FactoryNode({
     headerMetaTone = data.tunnelRole === 'exit' ? 'teal' : 'blue';
   } else if (
     data.buildingId === 'storage_mk1' ||
+    data.buildingId === 'storage_mk2' ||
     data.buildingId === 'fluid_tank'
   ) {
     headerMeta =
@@ -507,19 +572,26 @@ export const FactoryNode = memo(function FactoryNode({
   } else if (data.buildingId === 'mini_fusion_plant') {
     headerMeta = '额定 +15.0M';
     headerMetaTone = 'blue';
+  } else if (data.buildingId === 'artificial_star') {
+    headerMeta = '额定 +72.0M';
+    headerMetaTone = 'orange';
   } else if (
     data.buildingId === 'wind_turbine' ||
     data.buildingId === 'solar_panel'
   ) {
     headerMeta = '免燃料并网';
     headerMetaTone = 'muted';
-  } else if (
-    data.buildingId === 'thermal_power_plant' ||
-    data.buildingId === 'ray_receiver'
-  ) {
-    headerMeta =
-      data.buildingId === 'ray_receiver' ? '效率 80%' : '额定 +2.16M';
-    headerMetaTone = data.buildingId === 'ray_receiver' ? 'purple' : 'muted';
+  } else if (data.buildingId === 'thermal_power_plant') {
+    headerMeta = '额定 +2.16M';
+    headerMetaTone = 'muted';
+  } else if (data.buildingId === 'ray_receiver') {
+    if (rayReceiverIsPhoton) {
+      headerMeta = rayReceiverHasLens ? '透镜×2 · 12/m' : '光子 · 6/m';
+      headerMetaTone = 'orange';
+    } else {
+      headerMeta = rayReceiverHasLens ? '透镜×2 · +30M' : '效率 80% · +15M';
+      headerMetaTone = 'purple';
+    }
   } else {
     headerMeta = formatPowerKw(powerKw);
     headerMetaTone = powerKw > 0 ? 'teal' : 'muted';
@@ -755,6 +827,82 @@ export const FactoryNode = memo(function FactoryNode({
                   : '· 右键取货'}
               </span>
             </span>
+          </div>
+        </div>
+      );
+    }
+
+    // 5a. Storage Mk.II (md: 210px, 60 slots/stack + dual output filter badges)
+    if (data.buildingId === 'storage_mk2') {
+      const filters = data.portOutFilters ?? {};
+      const out0Item = filters['out-0'] ? ITEMS_BY_ID[filters['out-0']] : null;
+      const out1Item = filters['out-1'] ? ITEMS_BY_ID[filters['out-1']] : null;
+      const displayItem = topStoredItem ?? out0Item ?? out1Item;
+
+      return (
+        <div className="flex w-full flex-col gap-1.5">
+          <div className="flex w-full items-center gap-2">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[3px] border border-sky/45 bg-cell">
+              {displayItem ? (
+                <GameIcon
+                  kind="item"
+                  id={displayItem.id}
+                  size={32}
+                  alt={displayItem.name}
+                  fallbackCode={displayItem.shortCode}
+                  fallbackTone={displayItem.tone}
+                />
+              ) : (
+                <span className="text-[10px] font-bold text-fg-muted">空仓</span>
+              )}
+            </div>
+            <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+              <span className="truncate text-[11.5px] font-bold leading-tight text-fg-primary">
+                {topStoredItem ? topStoredItem.name : '大型储物仓 (60格/层)'}
+              </span>
+              <span className="truncate text-[14.5px] font-extrabold leading-tight text-sky tabular-nums">
+                {storedCount}{' '}
+                <span className="text-[10px] font-semibold text-fg-muted">
+                  · {storageUsedSlots}/{storageSlotLimit}格
+                </span>
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1 text-[10px] tabular-nums">
+            {[
+              { handle: 'out-0', label: '出1', item: out0Item },
+              { handle: 'out-1', label: '出2', item: out1Item },
+            ].map((slot) => (
+              <div
+                key={slot.handle}
+                className={cn(
+                  'flex min-w-0 items-center gap-1 rounded-[2px] border px-1.5 py-0.5',
+                  slot.item
+                    ? 'border-teal/45 bg-teal-soft/40 text-fg-primary'
+                    : 'border-subtle bg-cell text-fg-muted',
+                )}
+              >
+                <span className="shrink-0 font-semibold text-fg-muted">
+                  {slot.label}:
+                </span>
+                {slot.item ? (
+                  <>
+                    <GameIcon
+                      kind="item"
+                      id={slot.item.id}
+                      size={13}
+                      alt={slot.item.name}
+                      fallbackCode={slot.item.shortCode}
+                      fallbackTone={slot.item.tone}
+                    />
+                    <span className="truncate font-semibold">{slot.item.shortCode}</span>
+                  </>
+                ) : (
+                  <span className="truncate">自动</span>
+                )}
+              </div>
+            ))}
           </div>
         </div>
       );
@@ -1220,6 +1368,50 @@ export const FactoryNode = memo(function FactoryNode({
       );
     }
 
+    // 5h2. Artificial Star (md: 210px, antimatter_fuel_rod -> +72.00 MW)
+    if (data.buildingId === 'artificial_star') {
+      const isFiring = powerKw > 0.5;
+      return (
+        <div className="flex w-full items-center gap-2">
+          <div
+            className={cn(
+              'flex h-11 w-11 shrink-0 items-center justify-center rounded-[3px] border bg-cell',
+              isFiring ? 'border-amber/55' : 'border-danger/50',
+            )}
+          >
+            <GameIcon
+              kind="item"
+              id="antimatter_fuel_rod"
+              size={34}
+              alt="反物质燃料棒"
+              fallbackCode="AFR"
+              fallbackTone="red"
+            />
+          </div>
+          <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+            <span
+              className={cn(
+                'truncate text-[11px] font-semibold leading-tight tabular-nums',
+                isFiring ? 'text-amber' : 'text-danger',
+              )}
+            >
+              {isFiring
+                ? `湮灭燃棒 ${throughput.toFixed(2)}/m`
+                : '待接反物质燃料棒'}
+            </span>
+            <span
+              className={cn(
+                'text-[15.5px] font-extrabold leading-tight tabular-nums',
+                isFiring ? 'text-teal' : 'text-fg-muted',
+              )}
+            >
+              {formatPowerKw(powerKw)}
+            </span>
+          </div>
+        </div>
+      );
+    }
+
     // 5i. Vertical Launching Silo (md: 210px, small_carrier_rocket -> Dyson Shell)
     if (data.buildingId === 'vertical_launching_silo') {
       return (
@@ -1349,16 +1541,59 @@ export const FactoryNode = memo(function FactoryNode({
       );
     }
 
-    // 8. Ray Receiver (md: 210px)
+    // 8. Ray Receiver (md: 210px — power / photon dual mode + graviton lens 2x catalyst)
     if (data.buildingId === 'ray_receiver') {
       return (
-        <div className="flex w-full flex-col gap-1">
-          <KvRow
-            label="无线并网"
-            value={formatPowerKw(powerKw)}
-            tone={powerKw > 0 ? 'teal' : 'muted'}
-          />
-          <KvRow label="接收上限" value="+15.00 MW" tone="purple" />
+        <div className="flex w-full flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-1">
+            <StateTag tone={rayReceiverIsPhoton ? 'orange' : 'teal'}>
+              {rayReceiverIsPhoton ? '☀ 光子生成' : '⚡ 并网发电'}
+            </StateTag>
+            <StateTag tone={rayReceiverHasLens ? 'teal' : 'muted'}>
+              {rayReceiverHasLens ? '透镜 ×2' : '无催化'}
+            </StateTag>
+          </div>
+          {rayReceiverIsPhoton ? (
+            <div className="flex items-center gap-2">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[3px] border border-amber/45 bg-cell">
+                <GameIcon
+                  kind="item"
+                  id="critical_photon"
+                  size={28}
+                  alt="临界光子"
+                  fallbackCode="CPH"
+                  fallbackTone="orange"
+                />
+              </div>
+              <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+                <span className="truncate text-[10.5px] font-semibold text-amber">
+                  临界光子凝聚
+                </span>
+                <span
+                  className={cn(
+                    'text-[14.5px] font-extrabold leading-tight tabular-nums',
+                    throughput > 0 ? 'text-amber' : 'text-fg-muted',
+                  )}
+                >
+                  {throughput.toFixed(1)}{' '}
+                  <span className="text-[10px] font-semibold">/m</span>
+                </span>
+              </div>
+            </div>
+          ) : (
+            <div className="flex w-full flex-col gap-0.5">
+              <KvRow
+                label="无线并网"
+                value={formatPowerKw(powerKw)}
+                tone={powerKw > 0 ? 'teal' : 'muted'}
+              />
+              <KvRow
+                label="接收上限"
+                value={rayReceiverHasLens ? '+30.00 MW' : '+15.00 MW'}
+                tone="purple"
+              />
+            </div>
+          )}
         </div>
       );
     }
@@ -1473,23 +1708,22 @@ export const FactoryNode = memo(function FactoryNode({
               />
             )}
 
-            <div className="flex items-baseline justify-between gap-1.5">
-              <span
-                className={cn(
-                  'truncate text-[16px] font-extrabold leading-tight tabular-nums',
-                  faultTone !== 'none'
-                    ? TONE_TEXT_CLASS[faultTone]
-                    : throughput > 0
-                      ? TONE_TEXT_CLASS[statusTone]
-                      : 'text-fg-muted',
-                )}
-              >
-                {throughput.toFixed(1)}{' '}
-                <span className="text-[10.5px] font-semibold">/m</span>
-              </span>
-
-              {activeRecipe ? (
-                <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-fg-secondary tabular-nums">
+            {activeRecipe && activeRecipe.inputs.length > 3 ? (
+              <div className="flex flex-col gap-1">
+                <span
+                  className={cn(
+                    'truncate text-[15.5px] font-extrabold leading-tight tabular-nums',
+                    faultTone !== 'none'
+                      ? TONE_TEXT_CLASS[faultTone]
+                      : throughput > 0
+                        ? TONE_TEXT_CLASS[statusTone]
+                        : 'text-fg-muted',
+                  )}
+                >
+                  {throughput.toFixed(1)}{' '}
+                  <span className="text-[10.5px] font-semibold">/m</span>
+                </span>
+                <div className="flex flex-wrap items-center gap-1 text-[9.5px] text-fg-secondary tabular-nums">
                   <span className="text-fg-muted">入:</span>
                   {activeRecipe.inputs.map((slot) => {
                     const inp = ITEMS_BY_ID[slot.itemId];
@@ -1497,70 +1731,92 @@ export const FactoryNode = memo(function FactoryNode({
                       <span
                         key={slot.itemId}
                         title={`${inp.name} ×${slot.amount}`}
-                        className="inline-flex items-center gap-0.5"
+                        className="inline-flex items-center gap-0.5 rounded-[2px] border border-subtle bg-cell px-1 py-0.5"
                       >
                         <GameIcon
                           kind="item"
                           id={inp.id}
-                          size={14}
+                          size={12}
                           alt={inp.name}
                           fallbackCode={inp.shortCode}
                           fallbackTone={inp.tone}
                         />
-                        <span className="text-[9.5px] font-semibold">
-                          {slot.amount}
-                        </span>
+                        <span className="font-semibold">{slot.amount}</span>
                       </span>
                     );
                   })}
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-baseline justify-between gap-1.5">
+                <span
+                  className={cn(
+                    'truncate text-[16px] font-extrabold leading-tight tabular-nums',
+                    faultTone !== 'none'
+                      ? TONE_TEXT_CLASS[faultTone]
+                      : throughput > 0
+                        ? TONE_TEXT_CLASS[statusTone]
+                        : 'text-fg-muted',
+                  )}
+                >
+                  {throughput.toFixed(1)}{' '}
+                  <span className="text-[10.5px] font-semibold">/m</span>
                 </span>
-              ) : null}
-            </div>
+
+                {activeRecipe ? (
+                  <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-fg-secondary tabular-nums">
+                    <span className="text-fg-muted">入:</span>
+                    {activeRecipe.inputs.map((slot) => {
+                      const inp = ITEMS_BY_ID[slot.itemId];
+                      return (
+                        <span
+                          key={slot.itemId}
+                          title={`${inp.name} ×${slot.amount}`}
+                          className="inline-flex items-center gap-0.5"
+                        >
+                          <GameIcon
+                            kind="item"
+                            id={inp.id}
+                            size={14}
+                            alt={inp.name}
+                            fallbackCode={inp.shortCode}
+                            fallbackTone={inp.tone}
+                          />
+                          <span className="text-[9.5px] font-semibold">
+                            {slot.amount}
+                          </span>
+                        </span>
+                      );
+                    })}
+                  </span>
+                ) : null}
+              </div>
+            )}
           </div>
         </div>
       );
     }
 
-    // 11. Matrix Lab — Research Mode (lg: 248px)
-    if (data.buildingId === 'matrix_lab' && data.labMode === 'research') {
+    // 11. Matrix Lab / Self-Evolution Lab — 6-Color Research Mode (xl: 272px)
+    if (isMatrixLab && data.labMode === 'research') {
       const activeTech = activeTechId ? TECH_BY_ID[activeTechId] : null;
+      const matrixChannels: Array<{
+        id: ItemId;
+        name: string;
+        code: string;
+        tone: SemanticTone;
+      }> = [
+        { id: 'em_matrix', name: '电磁矩阵', code: 'EM', tone: 'blue' },
+        { id: 'energy_matrix', name: '能量矩阵', code: 'EN', tone: 'red' },
+        { id: 'structure_matrix', name: '结构矩阵', code: 'YLW', tone: 'orange' },
+        { id: 'information_matrix', name: '信息矩阵', code: 'PRP', tone: 'purple' },
+        { id: 'gravity_matrix', name: '引力矩阵', code: 'GRN', tone: 'teal' },
+        { id: 'universe_matrix', name: '宇宙矩阵', code: 'WHT', tone: 'blue' },
+      ];
+      const perStackRate = Math.round(20 * buildingDef.speedMultiplier);
       return (
-        <div className="flex w-full items-center gap-2.5">
-          <div className="grid h-12 w-12 shrink-0 grid-cols-2 place-items-center gap-0.5 rounded-[3px] border border-sky/40 bg-cell p-1">
-            <GameIcon
-              kind="item"
-              id="em_matrix"
-              size={18}
-              alt="电磁矩阵"
-              fallbackCode="EM"
-              fallbackTone="blue"
-            />
-            <GameIcon
-              kind="item"
-              id="energy_matrix"
-              size={18}
-              alt="能量矩阵"
-              fallbackCode="EN"
-              fallbackTone="red"
-            />
-            <GameIcon
-              kind="item"
-              id="structure_matrix"
-              size={18}
-              alt="结构矩阵"
-              fallbackCode="YLW"
-              fallbackTone="orange"
-            />
-            <GameIcon
-              kind="item"
-              id="information_matrix"
-              size={18}
-              alt="信息矩阵"
-              fallbackCode="PRP"
-              fallbackTone="purple"
-            />
-          </div>
-          <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+        <div className="flex w-full flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
             <span
               className={cn(
                 'truncate text-[11.5px] font-bold leading-tight',
@@ -1569,14 +1825,57 @@ export const FactoryNode = memo(function FactoryNode({
             >
               {activeTech ? activeTech.name : '未选定科研课题'}
             </span>
+            <span className="shrink-0 text-[10px] font-semibold text-fg-muted tabular-nums">
+              {perStackRate}/m/层
+            </span>
+          </div>
+
+          <div className="grid grid-cols-6 gap-1">
+            {matrixChannels.map((ch, idx) => {
+              const buf = runtime?.inputBuffers[idx];
+              const buffered = Math.floor(buf?.amount ?? 0);
+              const required =
+                activeTech &&
+                (activeTech.cost[ch.id as keyof typeof activeTech.cost] ?? 0) > 0;
+              return (
+                <div
+                  key={ch.id}
+                  title={`${ch.name} · 缓冲 ${buffered}`}
+                  className={cn(
+                    'flex flex-col items-center justify-center rounded-[2px] border py-0.5 tabular-nums',
+                    buffered > 0
+                      ? 'border-teal/55 bg-teal-soft/35'
+                      : required
+                        ? 'border-amber/55 bg-amber-soft/30'
+                        : 'border-subtle bg-cell opacity-65',
+                  )}
+                >
+                  <GameIcon
+                    kind="item"
+                    id={ch.id}
+                    size={15}
+                    alt={ch.name}
+                    fallbackCode={ch.code}
+                    fallbackTone={ch.tone}
+                  />
+                  <span className="text-[9px] font-bold leading-tight text-fg-secondary">
+                    {buffered}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex items-baseline justify-between gap-1">
+            <span className="text-[10.5px] text-fg-muted">上传速率</span>
             <span
               className={cn(
-                'text-[16px] font-extrabold leading-tight tabular-nums',
+                'text-[14.5px] font-extrabold leading-tight tabular-nums',
                 throughput > 0 ? 'text-sky' : 'text-fg-muted',
               )}
             >
               {throughput.toFixed(1)}{' '}
-              <span className="text-[10.5px] font-semibold">/m 科研消耗</span>
+              <span className="text-[10px] font-semibold">/m 矩阵</span>
             </span>
           </div>
         </div>
@@ -1843,6 +2142,7 @@ export const FactoryNode = memo(function FactoryNode({
                 selected={selected}
                 disabled={!data.enabled}
                 locked={isLockedTerrain}
+                maxSidePorts={Math.max(ports.inputs.length, ports.outputs.length)}
                 handles={handles}
               >
                 {renderBody()}
@@ -1853,6 +2153,7 @@ export const FactoryNode = memo(function FactoryNode({
       </AppContextMenu>
 
       {data.buildingId === 'storage_mk1' ||
+      data.buildingId === 'storage_mk2' ||
       data.buildingId === 'fluid_tank' ||
       data.buildingId === 'planetary_logistics_station' ||
       data.buildingId === 'interstellar_logistics_station' ||

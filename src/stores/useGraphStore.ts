@@ -198,9 +198,14 @@ export function computeSaveSummary(
 
 const MAX_HISTORY_STEPS = 30;
 
+export interface LayoutNodeSnapshot {
+  id: string;
+  position: { x: number; y: number };
+  rotation?: NodeRotation;
+}
+
 export interface GraphHistorySnapshot {
-  nodes: Node<FactoryNodeData>[];
-  edges: Edge<EngineeringEdgeData>[];
+  nodes: LayoutNodeSnapshot[];
 }
 
 export interface BoardHistoryStack {
@@ -208,22 +213,37 @@ export interface BoardHistoryStack {
   future: GraphHistorySnapshot[];
 }
 
-function cloneGraphSnapshot(
-  graph: Pick<BoardGraphState, 'nodes' | 'edges'>,
+function extractLayoutSnapshot(
+  graph: Pick<BoardGraphState, 'nodes'>,
 ): GraphHistorySnapshot {
   return {
-    nodes: structuredClone(graph.nodes).map((n) => ({ ...n, selected: false })),
-    edges: structuredClone(graph.edges).map((e) => ({ ...e, selected: false })),
+    nodes: graph.nodes.map((n) => ({
+      id: n.id,
+      position: { x: n.position.x, y: n.position.y },
+      rotation: n.data.rotation,
+    })),
   };
 }
 
-function withPushedHistory(
+function cloneLayoutSnapshot(
+  snapshot: GraphHistorySnapshot,
+): GraphHistorySnapshot {
+  return {
+    nodes: snapshot.nodes.map((n) => ({
+      id: n.id,
+      position: { x: n.position.x, y: n.position.y },
+      rotation: n.rotation,
+    })),
+  };
+}
+
+function withPushedLayoutSnapshot(
   historyByBoard: Record<string, BoardHistoryStack>,
   boardId: string,
-  current: BoardGraphState,
+  snapshot: GraphHistorySnapshot,
 ): Record<string, BoardHistoryStack> {
   const existing = historyByBoard[boardId] ?? { past: [], future: [] };
-  const nextPast = [...existing.past, cloneGraphSnapshot(current)];
+  const nextPast = [...existing.past, cloneLayoutSnapshot(snapshot)];
   if (nextPast.length > MAX_HISTORY_STEPS) {
     nextPast.splice(0, nextPast.length - MAX_HISTORY_STEPS);
   }
@@ -234,6 +254,34 @@ function withPushedHistory(
       future: [],
     },
   };
+}
+
+function applyLayoutSnapshotToNodes(
+  nodes: Node<FactoryNodeData>[],
+  snapshot: GraphHistorySnapshot,
+): Node<FactoryNodeData>[] {
+  const lookup = new Map<string, LayoutNodeSnapshot>();
+  for (const entry of snapshot.nodes) {
+    lookup.set(entry.id, entry);
+  }
+  return nodes.map((n) => {
+    const entry = lookup.get(n.id);
+    if (!entry) return n;
+    const fixed = isFixedTerrainBuilding(n.data.buildingId);
+    const nextPosition = fixed
+      ? n.position
+      : { x: entry.position.x, y: entry.position.y };
+    const nextData =
+      n.data.rotation === entry.rotation
+        ? n.data
+        : { ...n.data, rotation: entry.rotation };
+    return {
+      ...n,
+      position: nextPosition,
+      data: nextData,
+      ...(fixed ? { draggable: false } : {}),
+    };
+  });
 }
 
 export interface ConnectAttemptResult {
@@ -282,7 +330,9 @@ export interface GraphState {
   syncUnlockedPlanets: (unlockedTechIds: readonly TechId[]) => string[];
   mergeSavedBlueprints: (blueprints: readonly BlueprintModuleSpec[]) => number;
 
-  // Undo / Redo history actions
+  // Pure layout-only Undo / Redo history actions (position + rotation only)
+  captureLayoutSnapshot: (boardId?: string) => GraphHistorySnapshot | null;
+  pushLayoutSnapshot: (snapshot: GraphHistorySnapshot, boardId?: string) => void;
   pushHistorySnapshot: (boardId?: string) => void;
   peekUndoSnapshot: () => GraphHistorySnapshot | null;
   peekRedoSnapshot: () => GraphHistorySnapshot | null;
@@ -343,6 +393,11 @@ export interface GraphState {
     patch: Partial<FactoryNodeData>,
     options?: { skipHistory?: boolean },
   ) => void;
+  upgradeNodeBuilding: (
+    nodeId: string,
+    targetBuildingId: BuildingId,
+    dataPatch?: Partial<FactoryNodeData>,
+  ) => boolean;
   updateEdgeBeltTier: (
     edgeId: string,
     beltTier: BeltTier,
@@ -526,14 +581,28 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     return additions.length;
   },
 
-  pushHistorySnapshot: (boardIdArg) => {
+  captureLayoutSnapshot: (boardIdArg) => {
     const state = get();
     const boardId = boardIdArg ?? state.activeBoardId;
     const current = state.graphs[boardId];
-    if (!current) return;
+    if (!current) return null;
+    return extractLayoutSnapshot(current);
+  },
+
+  pushLayoutSnapshot: (snapshot, boardIdArg) => {
+    const state = get();
+    const boardId = boardIdArg ?? state.activeBoardId;
+    if (!state.graphs[boardId]) return;
     set((s) => ({
-      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
+      historyByBoard: withPushedLayoutSnapshot(s.historyByBoard, boardId, snapshot),
     }));
+  },
+
+  pushHistorySnapshot: (boardIdArg) => {
+    const state = get();
+    const snap = state.captureLayoutSnapshot(boardIdArg);
+    if (!snap) return;
+    state.pushLayoutSnapshot(snap, boardIdArg);
   },
 
   peekUndoSnapshot: () => {
@@ -559,20 +628,12 @@ export const useGraphStore = create<GraphState>((set, get) => ({
 
     const target = stack.past[stack.past.length - 1];
     const nextPast = stack.past.slice(0, -1);
-    const nextFuture = [...stack.future, cloneGraphSnapshot(current)];
+    const nextFuture = [...stack.future, extractLayoutSnapshot(current)];
     if (nextFuture.length > MAX_HISTORY_STEPS) {
       nextFuture.splice(0, nextFuture.length - MAX_HISTORY_STEPS);
     }
 
-    const restoredNodes = structuredClone(target.nodes).map((n) => ({
-      ...n,
-      selected: false,
-      ...(isFixedTerrainBuilding(n.data.buildingId) ? { draggable: false } : {}),
-    }));
-    const restoredEdges = structuredClone(target.edges).map((e) => ({
-      ...e,
-      selected: false,
-    }));
+    const restoredNodes = applyLayoutSnapshotToNodes(current.nodes, target);
 
     set((s) => ({
       graphs: {
@@ -580,7 +641,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         [boardId]: {
           ...current,
           nodes: restoredNodes,
-          edges: restoredEdges,
         },
       },
       historyByBoard: {
@@ -590,8 +650,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           future: nextFuture,
         },
       },
-      selectedNodeId: null,
-      selectedEdgeId: null,
       revision: s.revision + 1,
     }));
     return true;
@@ -606,20 +664,12 @@ export const useGraphStore = create<GraphState>((set, get) => ({
 
     const target = stack.future[stack.future.length - 1];
     const nextFuture = stack.future.slice(0, -1);
-    const nextPast = [...stack.past, cloneGraphSnapshot(current)];
+    const nextPast = [...stack.past, extractLayoutSnapshot(current)];
     if (nextPast.length > MAX_HISTORY_STEPS) {
       nextPast.splice(0, nextPast.length - MAX_HISTORY_STEPS);
     }
 
-    const restoredNodes = structuredClone(target.nodes).map((n) => ({
-      ...n,
-      selected: false,
-      ...(isFixedTerrainBuilding(n.data.buildingId) ? { draggable: false } : {}),
-    }));
-    const restoredEdges = structuredClone(target.edges).map((e) => ({
-      ...e,
-      selected: false,
-    }));
+    const restoredNodes = applyLayoutSnapshotToNodes(current.nodes, target);
 
     set((s) => ({
       graphs: {
@@ -627,7 +677,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         [boardId]: {
           ...current,
           nodes: restoredNodes,
-          edges: restoredEdges,
         },
       },
       historyByBoard: {
@@ -637,8 +686,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           future: nextFuture,
         },
       },
-      selectedNodeId: null,
-      selectedEdgeId: null,
       revision: s.revision + 1,
     }));
     return true;
@@ -862,7 +909,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           edges: addEdge(newEdge, current.edges),
         },
       },
-      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       revision: s.revision + 1,
     }));
 
@@ -982,14 +1028,16 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         enabled: true,
         stackCount: 1,
         ...(defaultRecipe ? { recipeId: defaultRecipe } : {}),
-        ...(buildingId === 'matrix_lab' ? { labMode: 'craft' as const } : {}),
+        ...(buildingId === 'matrix_lab' || buildingId === 'matrix_lab_mk2'
+          ? { labMode: 'craft' as const }
+          : {}),
         ...(buildingId === 'splitter'
           ? { splitterMode: 'even' as const, splitterFilterItem: null }
           : {}),
         ...(buildingId === 'storage_mk1'
           ? { storageLimitRatio: 1, storageOutFilter: null }
           : {}),
-        ...(buildingId === 'fluid_tank'
+        ...(buildingId === 'storage_mk2' || buildingId === 'fluid_tank'
           ? { portOutFilters: {}, storageLimitRatio: 1 }
           : {}),
         ...(buildingId === 'planetary_logistics_station'
@@ -1034,7 +1082,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           edges: current.edges.map((e) => ({ ...e, selected: false })),
         },
       },
-      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       selectedNodeId: newNode.id,
       selectedEdgeId: null,
       revision: s.revision + 1,
@@ -1132,7 +1179,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           ],
         },
       },
-      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       selectedNodeId: entryId,
       selectedEdgeId: null,
       revision: s.revision + 1,
@@ -1290,7 +1336,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           ],
         },
       },
-      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       selectedNodeId: null,
       selectedEdgeId: edgeUg.id,
       revision: s.revision + 1,
@@ -1420,7 +1465,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           ],
         },
       },
-      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       revision: s.revision + 1,
     }));
 
@@ -1459,7 +1503,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           edges: current.edges.map((e) => ({ ...e, selected: false })),
         },
       },
-      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       selectedNodeId: newNode.id,
       selectedEdgeId: null,
       revision: s.revision + 1,
@@ -1519,7 +1562,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           edges: current.edges.map((e) => ({ ...e, selected: false })),
         },
       },
-      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       selectedNodeId: clone.id,
       selectedEdgeId: null,
       revision: s.revision + 1,
@@ -1643,7 +1685,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           ],
         },
       },
-      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       selectedNodeId: pastedNodes.length === 1 ? pastedNodes[0].id : pastedNodes[0]?.id ?? null,
       selectedEdgeId: null,
       revision: s.revision + 1,
@@ -1693,7 +1734,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           ),
         },
       },
-      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       selectedNodeId:
         s.selectedNodeId && idsToDelete.has(s.selectedNodeId)
           ? null
@@ -1752,7 +1792,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           ),
         },
       },
-      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       selectedNodeId:
         s.selectedNodeId && idsToDelete.has(s.selectedNodeId)
           ? null
@@ -1837,7 +1876,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           edges: nextEdges,
         },
       },
-      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       selectedEdgeId: s.selectedEdgeId === edgeId ? null : s.selectedEdgeId,
       revision: s.revision + 1,
     }));
@@ -1938,7 +1976,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           edges: nextEdges,
         },
       },
-      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       selectedNodeId:
         s.selectedNodeId && ugNodeIds.has(s.selectedNodeId)
           ? null
@@ -1953,7 +1990,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     return refund;
   },
 
-  updateNodeData: (nodeId, patch, options) => {
+  updateNodeData: (nodeId, patch, _options) => {
     const state = get();
     const boardId = state.activeBoardId;
     const current = state.graphs[boardId];
@@ -1969,7 +2006,9 @@ export const useGraphStore = create<GraphState>((set, get) => ({
 
     // Prune edges attached to ports that disappeared after a recipe/mode switch
     const portLayoutChanged =
-      patch.recipeId !== undefined || patch.labMode !== undefined;
+      patch.recipeId !== undefined ||
+      patch.labMode !== undefined ||
+      patch.receiverMode !== undefined;
     const nextEdges = portLayoutChanged
       ? current.edges.filter((e) => {
           if (e.target === nodeId && !validInIds.has(e.targetHandle ?? 'in-0')) {
@@ -1993,11 +2032,68 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           edges: nextEdges,
         },
       },
-      historyByBoard: options?.skipHistory
-        ? s.historyByBoard
-        : withPushedHistory(s.historyByBoard, boardId, current),
       revision: s.revision + 1,
     }));
+  },
+
+  upgradeNodeBuilding: (nodeId, targetBuildingId, dataPatch) => {
+    const state = get();
+    const boardId = state.activeBoardId;
+    const current = state.graphs[boardId];
+    if (!current) return false;
+
+    const target = current.nodes.find((n) => n.id === nodeId);
+    if (!target) return false;
+
+    const oldId = target.data.buildingId;
+    const oldDef = BUILDINGS_BY_ID[oldId];
+    const nextDef = BUILDINGS_BY_ID[targetBuildingId];
+    if (!oldDef || !nextDef) return false;
+
+    let nextLabel = target.data.label;
+    if (nextLabel === oldDef.name) {
+      nextLabel = nextDef.name;
+    } else if (
+      nextLabel.startsWith(`${oldDef.name} #`) &&
+      /^\d+$/.test(nextLabel.slice(oldDef.name.length + 2))
+    ) {
+      nextLabel = `${nextDef.name}${nextLabel.slice(oldDef.name.length)}`;
+    }
+
+    const nextData: FactoryNodeData = {
+      ...target.data,
+      ...dataPatch,
+      buildingId: targetBuildingId,
+      label: dataPatch?.label ?? nextLabel,
+    };
+
+    const nextPorts = getNodePorts(nextData);
+    const validInIds = new Set(nextPorts.inputs.map((p) => p.id));
+    const validOutIds = new Set(nextPorts.outputs.map((p) => p.id));
+    const nextEdges = current.edges.filter((e) => {
+      if (e.target === nodeId && !validInIds.has(e.targetHandle ?? 'in-0')) {
+        return false;
+      }
+      if (e.source === nodeId && !validOutIds.has(e.sourceHandle ?? 'out-0')) {
+        return false;
+      }
+      return true;
+    });
+
+    set((s) => ({
+      graphs: {
+        ...s.graphs,
+        [boardId]: {
+          ...current,
+          nodes: current.nodes.map((n) =>
+            n.id === nodeId ? { ...n, data: nextData } : n,
+          ),
+          edges: nextEdges,
+        },
+      },
+      revision: s.revision + 1,
+    }));
+    return true;
   },
 
   updateEdgeBeltTier: (edgeId, beltTier, nextPaidCost) => {
@@ -2025,7 +2121,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           ),
         },
       },
-      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       revision: s.revision + 1,
     }));
   },
@@ -2225,7 +2320,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           edges: [...unaffectedEdges, ...rewiredIncoming, ...rewiredOutgoing],
         },
       },
-      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       savedBlueprints: [...s.savedBlueprints, structuredClone(spec)],
       selectedNodeId: bpNode.id,
       selectedEdgeId: null,
@@ -2332,7 +2426,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           edges: [...rewiredExternalEdges, ...restoredInternalEdges],
         },
       },
-      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       selectedNodeId: restoredNodes[0]?.id ?? null,
       selectedEdgeId: null,
       revision: s.revision + 1,
@@ -2374,7 +2467,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           edges: [],
         },
       },
-      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       selectedNodeId: null,
       selectedEdgeId: null,
       revision: s.revision + 1,
