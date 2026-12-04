@@ -2579,14 +2579,20 @@ export async function exportWorkspaceJsonNow(): Promise<boolean> {
 }
 
 let logoutFlushInFlight: Promise<void> | null = null;
-let lastLogoutFlushAt = 0;
+let logoutAlreadyFlushed = false;
+
+useAuthStore.subscribe((state, prev) => {
+  if (state.status === 'authenticated' && prev.status !== 'authenticated') {
+    logoutAlreadyFlushed = false;
+  }
+});
 
 export async function flushCloudSaveBeforeLogout(): Promise<void> {
   if (logoutFlushInFlight) {
     await logoutFlushInFlight;
     return;
   }
-  if (Date.now() - lastLogoutFlushAt < 1500) {
+  if (logoutAlreadyFlushed) {
     return;
   }
 
@@ -2597,6 +2603,7 @@ export async function flushCloudSaveBeforeLogout(): Promise<void> {
         await syncSaveToCloudNow(true).catch(() => false);
       }
     } finally {
+      logoutAlreadyFlushed = true;
       graphClipboard = null;
       try {
         if (typeof window !== 'undefined' && window.localStorage) {
@@ -2610,7 +2617,6 @@ export async function flushCloudSaveBeforeLogout(): Promise<void> {
       });
       useRuntimeStore.getState().resetRuntime();
       engineClient.setLastKnownEngineState(null);
-      lastLogoutFlushAt = Date.now();
       logoutFlushInFlight = null;
     }
   })();
