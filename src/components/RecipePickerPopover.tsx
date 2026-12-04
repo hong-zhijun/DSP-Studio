@@ -53,7 +53,7 @@ export function RecipePickerPopover({
         type="button"
         disabled={disabled}
         className={cn(
-          'nodrag nopan flex w-full cursor-pointer items-center justify-between gap-1 rounded-[2px] border border-subtle bg-cell px-1.5 py-[2px] text-[11px] font-semibold leading-tight text-fg-primary transition-colors hover:border-teal hover:bg-hover',
+          'nodrag nopan flex w-full cursor-pointer items-center justify-between gap-1 rounded-[2px] border border-subtle bg-cell px-1.5 py-[3px] text-[12px] font-semibold leading-tight text-fg-primary transition-colors hover:border-teal hover:bg-hover',
           disabled && 'cursor-not-allowed opacity-55',
         )}
       >
@@ -66,7 +66,7 @@ export function RecipePickerPopover({
         disabled={disabled}
         aria-label="选择生产配方"
         className={cn(
-          'inline-flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-[3px] border border-strong bg-cell px-2 text-[11.5px] font-semibold text-fg-primary transition-colors hover:border-teal hover:bg-hover focus:outline-none focus:ring-1 focus:ring-teal',
+          'inline-flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-[3px] border border-strong bg-cell px-2.5 text-[13px] font-semibold text-fg-primary transition-colors hover:border-teal hover:bg-hover focus:outline-none focus:ring-1 focus:ring-teal',
           disabled && 'cursor-not-allowed opacity-50',
         )}
       >
@@ -151,7 +151,7 @@ export function RecipePickerPopover({
                   </div>
                   <span
                     className={cn(
-                      'truncate text-[12px] font-bold',
+                      'truncate text-[13px] font-bold',
                       isSelected ? 'text-teal' : 'text-fg-primary',
                     )}
                   >
@@ -175,7 +175,7 @@ export function RecipePickerPopover({
               </div>
 
               {/* Card Row 2: Materials (Inputs) -> Results (Outputs) */}
-              <div className="mt-1.5 flex flex-wrap items-center gap-1 rounded-[2px] border border-subtle bg-base px-1.5 py-1 text-[11px] tabular-nums">
+              <div className="mt-1.5 flex flex-wrap items-center gap-1 rounded-[2px] border border-subtle bg-base px-1.5 py-1 text-[12px] tabular-nums">
                 <div className="flex flex-wrap items-center gap-1">
                   {recipe.inputs.map((slot, idx) => {
                     const inp = ITEMS_BY_ID[slot.itemId];

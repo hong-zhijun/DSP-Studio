@@ -96,6 +96,15 @@ export interface TechProgressEntry {
   energy_matrix: number;
 }
 
+export interface ManualCraftJob {
+  id: string;
+  recipeId: RecipeId;
+  totalCount: number;
+  completedCount: number;
+  progressSec: number;
+  durationSec: number;
+}
+
 export interface GlobalTelemetryMetrics {
   nodeCount: number;
   edgeCount: number;
@@ -109,6 +118,8 @@ export interface GlobalTelemetryMetrics {
   blueRatePerMin: number;
   redRatePerMin: number;
   materials: MaterialPool;
+  warehouse: Partial<Record<ItemId, number>>;
+  craftQueue: ManualCraftJob[];
   unlockedTechIds: TechId[];
   activeTechId: TechId | null;
   techProgress: Record<string, TechProgressEntry>;
@@ -140,6 +151,8 @@ export interface EngineStateSnapshot {
   savedAtMs: number;
   speed: number;
   materials: MaterialPool;
+  warehouse?: Partial<Record<ItemId, number>>;
+  craftQueue?: ManualCraftJob[];
   unlockedTechIds: TechId[];
   activeTechId: TechId | null;
   techProgress: Record<string, TechProgressEntry>;
@@ -180,6 +193,20 @@ export type EngineCommand =
   | {
       type: 'ADJUST_MATERIALS';
       deltas: Partial<Record<BuildingMaterialId, number>>;
+    }
+  | {
+      type: 'HAND_MINE';
+      itemId: ItemId;
+      amount: number;
+    }
+  | {
+      type: 'ENQUEUE_CRAFT';
+      recipeId: RecipeId;
+      count: number;
+    }
+  | {
+      type: 'CANCEL_CRAFT';
+      jobId: string;
     }
   | {
       type: 'STEP_OFFLINE';

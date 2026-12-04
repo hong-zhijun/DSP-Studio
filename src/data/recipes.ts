@@ -40,10 +40,12 @@ export interface RecipeDef {
   durationSec: number;
   inputs: RecipeSlot[];
   outputs: RecipeSlot[];
+  /** Whether this recipe can be hand-crafted in the Warehouse Replicator (DSP rules) */
+  handCraftable?: boolean;
 }
 
 export const RECIPES_LIST: RecipeDef[] = [
-  // 1. Arc Smelter (6)
+  // 1. Arc Smelter (6) — all hand-craftable
   {
     id: 'smelt_iron_ingot',
     name: '铁块冶炼',
@@ -51,6 +53,7 @@ export const RECIPES_LIST: RecipeDef[] = [
     durationSec: 2.0,
     inputs: [{ itemId: 'iron_ore', amount: 1 }],
     outputs: [{ itemId: 'iron_ingot', amount: 1 }],
+    handCraftable: true,
   },
   {
     id: 'smelt_magnet',
@@ -59,6 +62,7 @@ export const RECIPES_LIST: RecipeDef[] = [
     durationSec: 3.0,
     inputs: [{ itemId: 'iron_ore', amount: 1 }],
     outputs: [{ itemId: 'magnet', amount: 1 }],
+    handCraftable: true,
   },
   {
     id: 'smelt_copper_ingot',
@@ -67,6 +71,7 @@ export const RECIPES_LIST: RecipeDef[] = [
     durationSec: 2.0,
     inputs: [{ itemId: 'copper_ore', amount: 1 }],
     outputs: [{ itemId: 'copper_ingot', amount: 1 }],
+    handCraftable: true,
   },
   {
     id: 'smelt_stone_brick',
@@ -75,6 +80,7 @@ export const RECIPES_LIST: RecipeDef[] = [
     durationSec: 2.0,
     inputs: [{ itemId: 'stone_ore', amount: 1 }],
     outputs: [{ itemId: 'stone_brick', amount: 1 }],
+    handCraftable: true,
   },
   {
     id: 'smelt_glass',
@@ -83,6 +89,7 @@ export const RECIPES_LIST: RecipeDef[] = [
     durationSec: 4.0,
     inputs: [{ itemId: 'stone_ore', amount: 2 }],
     outputs: [{ itemId: 'glass', amount: 1 }],
+    handCraftable: true,
   },
   {
     id: 'smelt_graphite',
@@ -91,9 +98,10 @@ export const RECIPES_LIST: RecipeDef[] = [
     durationSec: 4.0,
     inputs: [{ itemId: 'coal_ore', amount: 2 }],
     outputs: [{ itemId: 'energetic_graphite', amount: 1 }],
+    handCraftable: true,
   },
 
-  // 2. Assembler Mk.I / Mk.II (6)
+  // 2. Assembler Mk.I / Mk.II (6) — all hand-craftable
   {
     id: 'craft_gear',
     name: '齿轮加工',
@@ -101,6 +109,7 @@ export const RECIPES_LIST: RecipeDef[] = [
     durationSec: 2.0,
     inputs: [{ itemId: 'iron_ingot', amount: 1 }],
     outputs: [{ itemId: 'gear', amount: 1 }],
+    handCraftable: true,
   },
   {
     id: 'craft_magnetic_coil',
@@ -112,6 +121,7 @@ export const RECIPES_LIST: RecipeDef[] = [
       { itemId: 'copper_ingot', amount: 1 },
     ],
     outputs: [{ itemId: 'magnetic_coil', amount: 2 }],
+    handCraftable: true,
   },
   {
     id: 'craft_circuit_board',
@@ -123,6 +133,7 @@ export const RECIPES_LIST: RecipeDef[] = [
       { itemId: 'copper_ingot', amount: 1 },
     ],
     outputs: [{ itemId: 'circuit_board', amount: 2 }],
+    handCraftable: true,
   },
   {
     id: 'craft_prism',
@@ -131,6 +142,7 @@ export const RECIPES_LIST: RecipeDef[] = [
     durationSec: 4.0,
     inputs: [{ itemId: 'glass', amount: 3 }],
     outputs: [{ itemId: 'prism', amount: 2 }],
+    handCraftable: true,
   },
   {
     id: 'craft_photon_combiner',
@@ -142,6 +154,7 @@ export const RECIPES_LIST: RecipeDef[] = [
       { itemId: 'circuit_board', amount: 1 },
     ],
     outputs: [{ itemId: 'photon_combiner', amount: 1 }],
+    handCraftable: true,
   },
   {
     id: 'craft_solar_sail',
@@ -153,6 +166,7 @@ export const RECIPES_LIST: RecipeDef[] = [
       { itemId: 'photon_combiner', amount: 1 },
     ],
     outputs: [{ itemId: 'solar_sail', amount: 2 }],
+    handCraftable: true,
   },
 
   // 3. Oil Refinery (2)
@@ -263,4 +277,16 @@ export function getRecipesForBuilding(buildingId: BuildingId): RecipeDef[] {
 export function getDefaultRecipeForBuilding(buildingId: BuildingId): RecipeId | undefined {
   const list = getRecipesForBuilding(buildingId);
   return list[0]?.id;
+}
+
+export function getHandCraftDurationSec(recipe: RecipeDef): number {
+  return Math.max(0.5, Number((recipe.durationSec * 0.4).toFixed(1)));
+}
+
+export function getHandCraftRecipeForItem(itemId: ItemId): RecipeDef | undefined {
+  return RECIPES_LIST.find(
+    (r) =>
+      r.handCraftable === true &&
+      r.outputs.some((slot) => slot.itemId === itemId),
+  );
 }

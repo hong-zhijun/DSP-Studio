@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   Copy,
   PackageOpen,
+  Pickaxe,
   RotateCw,
   Trash2,
 } from 'lucide-react';
@@ -29,7 +30,13 @@ import {
 } from '@/components/ui';
 import { BELT_SPECS, BELT_TIER_LIST, type BeltTier } from '@/data/belts';
 import { BUILDINGS_BY_ID } from '@/data/buildings';
-import { BUILDING_MATERIAL_IDS, ITEMS_BY_ID, ITEMS_LIST, type ItemId } from '@/data/items';
+import {
+  BUILDING_MATERIAL_IDS,
+  ITEMS_BY_ID,
+  ITEMS_LIST,
+  SOLID_ORE_IDS,
+  type ItemId,
+} from '@/data/items';
 import { getNodePorts } from '@/data/ports';
 import { RECIPES_BY_ID, getRecipesForBuilding } from '@/data/recipes';
 import {
@@ -40,6 +47,7 @@ import {
 } from '@/data/techTree';
 import {
   demolishNodeWithRefund,
+  handMineResource,
   tryChangeNodeStackCount,
   tryDuplicateNode,
 } from '@/services/factoryActions';
@@ -332,10 +340,10 @@ function SelectedNodeInspector({
           fallbackTone={buildingDef.accent}
         />
         <div className="min-w-0 flex-1">
-          <div className="truncate text-[12px] font-bold text-fg-primary">
+          <div className="truncate text-[13.5px] font-bold text-fg-primary">
             {buildingDef.name}
           </div>
-          <div className="text-[10px] text-fg-muted">
+          <div className="text-[11.5px] text-fg-muted">
             {formatPower(runtime?.powerKw ?? buildingDef.powerKw * data.stackCount)}
           </div>
         </div>
@@ -354,7 +362,7 @@ function SelectedNodeInspector({
 
       {/* Node Name */}
       <div className="space-y-1">
-        <span className="text-[10.5px] text-fg-muted">节点名称</span>
+        <span className="text-[12px] text-fg-muted">节点名称</span>
         <AppInput
           value={data.label}
           disabled={isVisitor}
@@ -365,7 +373,7 @@ function SelectedNodeInspector({
       {/* Port Flow Rotation Control */}
       {canRotate ? (
         <div className="space-y-1">
-          <div className="flex items-center justify-between text-[10.5px]">
+          <div className="flex items-center justify-between text-[12px]">
             <span className="text-fg-muted">端口流向朝向</span>
             <button
               type="button"
@@ -401,14 +409,38 @@ function SelectedNodeInspector({
         </div>
       ) : null}
 
-      {/* Landing Pod Material Recycling Info */}
+      {/* Ore Vein Hand-Mining Action */}
+      {data.buildingId === 'ore_vein' &&
+      data.veinResource &&
+      SOLID_ORE_IDS.includes(data.veinResource) ? (
+        <div className="space-y-1.5 rounded-[3px] border border-teal/40 bg-teal-soft p-2">
+          <div className="text-[12px] font-semibold text-teal">
+            矿脉手动采集
+          </div>
+          <p className="text-[11.5px] leading-relaxed text-fg-secondary">
+            前期可直接手动采集 {ITEMS_BY_ID[data.veinResource].name} 进入全局材料仓库，用于仓库内手搓基础建材。
+          </p>
+          <AppButton
+            size="sm"
+            variant="primary"
+            disabled={isVisitor}
+            onClick={() => handMineResource(data.veinResource!, 5)}
+            className="w-full"
+          >
+            <Pickaxe className="h-3.5 w-3.5" />
+            <span>手动采集 {ITEMS_BY_ID[data.veinResource].name} +5</span>
+          </AppButton>
+        </div>
+      ) : null}
+
+      {/* Landing Pod Warehouse Intake Info */}
       {data.buildingId === 'landing_pod' ? (
         <div className="space-y-1 rounded-[3px] border border-teal/40 bg-teal-soft p-2">
-          <div className="text-[10.5px] font-semibold text-teal">
-            着陆舱建材回收
+          <div className="text-[12px] font-semibold text-teal">
+            着陆舱仓库入口
           </div>
-          <p className="text-[10.5px] leading-relaxed text-fg-secondary">
-            将铁块、铜块、石材、齿轮、磁线圈或电路板连入着陆舱入口，即可持续自动补充工程建材库。
+          <p className="text-[11.5px] leading-relaxed text-fg-secondary">
+            将任意产线物料连入着陆舱入口，即可直接汇入全局材料仓库，供建造设施与手搓合成使用。
           </p>
         </div>
       ) : null}
@@ -442,7 +474,7 @@ function SelectedNodeInspector({
       {buildingRecipes.length > 0 &&
       !(data.buildingId === 'matrix_lab' && data.labMode === 'research') ? (
         <div className="space-y-1.5">
-          <span className="text-[10.5px] text-fg-muted">生产配方</span>
+          <span className="text-[12px] text-fg-muted">生产配方</span>
           <RecipePickerPopover
             recipes={buildingRecipes}
             activeRecipeId={data.recipeId ?? buildingRecipes[0]?.id}
@@ -556,18 +588,10 @@ function SelectedNodeInspector({
         </div>
       ) : null}
 
-      {/* Storage Material Sync Switch */}
+      {/* Storage Unified Warehouse Info */}
       {data.buildingId === 'storage_mk1' ? (
-        <div className="flex items-center justify-between border-t border-subtle pt-2">
-          <span className="text-[11px] text-fg-secondary">同步供入全局建材库</span>
-          <AppSwitch
-            checked={data.storageSyncMaterials === true}
-            disabled={isVisitor}
-            onCheckedChange={(checked) =>
-              updateNodeData(nodeId, { storageSyncMaterials: checked })
-            }
-            label={data.storageSyncMaterials === true ? 'SYNC' : 'LOCAL'}
-          />
+        <div className="rounded-[3px] border border-teal/35 bg-teal-soft px-2.5 py-2 text-[11.5px] leading-relaxed text-fg-secondary">
+          存入本储物仓的所有物料已自动并入<strong className="text-teal">全局材料仓库</strong>，可直接用于建造与手搓，同时右口仍可继续供给下游产线。
         </div>
       ) : null}
 
@@ -813,7 +837,7 @@ export function RightTelemetrySidebar() {
   const satPct = Math.round(global.powerSatisfaction * 100);
 
   return (
-    <aside className="flex h-full w-[286px] shrink-0 flex-col gap-3 overflow-y-auto border-l border-subtle bg-panel p-3">
+    <aside className="flex h-full w-[306px] shrink-0 flex-col gap-3 overflow-y-auto border-l border-subtle bg-panel p-3">
       {/* Module 1: Dyson Swarm Telemetry */}
       <ModuleBox
         title="DYSON SHELL // 戴森球遥测"
@@ -915,22 +939,22 @@ export function RightTelemetrySidebar() {
 
             {/* Building Materials Summary */}
             <div className="space-y-1 border-t border-subtle pt-1.5">
-              <div className="text-[10px] font-semibold text-fg-muted">
-                工程建材库
+              <div className="text-[11.5px] font-semibold text-fg-muted">
+                核心工程建材
               </div>
-              <div className="grid grid-cols-2 gap-1">
+              <div className="grid grid-cols-2 gap-1.5">
                 {BUILDING_MATERIAL_IDS.map((mId) => {
                   const item = ITEMS_BY_ID[mId];
                   return (
                     <div
                       key={mId}
-                      className="flex items-center justify-between rounded-[2px] border border-subtle bg-panel px-1.5 py-0.5 text-[10.5px] tabular-nums"
+                      className="flex items-center justify-between rounded-[2px] border border-subtle bg-panel px-2 py-1 text-[12px] tabular-nums"
                     >
-                      <span className="inline-flex items-center gap-1 text-fg-secondary">
+                      <span className="inline-flex items-center gap-1.5 text-fg-secondary">
                         <GameIcon
                           kind="item"
                           id={mId}
-                          size={12}
+                          size={14}
                           fallbackCode={item.shortCode}
                           fallbackTone={item.tone}
                         />

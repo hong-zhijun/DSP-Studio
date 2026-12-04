@@ -36,8 +36,8 @@ export function AppDrawer({
             widthClassName,
           )}
         >
-          <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-subtle bg-header px-3.5">
-            <DialogPrimitive.Title className="truncate text-[13px] font-bold tracking-wide text-fg-primary">
+          <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-subtle bg-header px-3.5">
+            <DialogPrimitive.Title className="truncate text-[14.5px] font-bold tracking-wide text-fg-primary">
               {title}
               {subtitle ? (
                 <span className="ml-1.5 font-normal text-fg-secondary">
@@ -56,7 +56,7 @@ export function AppDrawer({
             </DialogPrimitive.Close>
           </header>
 
-          <div className="flex-1 overflow-y-auto p-3.5 text-[12px]">
+          <div className="flex-1 overflow-y-auto p-3.5 text-[13px]">
             {children}
           </div>
 

@@ -8,15 +8,19 @@ import { BUILDINGS_BY_ID } from '@/data/buildings';
 import {
   BUILDING_MATERIAL_IDS,
   ITEMS_BY_ID,
+  ITEMS_LIST,
   SOLID_ORE_IDS,
   STARTER_MATERIALS,
-  isBuildingMaterial,
   isThermalFuel,
   type BuildingMaterialId,
   type ItemId,
   type MaterialPool,
 } from '@/data/items';
-import { RECIPES_BY_ID } from '@/data/recipes';
+import {
+  RECIPES_BY_ID,
+  getHandCraftDurationSec,
+  type RecipeId,
+} from '@/data/recipes';
 import {
   INITIAL_UNLOCKED_TECHS,
   TECH_BY_ID,
@@ -33,6 +37,7 @@ import type {
   EngineNodeStatus,
   EngineStateSnapshot,
   EngineTelemetrySnapshot,
+  ManualCraftJob,
   NodeRuntimeMetrics,
   PortBufferSnapshot,
   SerializedNodeState,
@@ -92,7 +97,7 @@ const STORAGE_CAPACITY_PER_STACK = 2000;
 const EJECTOR_MAX_PER_MIN = 10;
 const RESEARCH_RATE_PER_LAYER_PER_SEC = 0.2; // 12 matrices/min per layer
 
-function cloneStarterMaterials(): MaterialPool {
+function cloneStarterWarehouse(): Partial<Record<ItemId, number>> {
   return { ...STARTER_MATERIALS };
 }
 
@@ -286,7 +291,9 @@ export class FixedTimestepEngine {
   private edgeStates = new Map<string, EdgeSimState>();
 
   // Persistent game progression state
-  private materials: MaterialPool = cloneStarterMaterials();
+  private warehouse: Partial<Record<ItemId, number>> = cloneStarterWarehouse();
+  private craftQueue: ManualCraftJob[] = [];
+  private craftJobSeq = 1;
   private unlockedTechIds: TechId[] = [...INITIAL_UNLOCKED_TECHS];
   private activeTechId: TechId | null = 'thermal_power';
   private techProgress: Record<string, TechProgressEntry> = {};
@@ -333,12 +340,53 @@ export class FixedTimestepEngine {
           ? this.sanitizeSpeed(speedOverride)
           : this.sanitizeSpeed(engineState.speed ?? 1);
 
-      this.materials = cloneStarterMaterials();
+      this.warehouse = cloneStarterWarehouse();
       if (engineState.materials) {
         for (const key of BUILDING_MATERIAL_IDS) {
           const val = engineState.materials[key];
           if (typeof val === 'number' && Number.isFinite(val)) {
-            this.materials[key] = Math.max(0, val);
+            this.warehouse[key] = Math.max(0, val);
+          }
+        }
+      }
+      if (engineState.warehouse && typeof engineState.warehouse === 'object') {
+        for (const [rawId, val] of Object.entries(engineState.warehouse)) {
+          const itemId = rawId as ItemId;
+          if (
+            ITEMS_BY_ID[itemId] &&
+            typeof val === 'number' &&
+            Number.isFinite(val) &&
+            val >= 0
+          ) {
+            this.warehouse[itemId] = val;
+          }
+        }
+      }
+
+      this.craftQueue = [];
+      if (Array.isArray(engineState.craftQueue)) {
+        for (const job of engineState.craftQueue) {
+          if (
+            job &&
+            typeof job.id === 'string' &&
+            RECIPES_BY_ID[job.recipeId]?.handCraftable === true &&
+            Number.isFinite(job.totalCount) &&
+            job.totalCount > 0
+          ) {
+            const total = Math.max(1, Math.floor(job.totalCount));
+            const completed = Math.max(0, Math.min(total - 1, Math.floor(job.completedCount || 0)));
+            const dur = Math.max(
+              0.2,
+              Number(job.durationSec) || getHandCraftDurationSec(RECIPES_BY_ID[job.recipeId]),
+            );
+            this.craftQueue.push({
+              id: job.id,
+              recipeId: job.recipeId,
+              totalCount: total,
+              completedCount: completed,
+              progressSec: Math.max(0, Math.min(dur, Number(job.progressSec) || 0)),
+              durationSec: dur,
+            });
           }
         }
       }
@@ -380,7 +428,8 @@ export class FixedTimestepEngine {
     } else {
       this.tickCount = 0;
       this.simTimeSec = 0;
-      this.materials = cloneStarterMaterials();
+      this.warehouse = cloneStarterWarehouse();
+      this.craftQueue = [];
       this.unlockedTechIds = [...INITIAL_UNLOCKED_TECHS];
       this.activeTechId = 'thermal_power';
       this.techProgress = {};
@@ -426,13 +475,9 @@ export class FixedTimestepEngine {
       }
     }
 
-    if (engineState && nowMs !== undefined && engineState.savedAtMs > 0) {
-      const deltaMs = nowMs - engineState.savedAtMs;
-      if (deltaMs > 1000 && this.speed > 0) {
-        return this.settleOfflineDelta(deltaMs);
-      }
-    }
-
+    // Offline production is disabled: closing the tab halts production and
+    // reopening resumes from the exact saved state without settling elapsed time.
+    void nowMs;
     return null;
   }
 
@@ -585,13 +630,176 @@ export class FixedTimestepEngine {
     }
   }
 
+  private getStorageTotalForItem(itemId: ItemId): number {
+    let sum = 0;
+    for (const node of this.simNodes.values()) {
+      if (node.buildingId !== 'storage_mk1') continue;
+      const st = this.nodeStates.get(node.id);
+      const qty = st?.storage[itemId];
+      if (typeof qty === 'number' && qty > 0) {
+        sum += qty;
+      }
+    }
+    return sum;
+  }
+
+  private getUnifiedItemStock(itemId: ItemId): number {
+    return (this.warehouse[itemId] ?? 0) + this.getStorageTotalForItem(itemId);
+  }
+
+  private consumeFromUnifiedWarehouse(itemId: ItemId, amount: number): void {
+    if (amount <= 0) return;
+    let remaining = amount;
+
+    const direct = this.warehouse[itemId] ?? 0;
+    if (direct > 0) {
+      const take = Math.min(direct, remaining);
+      const left = direct - take;
+      this.warehouse[itemId] = left <= 0.00001 ? 0 : left;
+      remaining -= take;
+    }
+
+    if (remaining <= 0.00001) return;
+
+    for (const node of this.simNodes.values()) {
+      if (remaining <= 0.00001) break;
+      if (node.buildingId !== 'storage_mk1') continue;
+      const st = this.nodeStates.get(node.id);
+      const stored = st?.storage[itemId] ?? 0;
+      if (st && stored > 0.00001) {
+        const take = Math.min(stored, remaining);
+        const left = stored - take;
+        if (left <= 0.00001) {
+          delete st.storage[itemId];
+        } else {
+          st.storage[itemId] = left;
+        }
+        remaining -= take;
+      }
+    }
+  }
+
   adjustMaterials(deltas: Partial<Record<BuildingMaterialId, number>>): void {
     for (const key of BUILDING_MATERIAL_IDS) {
       const delta = deltas[key];
       if (typeof delta === 'number' && Number.isFinite(delta)) {
-        this.materials[key] = Math.max(0, this.materials[key] + delta);
+        if (delta < 0) {
+          this.consumeFromUnifiedWarehouse(key, Math.abs(delta));
+        } else if (delta > 0) {
+          this.warehouse[key] = (this.warehouse[key] ?? 0) + delta;
+        }
       }
     }
+  }
+
+  handMine(itemId: ItemId, amount: number): boolean {
+    if (!SOLID_ORE_IDS.includes(itemId)) return false;
+    if (!Number.isFinite(amount) || amount <= 0) return false;
+    const clamped = Math.min(50, Math.floor(amount));
+    if (clamped <= 0) return false;
+    this.warehouse[itemId] = (this.warehouse[itemId] ?? 0) + clamped;
+    return true;
+  }
+
+  enqueueCraft(recipeId: RecipeId, rawCount: number): boolean {
+    const recipe = RECIPES_BY_ID[recipeId];
+    if (!recipe || recipe.handCraftable !== true) return false;
+
+    const unlocked = getUnlockedRecipes(this.unlockedTechIds);
+    if (!unlocked.has(recipeId)) return false;
+
+    const count = Math.max(1, Math.min(100, Math.floor(rawCount || 1)));
+
+    // Verify all inputs are available in the unified warehouse
+    for (const slot of recipe.inputs) {
+      const need = slot.amount * count;
+      if (this.getUnifiedItemStock(slot.itemId) + 0.00001 < need) {
+        return false;
+      }
+    }
+
+    // Reserve inputs immediately
+    for (const slot of recipe.inputs) {
+      this.consumeFromUnifiedWarehouse(slot.itemId, slot.amount * count);
+    }
+
+    const durationSec = getHandCraftDurationSec(recipe);
+    const tail = this.craftQueue[this.craftQueue.length - 1];
+    if (tail && tail.recipeId === recipeId) {
+      tail.totalCount += count;
+    } else {
+      this.craftJobSeq += 1;
+      this.craftQueue.push({
+        id: `craft-${this.craftJobSeq}`,
+        recipeId,
+        totalCount: count,
+        completedCount: 0,
+        progressSec: 0,
+        durationSec,
+      });
+    }
+    return true;
+  }
+
+  cancelCraft(jobId: string): boolean {
+    const idx = this.craftQueue.findIndex((j) => j.id === jobId);
+    if (idx === -1) return false;
+    const [removed] = this.craftQueue.splice(idx, 1);
+    const recipe = RECIPES_BY_ID[removed.recipeId];
+    const remaining = Math.max(0, removed.totalCount - removed.completedCount);
+    if (recipe && remaining > 0) {
+      for (const slot of recipe.inputs) {
+        this.warehouse[slot.itemId] =
+          (this.warehouse[slot.itemId] ?? 0) + slot.amount * remaining;
+      }
+    }
+    return true;
+  }
+
+  private stepCraftQueue(dtSec: number): void {
+    let remainingDt = dtSec;
+    while (this.craftQueue.length > 0 && remainingDt > 0) {
+      const head = this.craftQueue[0];
+      const recipe = RECIPES_BY_ID[head.recipeId];
+      if (!recipe) {
+        this.craftQueue.shift();
+        continue;
+      }
+
+      const needSec = Math.max(0.001, head.durationSec - head.progressSec);
+      if (remainingDt >= needSec) {
+        remainingDt -= needSec;
+        head.completedCount += 1;
+        head.progressSec = 0;
+
+        for (const outSlot of recipe.outputs) {
+          this.warehouse[outSlot.itemId] =
+            (this.warehouse[outSlot.itemId] ?? 0) + outSlot.amount;
+        }
+
+        if (head.completedCount >= head.totalCount) {
+          this.craftQueue.shift();
+        }
+      } else {
+        head.progressSec += remainingDt;
+        remainingDt = 0;
+      }
+    }
+  }
+
+  getCraftQueue(): ManualCraftJob[] {
+    return this.craftQueue.map((j) => ({ ...j }));
+  }
+
+  getWarehouseTotals(): Partial<Record<ItemId, number>> {
+    const totals: Partial<Record<ItemId, number>> = {};
+    for (const item of ITEMS_LIST) {
+      const qty = Math.floor(this.getUnifiedItemStock(item.id));
+      if (qty > 0) {
+        totals[item.id] = qty;
+      }
+    }
+    return totals;
   }
 
   drainTechUnlockNotices(): TechUnlockedNotice[] {
@@ -614,7 +822,11 @@ export class FixedTimestepEngine {
   }
 
   getMaterials(): MaterialPool {
-    return { ...this.materials };
+    const out = {} as MaterialPool;
+    for (const key of BUILDING_MATERIAL_IDS) {
+      out[key] = this.getUnifiedItemStock(key);
+    }
+    return out;
   }
 
   getUnlockedTechIds(): TechId[] {
@@ -823,8 +1035,10 @@ export class FixedTimestepEngine {
     const eta = this.powerSatisfaction;
 
     // ---------------------------------------------------------
-    // Stage 2: Splitter routing & Storage material sync
+    // Stage 2: Splitter routing & Manual Craft Queue
     // ---------------------------------------------------------
+    this.stepCraftQueue(dtSec);
+
     for (const node of this.simNodes.values()) {
       if (!node.enabled) continue;
       const state = this.nodeStates.get(node.id);
@@ -832,8 +1046,6 @@ export class FixedTimestepEngine {
 
       if (node.buildingId === 'splitter') {
         this.stepSplitter(node, state, dtSec, emaAlpha);
-      } else if (node.buildingId === 'storage_mk1') {
-        this.stepStorageSync(node, state);
       }
     }
 
@@ -1013,7 +1225,7 @@ export class FixedTimestepEngine {
 
         case 'storage_mk1': {
           const total = getStorageTotal(state.storage);
-          state.status = node.storageSyncMaterials === true ? 'SYNC' : total > 0 ? 'RUN' : 'IDLE';
+          state.status = total > 0 ? 'RUN' : 'IDLE';
           break;
         }
 
@@ -1137,26 +1349,6 @@ export class FixedTimestepEngine {
       state.status = 'SYNC';
     } else {
       state.status = 'IDLE';
-    }
-  }
-
-  private stepStorageSync(node: InternalSimNode, state: NodeSimState): void {
-    if (node.storageSyncMaterials !== true) return;
-    const outgoing = this.outgoingEdgesBySource.get(node.id) ?? [];
-    const cap = STORAGE_CAPACITY_PER_STACK * Math.max(1, node.stackCount);
-    const keepThreshold = outgoing.length > 0 ? cap * 0.4 : 0;
-
-    for (const matId of BUILDING_MATERIAL_IDS) {
-      const stored = state.storage[matId] ?? 0;
-      if (stored > keepThreshold + 0.001) {
-        const transfer = stored - keepThreshold;
-        this.materials[matId] += transfer;
-        if (keepThreshold <= 0) {
-          delete state.storage[matId];
-        } else {
-          state.storage[matId] = keepThreshold;
-        }
-      }
     }
   }
 
@@ -1423,6 +1615,16 @@ export class FixedTimestepEngine {
         totalTaken += take;
       }
     }
+    if (remaining > 0.00001) {
+      const inWarehouse = this.warehouse[itemId] ?? 0;
+      if (inWarehouse > 0.00001) {
+        const take = Math.min(inWarehouse, remaining);
+        const left = inWarehouse - take;
+        this.warehouse[itemId] = left <= 0.00001 ? 0 : left;
+        remaining -= take;
+        totalTaken += take;
+      }
+    }
     return totalTaken;
   }
 
@@ -1434,7 +1636,7 @@ export class FixedTimestepEngine {
   ): boolean {
     switch (tgt.buildingId) {
       case 'landing_pod':
-        return isBuildingMaterial(itemId);
+        return true;
       case 'storage_mk1': {
         const cap = STORAGE_CAPACITY_PER_STACK * Math.max(1, tgt.stackCount);
         return getStorageTotal(tgtState.storage) < cap - 0.001;
@@ -1471,7 +1673,7 @@ export class FixedTimestepEngine {
   ): number {
     switch (tgt.buildingId) {
       case 'landing_pod':
-        return isBuildingMaterial(itemId) ? 999 : 0;
+        return 999;
       case 'storage_mk1': {
         const cap = STORAGE_CAPACITY_PER_STACK * Math.max(1, tgt.stackCount);
         return Math.max(0, cap - getStorageTotal(tgtState.storage));
@@ -1510,9 +1712,7 @@ export class FixedTimestepEngine {
     amount: number,
   ): void {
     if (tgt.buildingId === 'landing_pod') {
-      if (isBuildingMaterial(itemId)) {
-        this.materials[itemId] += amount;
-      }
+      this.warehouse[itemId] = (this.warehouse[itemId] ?? 0) + amount;
       return;
     }
     if (tgt.buildingId === 'storage_mk1') {
@@ -1711,8 +1911,14 @@ export class FixedTimestepEngine {
 
     const roundedMaterials = {} as MaterialPool;
     for (const key of BUILDING_MATERIAL_IDS) {
-      roundedMaterials[key] = Math.floor(this.materials[key]);
+      roundedMaterials[key] = Math.floor(this.getUnifiedItemStock(key));
     }
+
+    const unifiedWarehouse = this.getWarehouseTotals();
+    const craftQueueCopy = this.craftQueue.map((j) => ({
+      ...j,
+      progressSec: Number(j.progressSec.toFixed(2)),
+    }));
 
     const progressCopy: Record<string, TechProgressEntry> = {};
     for (const [k, v] of Object.entries(this.techProgress)) {
@@ -1744,6 +1950,8 @@ export class FixedTimestepEngine {
         blueRatePerMin: Number(this.smoothedBlueRate.toFixed(1)),
         redRatePerMin: Number(this.smoothedRedRate.toFixed(1)),
         materials: roundedMaterials,
+        warehouse: unifiedWarehouse,
+        craftQueue: craftQueueCopy,
         unlockedTechIds: [...this.unlockedTechIds],
         activeTechId: this.activeTechId,
         techProgress: progressCopy,
@@ -1795,12 +2003,29 @@ export class FixedTimestepEngine {
       };
     }
 
+    const directMaterials = {} as MaterialPool;
+    for (const key of BUILDING_MATERIAL_IDS) {
+      directMaterials[key] = Number((this.warehouse[key] ?? 0).toFixed(3));
+    }
+
+    const directWarehouse: Partial<Record<ItemId, number>> = {};
+    for (const [k, v] of Object.entries(this.warehouse)) {
+      if (typeof v === 'number' && v > 0.001) {
+        directWarehouse[k as ItemId] = Number(v.toFixed(3));
+      }
+    }
+
     return {
       tickCount: this.tickCount,
       simTimeSec: Number(this.simTimeSec.toFixed(4)),
       savedAtMs: nowMs,
       speed: this.speed,
-      materials: { ...this.materials },
+      materials: directMaterials,
+      warehouse: directWarehouse,
+      craftQueue: this.craftQueue.map((j) => ({
+        ...j,
+        progressSec: Number(j.progressSec.toFixed(3)),
+      })),
       unlockedTechIds: [...this.unlockedTechIds],
       activeTechId: this.activeTechId,
       techProgress: progressCopy,

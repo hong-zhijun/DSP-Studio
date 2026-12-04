@@ -74,6 +74,30 @@ function handleCommand(cmd: EngineCommand): void {
         });
         break;
       }
+      case 'HAND_MINE': {
+        engine.handMine(cmd.itemId, cmd.amount);
+        emit({
+          type: 'TICK_TELEMETRY',
+          telemetry: engine.getTelemetrySnapshot(),
+        });
+        break;
+      }
+      case 'ENQUEUE_CRAFT': {
+        engine.enqueueCraft(cmd.recipeId, cmd.count);
+        emit({
+          type: 'TICK_TELEMETRY',
+          telemetry: engine.getTelemetrySnapshot(),
+        });
+        break;
+      }
+      case 'CANCEL_CRAFT': {
+        engine.cancelCraft(cmd.jobId);
+        emit({
+          type: 'TICK_TELEMETRY',
+          telemetry: engine.getTelemetrySnapshot(),
+        });
+        break;
+      }
       case 'STEP_OFFLINE': {
         engine.settleOfflineDelta(cmd.elapsedMs);
         flushTechNotices();
@@ -114,17 +138,13 @@ self.onmessage = (event: MessageEvent<EngineCommand>) => {
   handleCommand(event.data);
 };
 
-// Fixed-rate worker scheduler with offline gap detection
+// Fixed-rate worker scheduler (no offline catch-up on timer/suspension gaps)
 setInterval(() => {
   const now = performance.now();
   const deltaMs = now - lastFrameMs;
   lastFrameMs = now;
 
-  if (deltaMs > 1000) {
-    engine.settleOfflineDelta(deltaMs);
-  } else {
-    engine.advanceRealTime(deltaMs, () => performance.now());
-  }
+  engine.advanceRealTime(deltaMs, () => performance.now());
 
   flushTechNotices();
 

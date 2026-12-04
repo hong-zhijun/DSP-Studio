@@ -1,7 +1,20 @@
 import { toast } from '@/components/ui';
 import { BUILDINGS_BY_ID, type BuildingId } from '@/data/buildings';
-import { ITEMS_BY_ID, type BuildingMaterialId } from '@/data/items';
-import { getMaxStackCount, getRequiredTechForBuilding, getUnlockedBuildings, type TechId } from '@/data/techTree';
+import {
+  ITEMS_BY_ID,
+  SOLID_ORE_IDS,
+  type BuildingMaterialId,
+  type ItemId,
+} from '@/data/items';
+import { RECIPES_BY_ID, type RecipeId } from '@/data/recipes';
+import {
+  getMaxStackCount,
+  getRequiredTechForBuilding,
+  getRequiredTechForRecipe,
+  getUnlockedBuildings,
+  getUnlockedRecipes,
+  type TechId,
+} from '@/data/techTree';
 import { fetchNeighborSave, uploadMySave } from '@/services/api/savesApi';
 import { engineClient } from '@/services/engineClient';
 import {
@@ -63,8 +76,8 @@ export function tryPlaceBuilding(
   const def = BUILDINGS_BY_ID[buildingId];
   const afford = canAffordMaterialCost(runtimeGlobal.materials, def.buildCost, 1);
   if (!afford.ok) {
-    toast.warning('工程建材不足', {
-      description: `缺少：${formatMissingMaterials(afford.missing)}（请将产线建材接入着陆舱/储物仓补充，或拆除闲置设施退料）`,
+    toast.warning('仓库建材不足', {
+      description: `缺少：${formatMissingMaterials(afford.missing)}（可在材料仓库手搓、矿脉手采，或将产线连入储物仓/着陆舱）`,
     });
     return false;
   }
@@ -202,6 +215,71 @@ export function clearBoardWithRefund(): void {
   if (useAuthStore.getState().visitorMode.active) return;
   const refund = useGraphStore.getState().clearActiveBoard();
   applyMaterialDelta(refund);
+}
+
+export function handMineResource(itemId: ItemId, amount = 5): boolean {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式不可手动采集');
+    return false;
+  }
+  if (!SOLID_ORE_IDS.includes(itemId)) {
+    toast.warning('该流体资源需建造专用采集站获取');
+    return false;
+  }
+  useRuntimeStore
+    .getState()
+    .applyOptimisticWarehouseDelta({ [itemId]: amount });
+  engineClient.send({ type: 'HAND_MINE', itemId, amount });
+  return true;
+}
+
+export function enqueueManualCraft(recipeId: RecipeId, count = 1): boolean {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式不可手动合成');
+    return false;
+  }
+  const recipe = RECIPES_BY_ID[recipeId];
+  if (!recipe || recipe.handCraftable !== true) {
+    toast.warning('该配方不支持手搓，请搭建自动化产线生产');
+    return false;
+  }
+
+  const runtimeGlobal = useRuntimeStore.getState().global;
+  const unlockedRecipes = getUnlockedRecipes(runtimeGlobal.unlockedTechIds);
+  if (!unlockedRecipes.has(recipeId)) {
+    const reqTech = getRequiredTechForRecipe(recipeId);
+    toast.warning('配方尚未解锁', {
+      description: reqTech ? `请先研究科技：${reqTech.name}` : '请先解锁前置科技',
+    });
+    return false;
+  }
+
+  const missing: string[] = [];
+  const deltas: Partial<Record<ItemId, number>> = {};
+  for (const slot of recipe.inputs) {
+    const need = slot.amount * count;
+    const have = Math.floor(runtimeGlobal.warehouse[slot.itemId] ?? 0);
+    if (have < need) {
+      missing.push(`${ITEMS_BY_ID[slot.itemId].name}×${need - have}`);
+    }
+    deltas[slot.itemId] = (deltas[slot.itemId] ?? 0) - need;
+  }
+
+  if (missing.length > 0) {
+    toast.warning('仓库原料不足，无法手搓', {
+      description: `缺少：${missing.join('、')}`,
+    });
+    return false;
+  }
+
+  useRuntimeStore.getState().applyOptimisticWarehouseDelta(deltas);
+  engineClient.send({ type: 'ENQUEUE_CRAFT', recipeId, count });
+  return true;
+}
+
+export function cancelManualCraft(jobId: string): void {
+  if (useAuthStore.getState().visitorMode.active) return;
+  engineClient.send({ type: 'CANCEL_CRAFT', jobId });
 }
 
 export function selectActiveTech(techId: TechId | null): void {

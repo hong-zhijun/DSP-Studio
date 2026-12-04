@@ -37,7 +37,7 @@ export function AppSelect({
       <SelectPrimitive.Trigger
         aria-label={ariaLabel}
         className={cn(
-          'inline-flex h-7 w-full items-center justify-between gap-2 rounded-[3px] border border-strong bg-cell px-2.5 text-[11.5px] text-fg-primary transition-colors cursor-pointer',
+          'inline-flex h-8 w-full items-center justify-between gap-2 rounded-[3px] border border-strong bg-cell px-2.5 text-[13px] text-fg-primary transition-colors cursor-pointer',
           'hover:bg-hover hover:border-teal focus:outline-none focus:ring-1 focus:ring-teal',
           'disabled:cursor-not-allowed disabled:opacity-50',
           className,
@@ -64,7 +64,7 @@ export function AppSelect({
                 value={opt.value}
                 disabled={opt.disabled}
                 className={cn(
-                  'relative flex cursor-pointer select-none items-center justify-between gap-2 rounded-[3px] px-2 py-1.5 text-[11.5px] text-fg-primary outline-none',
+                  'relative flex cursor-pointer select-none items-center justify-between gap-2 rounded-[3px] px-2 py-1.5 text-[13px] text-fg-primary outline-none',
                   'data-[highlighted]:bg-hover data-[highlighted]:text-teal',
                   'data-[state=checked]:bg-cell data-[state=checked]:text-teal',
                   'data-[disabled]:pointer-events-none data-[disabled]:opacity-45',

@@ -17,26 +17,26 @@ export const AppInput = forwardRef<HTMLInputElement, AppInputProps>(
     return (
       <div
         className={cn(
-          'flex h-7 items-center gap-1.5 rounded-[3px] border border-subtle bg-base px-2 text-[11.5px] text-fg-primary transition-colors',
+          'flex h-8 items-center gap-1.5 rounded-[3px] border border-subtle bg-base px-2.5 text-[13px] text-fg-primary transition-colors',
           'focus-within:border-teal',
           containerClassName,
         )}
       >
         {prefix ? (
-          <span className="shrink-0 text-[10.5px] font-semibold tracking-wider text-fg-muted select-none">
+          <span className="shrink-0 text-[11.5px] font-semibold tracking-wider text-fg-muted select-none">
             {prefix}
           </span>
         ) : null}
         <input
           ref={ref}
           className={cn(
-            'min-w-0 flex-1 bg-transparent text-[11.5px] text-fg-primary placeholder:text-fg-muted focus:outline-none tabular-nums',
+            'min-w-0 flex-1 bg-transparent text-[13px] text-fg-primary placeholder:text-fg-muted focus:outline-none tabular-nums',
             className,
           )}
           {...props}
         />
         {suffix ? (
-          <span className="shrink-0 text-[10.5px] text-fg-muted">{suffix}</span>
+          <span className="shrink-0 text-[11.5px] text-fg-muted">{suffix}</span>
         ) : null}
       </div>
     );

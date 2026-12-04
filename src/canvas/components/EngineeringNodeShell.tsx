@@ -195,7 +195,7 @@ export function EngineeringNodeShell({
   return (
     <div
       className={cn(
-        'relative rounded-[4px] border border-l-[3px] bg-panel font-mono text-[11.5px] text-fg-primary shadow-panel transition-colors duration-100 select-none',
+        'relative rounded-[4px] border border-l-[3px] bg-panel font-mono text-[12.5px] text-fg-primary shadow-panel transition-colors duration-100 select-none',
         spec.widthClass,
         LEFT_ACCENT_BORDER_CLASS[stripeTone],
         locked && 'cursor-default',
@@ -234,7 +234,7 @@ export function EngineeringNodeShell({
           {/* Row 1: Title + compact lock + StateTag */}
           <div className="flex min-w-0 items-center justify-between gap-1">
             <div className="flex min-w-0 items-center gap-1">
-              <span className="truncate text-[11.5px] font-bold leading-tight text-fg-primary">
+              <span className="truncate text-[12.5px] font-bold leading-tight text-fg-primary">
                 {title}
               </span>
               {locked ? (
@@ -252,7 +252,7 @@ export function EngineeringNodeShell({
           </div>
 
           {/* Row 2: [CODE×N] + flow arrow + secondary telemetry (power / capacity) */}
-          <div className="flex min-w-0 items-center justify-between gap-1 text-[10px] leading-tight tabular-nums">
+          <div className="flex min-w-0 items-center justify-between gap-1 text-[11px] leading-tight tabular-nums">
             <span className="inline-flex shrink-0 items-center gap-1 font-semibold text-fg-secondary">
               <span>
                 [{code}

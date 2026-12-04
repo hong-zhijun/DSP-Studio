@@ -25,7 +25,7 @@ export function ModuleBox({
         className,
       )}
     >
-      <header className="mb-2 flex items-center justify-between gap-2 border-b border-subtle pb-1.5 text-[11px] font-bold tracking-wide text-fg-secondary">
+      <header className="mb-2 flex items-center justify-between gap-2 border-b border-subtle pb-1.5 text-[12px] font-bold tracking-wide text-fg-secondary">
         <span className="truncate">{title}</span>
         {status !== undefined ? (
           <div className="shrink-0 tabular-nums">{status}</div>

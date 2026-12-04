@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Copy,
   PackageOpen,
+  Pickaxe,
   Power,
   RotateCw,
   Trash2,
@@ -20,7 +21,7 @@ import {
   type AppMenuEntry,
 } from '@/components/ui';
 import { BUILDINGS_BY_ID } from '@/data/buildings';
-import { ITEMS_BY_ID, type ItemId } from '@/data/items';
+import { ITEMS_BY_ID, SOLID_ORE_IDS, type ItemId } from '@/data/items';
 import { getNodePorts } from '@/data/ports';
 import { RECIPES_BY_ID, getRecipesForBuilding } from '@/data/recipes';
 import { isFixedTerrainBuilding } from '@/data/starterPlanet';
@@ -29,6 +30,7 @@ import type { EngineNodeStatus } from '@/engine/protocol';
 import { cn } from '@/lib/cn';
 import {
   demolishNodeWithRefund,
+  handMineResource,
   tryDuplicateNode,
 } from '@/services/factoryActions';
 import {
@@ -129,6 +131,7 @@ export const FactoryNode = memo(function FactoryNode({
   const confirm = useConfirm();
   const updateNodeInternals = useUpdateNodeInternals();
   const [recipePickerOpen, setRecipePickerOpen] = useState(false);
+  const [minePulse, setMinePulse] = useState(0);
 
   const hasInputConnected = useGraphStore((s) => {
     const edges = s.graphs[s.activeBoardId]?.edges;
@@ -401,8 +404,8 @@ export const FactoryNode = memo(function FactoryNode({
     headerMeta = '2进 / 2出';
     headerMetaTone = 'blue';
   } else if (data.buildingId === 'storage_mk1') {
-    headerMeta = data.storageSyncMaterials ? 'SYNC 入库' : '本地缓冲';
-    headerMetaTone = data.storageSyncMaterials ? 'teal' : 'muted';
+    headerMeta = '全局仓库';
+    headerMetaTone = 'teal';
   } else if (
     data.buildingId === 'wind_turbine' ||
     data.buildingId === 'solar_panel'
@@ -442,35 +445,58 @@ export const FactoryNode = memo(function FactoryNode({
       );
     }
 
-    // 2. Natural Ore Vein (sm: 192px, no buffer bar)
+    // 2. Natural Ore Vein (sm: 192px, no buffer bar, solid ores support hand-mining)
     if (data.buildingId === 'ore_vein') {
       const resId = data.veinResource ?? 'iron_ore';
       const res = ITEMS_BY_ID[resId];
+      const canHandMine = SOLID_ORE_IDS.includes(res.id) && !isVisitor;
       return (
-        <div className="flex w-full items-center gap-2">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[3px] border border-subtle bg-cell">
-            <GameIcon
-              kind="item"
-              id={res.id}
-              size={34}
-              alt={res.name}
-              fallbackCode={res.shortCode}
-              fallbackTone={res.tone}
-            />
+        <div className="flex w-full flex-col gap-1.5">
+          <div className="flex w-full items-center gap-2">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[3px] border border-subtle bg-cell">
+              <GameIcon
+                kind="item"
+                id={res.id}
+                size={34}
+                alt={res.name}
+                fallbackCode={res.shortCode}
+                fallbackTone={res.tone}
+              />
+            </div>
+            <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+              <span
+                className={cn(
+                  'truncate text-[13px] font-bold leading-tight',
+                  TONE_TEXT_CLASS[res.tone],
+                )}
+              >
+                {res.name}
+              </span>
+              <span className="text-[11px] text-fg-secondary tabular-nums">
+                {ports.outputs.length} 路采集接口
+              </span>
+            </div>
           </div>
-          <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-            <span
-              className={cn(
-                'truncate text-[12px] font-bold leading-tight',
-                TONE_TEXT_CLASS[res.tone],
-              )}
+          {canHandMine ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (handMineResource(res.id, 5)) {
+                  setMinePulse((c) => c + 1);
+                }
+              }}
+              className="nodrag nopan flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[3px] border border-strong bg-cell px-2 py-1 text-[11.5px] font-semibold text-fg-primary transition-colors hover:border-teal hover:bg-teal-soft hover:text-teal active:scale-[0.98]"
             >
-              {res.name}
-            </span>
-            <span className="text-[10.5px] text-fg-secondary tabular-nums">
-              {ports.outputs.length} 路采集接口
-            </span>
-          </div>
+              <Pickaxe className="h-3.5 w-3.5 text-teal" />
+              <span>手采 +5</span>
+              {minePulse > 0 ? (
+                <span className="text-[10.5px] font-bold text-teal tabular-nums">
+                  (已采 {minePulse * 5})
+                </span>
+              ) : null}
+            </button>
+          ) : null}
         </div>
       );
     }
@@ -529,7 +555,7 @@ export const FactoryNode = memo(function FactoryNode({
       return (
         <div className="flex w-full flex-col gap-1">
           <KvRow label="核心发电" value="+2.00 MW" tone="teal" />
-          <KvRow label="建材回收" value="2 路自动入库" tone="blue" />
+          <KvRow label="全物入库" value="2 路直通仓库" tone="blue" />
         </div>
       );
     }

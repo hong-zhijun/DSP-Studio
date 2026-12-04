@@ -40,7 +40,7 @@ export function AppTooltip({
           align={align}
           sideOffset={6}
           className={cn(
-            'z-50 max-w-xs rounded-[3px] border border-strong bg-panel px-2 py-1 text-[11px] text-fg-primary shadow-panel',
+            'z-50 max-w-xs rounded-[3px] border border-strong bg-panel px-2.5 py-1.5 text-[12.5px] text-fg-primary shadow-panel',
             'flex items-center gap-2 font-mono leading-snug',
             className,
           )}

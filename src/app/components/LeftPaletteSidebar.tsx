@@ -1,6 +1,7 @@
 import {
   ChevronDown,
   ChevronRight,
+  Hammer,
   Lock,
   Trash2,
   Warehouse,
@@ -54,6 +55,22 @@ function formatPowerHint(powerKw: number): string {
   return `${sign}${powerKw} kW`;
 }
 
+function computeMaxBuildable(
+  cost: BuildingDef['buildCost'],
+  materials: MaterialPool,
+): number {
+  const entries = Object.entries(cost).filter(
+    ([, amt]) => typeof amt === 'number' && amt > 0,
+  ) as Array<[BuildingMaterialId, number]>;
+  if (entries.length === 0) return 999;
+  let minCount = Infinity;
+  for (const [matId, need] of entries) {
+    const owned = Math.floor(materials[matId] ?? 0);
+    minCount = Math.min(minCount, Math.floor(owned / need));
+  }
+  return Number.isFinite(minCount) ? Math.max(0, minCount) : 0;
+}
+
 interface PaletteUnitItemProps {
   building: BuildingDef;
   unlocked: boolean;
@@ -83,19 +100,32 @@ function PaletteUnitItem({
   const costEntries = Object.entries(building.buildCost).filter(
     ([, amt]) => typeof amt === 'number' && amt > 0,
   ) as Array<[BuildingMaterialId, number]>;
+  const buildableCount = computeMaxBuildable(building.buildCost, materials);
 
   const tooltipContent = (
-    <div className="min-w-[235px] max-w-[280px] space-y-2 py-0.5">
+    <div className="min-w-[245px] max-w-[295px] space-y-2 py-0.5">
       <div>
-        <div className="text-[12px] font-bold text-fg-primary">
-          [{building.code}] {building.name}
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[13px] font-bold text-fg-primary">
+            [{building.code}] {building.name}
+          </span>
+          {unlocked ? (
+            <span
+              className={cn(
+                'text-[12px] font-bold tabular-nums',
+                buildableCount > 0 ? 'text-teal' : 'text-amber',
+              )}
+            >
+              可造 {buildableCount}
+            </span>
+          ) : null}
         </div>
-        <div className="mt-0.5 text-[11px] leading-snug text-fg-secondary">
+        <div className="mt-0.5 text-[12px] leading-snug text-fg-secondary">
           {building.description}
         </div>
       </div>
 
-      <div className="flex items-center justify-between border-t border-subtle pt-1.5 text-[11px] tabular-nums">
+      <div className="flex items-center justify-between border-t border-subtle pt-1.5 text-[12px] tabular-nums">
         <span className="text-fg-muted">电力</span>
         <span
           className={cn(
@@ -112,7 +142,7 @@ function PaletteUnitItem({
       </div>
 
       <div className="space-y-1.5 border-t border-subtle pt-1.5">
-        <div className="text-[11px] font-semibold text-fg-secondary">
+        <div className="text-[12px] font-semibold text-fg-secondary">
           建造造价
         </div>
         {costEntries.length > 0 ? (
@@ -125,7 +155,7 @@ function PaletteUnitItem({
                 <span
                   key={matId}
                   className={cn(
-                    'inline-flex items-center gap-1.5 rounded-[3px] border px-1.5 py-1 text-[12px] leading-none tabular-nums',
+                    'inline-flex items-center gap-1.5 rounded-[3px] border px-2 py-1 text-[12.5px] leading-none tabular-nums',
                     enough
                       ? 'border-subtle bg-cell text-fg-primary'
                       : 'border-amber/60 bg-amber-soft text-amber',
@@ -153,16 +183,16 @@ function PaletteUnitItem({
             })}
           </div>
         ) : (
-          <div className="text-[12px] text-fg-muted">免消耗工程建材</div>
+          <div className="text-[12.5px] text-fg-muted">免消耗工程建材</div>
         )}
       </div>
 
       {!unlocked && requiredTechName ? (
-        <div className="border-t border-subtle pt-1 text-[11px] font-semibold text-amber">
+        <div className="border-t border-subtle pt-1 text-[11.5px] font-semibold text-amber">
           需要解锁科技：{requiredTechName}
         </div>
       ) : (
-        <div className="border-t border-subtle pt-1 text-[10px] text-fg-muted">
+        <div className="border-t border-subtle pt-1 text-[11px] text-fg-muted">
           点击查看详情 · 拖拽至画布建造
         </div>
       )}
@@ -170,14 +200,14 @@ function PaletteUnitItem({
   );
 
   return (
-    <AppTooltip content={tooltipContent} side="right" className="max-w-none px-2.5 py-2">
+    <AppTooltip content={tooltipContent} side="right" className="max-w-none px-3 py-2">
       <button
         type="button"
         draggable={unlocked && !readOnly}
         onDragStart={handleDragStart}
         onClick={() => onInspect(building.id)}
         className={cn(
-          'flex w-full items-center justify-between gap-1.5 rounded-[3px] border border-l-2 bg-header px-2 py-1.5 text-left text-[11.5px] transition-all duration-100',
+          'flex w-full items-center justify-between gap-1.5 rounded-[3px] border border-l-2 bg-header px-2 py-1.5 text-left text-[12.5px] transition-all duration-100',
           unlocked && !readOnly
             ? 'border-subtle border-l-strong text-fg-primary hover:translate-x-[2px] hover:border-teal hover:border-l-teal hover:bg-cell cursor-grab active:cursor-grabbing'
             : 'border-subtle border-l-subtle text-fg-muted opacity-60 cursor-pointer hover:border-strong hover:opacity-85',
@@ -187,19 +217,27 @@ function PaletteUnitItem({
           <GameIcon
             kind="building"
             id={building.id}
-            size={20}
+            size={22}
             alt={building.name}
             fallbackCode={building.code}
             fallbackTone={unlocked ? building.accent : 'muted'}
           />
-          <span className="truncate">{building.name}</span>
+          <span className="truncate font-medium">{building.name}</span>
         </span>
         {unlocked ? (
-          <span className="shrink-0 rounded-[2px] border border-subtle bg-base px-1 py-[1px] text-[9.5px] font-semibold text-fg-secondary">
-            {building.code}
+          <span
+            title={`当前仓库建材可建造 ${buildableCount} 台`}
+            className={cn(
+              'shrink-0 rounded-[2px] border px-1.5 py-[1px] text-[11px] font-bold tabular-nums',
+              buildableCount > 0
+                ? 'border-teal/35 bg-teal-soft text-teal'
+                : 'border-amber/40 bg-amber-soft text-amber',
+            )}
+          >
+            {buildableCount}
           </span>
         ) : (
-          <Lock className="h-3 w-3 shrink-0 text-fg-muted" />
+          <Lock className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
         )}
       </button>
     </AppTooltip>
@@ -217,6 +255,7 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
 
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
   const materials = useRuntimeStore((s) => s.global.materials);
+  const craftQueue = useRuntimeStore((s) => s.global.craftQueue);
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
   const savedBlueprints = useGraphStore((s) => s.savedBlueprints);
   const deleteSavedBlueprint = useGraphStore((s) => s.deleteSavedBlueprint);
@@ -267,6 +306,15 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
     [materials],
   );
 
+  const queuedCraftCount = useMemo(
+    () =>
+      craftQueue.reduce(
+        (sum, job) => sum + Math.max(0, job.totalCount - job.completedCount),
+        0,
+      ),
+    [craftQueue],
+  );
+
   const anyExpanded = ALL_GROUP_KEYS.some((k) => Boolean(expandedGroups[k]));
 
   const toggleGroup = (key: PaletteGroupKey) => {
@@ -301,7 +349,7 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
 
   return (
     <>
-      <aside className="flex h-full w-[224px] shrink-0 flex-col border-r border-subtle bg-panel">
+      <aside className="flex h-full w-[244px] shrink-0 flex-col border-r border-subtle bg-panel">
         <div className="space-y-1.5 border-b border-subtle p-2.5">
           <SearchFilterInput
             value={query}
@@ -309,18 +357,18 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
             onClear={() => setQuery('')}
             placeholder="搜索建筑或子模块..."
           />
-          <div className="flex items-center justify-between text-[10px] text-fg-muted">
+          <div className="flex items-center justify-between text-[11px] text-fg-muted">
             <span>拖拽建造 · 点击看详情</span>
             <button
               type="button"
               onClick={toggleAllGroups}
-              className="cursor-pointer rounded-[2px] px-1 py-0.5 text-[10px] font-semibold text-fg-secondary transition-colors hover:bg-hover hover:text-teal"
+              className="cursor-pointer rounded-[2px] px-1 py-0.5 text-[11px] font-semibold text-fg-secondary transition-colors hover:bg-hover hover:text-teal"
             >
               {anyExpanded ? '[全部折叠]' : '[全部展开]'}
             </button>
           </div>
           {isVisitor ? (
-            <div className="flex items-center justify-between rounded-[2px] border border-amber/40 bg-amber-soft px-2 py-1 text-[10px] font-semibold text-amber">
+            <div className="flex items-center justify-between rounded-[2px] border border-amber/40 bg-amber-soft px-2 py-1 text-[11px] font-semibold text-amber">
               <span>只读观摩模式</span>
               <StateTag tone="orange">LOCKED</StateTag>
             </div>
@@ -338,7 +386,7 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
                   aria-expanded={isOpen}
                   onClick={() => toggleGroup(section.key)}
                   className={cn(
-                    'flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-[3px] border px-2 py-1.5 text-left text-[10.5px] font-semibold tracking-wider transition-colors',
+                    'flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-[3px] border px-2 py-1.5 text-left text-[12px] font-semibold tracking-wider transition-colors',
                     isOpen
                       ? 'border-strong bg-cell text-fg-primary'
                       : 'border-subtle bg-header text-fg-secondary hover:border-teal hover:bg-hover hover:text-fg-primary',
@@ -352,7 +400,7 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
                     )}
                     <span className="truncate">{section.title}</span>
                   </span>
-                  <span className="shrink-0 rounded-[2px] border border-subtle bg-base px-1 py-[1px] text-[9.5px] tabular-nums text-fg-muted">
+                  <span className="shrink-0 rounded-[2px] border border-subtle bg-base px-1.5 py-[1px] text-[10.5px] tabular-nums text-fg-muted">
                     {String(section.items.length).padStart(2, '0')}
                   </span>
                 </button>
@@ -393,7 +441,7 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
                   aria-expanded={isOpen}
                   onClick={() => toggleGroup('05')}
                   className={cn(
-                    'flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-[3px] border px-2 py-1.5 text-left text-[10.5px] font-semibold tracking-wider transition-colors',
+                    'flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-[3px] border px-2 py-1.5 text-left text-[12px] font-semibold tracking-wider transition-colors',
                     isOpen
                       ? 'border-strong bg-cell text-fg-primary'
                       : 'border-subtle bg-header text-fg-secondary hover:border-quantum hover:bg-hover hover:text-fg-primary',
@@ -407,7 +455,7 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
                     )}
                     <span className="truncate">{PALETTE_GROUP_LABELS['05']}</span>
                   </span>
-                  <span className="shrink-0 rounded-[2px] border border-subtle bg-base px-1 py-[1px] text-[9.5px] tabular-nums text-fg-muted">
+                  <span className="shrink-0 rounded-[2px] border border-subtle bg-base px-1.5 py-[1px] text-[10.5px] tabular-nums text-fg-muted">
                     {String(filteredBlueprints.length).padStart(2, '0')}
                   </span>
                 </button>
@@ -416,52 +464,65 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
                   <div className="pl-1">
                     {filteredBlueprints.length > 0 ? (
                       <div className="space-y-1">
-                        {filteredBlueprints.map((bp) => (
-                          <div
-                            key={bp.templateId}
-                            className="group flex items-center gap-1"
-                          >
-                            <button
-                              type="button"
-                              draggable={!isVisitor}
-                              onDragStart={(e) => handleDragBlueprint(e, bp)}
-                              title="按住拖拽至画布复用封装子模块"
-                              className={cn(
-                                'flex min-w-0 flex-1 items-center justify-between gap-1.5 rounded-[3px] border border-subtle border-l-2 border-l-quantum bg-header px-2 py-1.5 text-left text-[11px] text-fg-primary transition-all duration-100',
-                                !isVisitor
-                                  ? 'hover:border-quantum hover:bg-cell cursor-grab active:cursor-grabbing'
-                                  : 'opacity-55 cursor-not-allowed',
-                              )}
+                        {filteredBlueprints.map((bp) => {
+                          const bpBuildable = computeMaxBuildable(
+                            bp.buildCost,
+                            materials,
+                          );
+                          return (
+                            <div
+                              key={bp.templateId}
+                              className="group flex items-center gap-1"
                             >
-                              <span className="flex min-w-0 items-center gap-1.5">
-                                <GameIcon
-                                  kind="building"
-                                  id="blueprint_module"
-                                  size={18}
-                                  fallbackCode={bp.code}
-                                  fallbackTone="purple"
-                                />
-                                <span className="truncate">{bp.name}</span>
-                              </span>
-                              <span className="shrink-0 rounded-[2px] border border-quantum/40 bg-quantum-soft px-1 text-[9.5px] font-semibold text-quantum">
-                                {bp.code}
-                              </span>
-                            </button>
-                            {!isVisitor ? (
                               <button
                                 type="button"
-                                aria-label={`删除蓝图模板 ${bp.name}`}
-                                onClick={() => deleteSavedBlueprint(bp.templateId)}
-                                className="cursor-pointer rounded-[2px] p-1 text-fg-muted opacity-50 hover:bg-danger-soft hover:text-danger hover:opacity-100"
+                                draggable={!isVisitor}
+                                onDragStart={(e) => handleDragBlueprint(e, bp)}
+                                title={`按住拖拽至画布复用封装子模块（当前可造 ${bpBuildable} 套）`}
+                                className={cn(
+                                  'flex min-w-0 flex-1 items-center justify-between gap-1.5 rounded-[3px] border border-subtle border-l-2 border-l-quantum bg-header px-2 py-1.5 text-left text-[12px] text-fg-primary transition-all duration-100',
+                                  !isVisitor
+                                    ? 'hover:border-quantum hover:bg-cell cursor-grab active:cursor-grabbing'
+                                    : 'opacity-55 cursor-not-allowed',
+                                )}
                               >
-                                <Trash2 className="h-3 w-3" />
+                                <span className="flex min-w-0 items-center gap-1.5">
+                                  <GameIcon
+                                    kind="building"
+                                    id="blueprint_module"
+                                    size={20}
+                                    fallbackCode={bp.code}
+                                    fallbackTone="purple"
+                                  />
+                                  <span className="truncate">{bp.name}</span>
+                                </span>
+                                <span
+                                  className={cn(
+                                    'shrink-0 rounded-[2px] border px-1.5 py-[1px] text-[10.5px] font-bold tabular-nums',
+                                    bpBuildable > 0
+                                      ? 'border-quantum/40 bg-quantum-soft text-quantum'
+                                      : 'border-amber/40 bg-amber-soft text-amber',
+                                  )}
+                                >
+                                  {bpBuildable}
+                                </span>
                               </button>
-                            ) : null}
-                          </div>
-                        ))}
+                              {!isVisitor ? (
+                                <button
+                                  type="button"
+                                  aria-label={`删除蓝图模板 ${bp.name}`}
+                                  onClick={() => deleteSavedBlueprint(bp.templateId)}
+                                  className="cursor-pointer rounded-[2px] p-1 text-fg-muted opacity-50 hover:bg-danger-soft hover:text-danger hover:opacity-100"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              ) : null}
+                            </div>
+                          );
+                        })}
                       </div>
                     ) : (
-                      <div className="rounded-[3px] border border-subtle bg-header px-2 py-2 text-[10.5px] leading-relaxed text-fg-muted">
+                      <div className="rounded-[3px] border border-subtle bg-header px-2.5 py-2 text-[11.5px] leading-relaxed text-fg-muted">
                         按 Shift 框选 ≥2 个节点并点击左下角 [封装子模块] 即可归档复用。
                       </div>
                     )}
@@ -472,10 +533,10 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
           })()}
         </div>
 
-        {/* Bottom-left Warehouse Button */}
+        {/* Bottom-left Warehouse & Replicator Button */}
         <div className="border-t border-subtle bg-header p-2.5">
           <AppButton
-            size="sm"
+            size="md"
             variant={lowMaterialCount > 0 ? 'default' : 'primary'}
             onClick={() => setWarehouseOpen(true)}
             className={cn(
@@ -484,13 +545,19 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
             )}
           >
             <span className="inline-flex items-center gap-1.5">
-              <Warehouse className="h-3.5 w-3.5 shrink-0" />
-              <span className="font-bold">材料仓库</span>
+              {queuedCraftCount > 0 ? (
+                <Hammer className="h-4 w-4 shrink-0 animate-pulse text-teal" />
+              ) : (
+                <Warehouse className="h-4 w-4 shrink-0" />
+              )}
+              <span className="font-bold">材料仓库 / 手搓</span>
             </span>
-            {lowMaterialCount > 0 ? (
+            {queuedCraftCount > 0 ? (
+              <StateTag tone="teal">手搓 {queuedCraftCount}</StateTag>
+            ) : lowMaterialCount > 0 ? (
               <StateTag tone="orange">缺料 {lowMaterialCount}</StateTag>
             ) : (
-              <StateTag tone="teal">ALL</StateTag>
+              <StateTag tone="teal">OPEN</StateTag>
             )}
           </AppButton>
         </div>

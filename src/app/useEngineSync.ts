@@ -1,6 +1,11 @@
 import { useEffect, useRef } from 'react';
 import { toast } from '@/components/ui';
-import { fetchMySave, uploadMySave } from '@/services/api/savesApi';
+import type { EngineStateSnapshot } from '@/engine/protocol';
+import {
+  fetchMySave,
+  uploadMySave,
+  uploadMySaveKeepalive,
+} from '@/services/api/savesApi';
 import { engineClient } from '@/services/engineClient';
 import {
   clearWorkspaceFromIndexedDB,
@@ -19,6 +24,7 @@ import {
 } from '@/stores';
 
 const CLOUD_SYNC_INTERVAL_MS = 30_000;
+const SNAPSHOT_CACHE_INTERVAL_MS = 5_000;
 
 /**
  * Coordinates lifecycle between Web Worker simulation engine,
@@ -30,6 +36,7 @@ export function useEngineSync(): void {
   const dirtyForCloudRef = useRef(false);
   const lastCloudTechCountRef = useRef(1);
   const lastCloudSailsRef = useRef(0);
+  const latestEngineStateRef = useRef<EngineStateSnapshot | null>(null);
 
   useEffect(() => {
     engineClient.start();
@@ -155,6 +162,7 @@ export function useEngineSync(): void {
           // New or reset account without cloud save -> persist & upload fresh starter planet snapshot
           const graphState = useGraphStore.getState();
           const engineState = await engineClient.requestSavePayload(1000);
+          if (engineState) latestEngineStateRef.current = engineState;
           const payload = graphState.toSavePayload(engineState ?? undefined);
           const envelope = createSaveEnvelope(payload, graphState.createdAt);
           await saveWorkspaceToIndexedDB(payload, graphState.createdAt).catch(
@@ -206,6 +214,7 @@ export function useEngineSync(): void {
             if (useAuthStore.getState().visitorMode.active) return;
             try {
               const engineState = await engineClient.requestSavePayload(1000);
+              if (engineState) latestEngineStateRef.current = engineState;
               const currentGraph = useGraphStore.getState();
               const payload = currentGraph.toSavePayload(
                 engineState ?? undefined,
@@ -245,6 +254,7 @@ export function useEngineSync(): void {
       void (async () => {
         try {
           const engineState = await engineClient.requestSavePayload(1200);
+          if (engineState) latestEngineStateRef.current = engineState;
           if (useAuthStore.getState().visitorMode.active) return;
           const graphState = useGraphStore.getState();
           const global = useRuntimeStore.getState().global;
@@ -267,7 +277,60 @@ export function useEngineSync(): void {
       })();
     }, CLOUD_SYNC_INTERVAL_MS);
 
+    // Refresh cached EngineStateSnapshot periodically so tab-close flush has fresh data
+    const cacheTimer = setInterval(() => {
+      if (!hydratedRef.current || useAuthStore.getState().visitorMode.active) return;
+      void engineClient.requestSavePayload(800).then((state) => {
+        if (state) latestEngineStateRef.current = state;
+      });
+    }, SNAPSHOT_CACHE_INTERVAL_MS);
+
+    // Halt production immediately and flush final snapshot when the browser tab closes
+    let unloadHandled = false;
+    const handleTabClose = () => {
+      if (unloadHandled) return;
+      unloadHandled = true;
+
+      engineClient.send({ type: 'SET_SPEED', speed: 0 });
+
+      const auth = useAuthStore.getState();
+      if (
+        hydratedRef.current &&
+        !auth.visitorMode.active &&
+        auth.status === 'authenticated'
+      ) {
+        const graphState = useGraphStore.getState();
+        const global = useRuntimeStore.getState().global;
+        const cached = latestEngineStateRef.current;
+        const engineState: EngineStateSnapshot | undefined = cached
+          ? {
+              ...cached,
+              savedAtMs: Date.now(),
+            }
+          : undefined;
+        const payload = graphState.toSavePayload(engineState);
+        const envelope = createSaveEnvelope(payload, graphState.createdAt);
+        const summary = computeSaveSummary(
+          graphState.boards,
+          graphState.graphs,
+          global,
+        );
+        uploadMySaveKeepalive(envelope, summary);
+        void saveWorkspaceToIndexedDB(payload, graphState.createdAt).catch(
+          () => undefined,
+        );
+      }
+
+      engineClient.dispose();
+    };
+
+    window.addEventListener('pagehide', handleTabClose);
+    window.addEventListener('beforeunload', handleTabClose);
+
     return () => {
+      window.removeEventListener('pagehide', handleTabClose);
+      window.removeEventListener('beforeunload', handleTabClose);
+      clearInterval(cacheTimer);
       clearInterval(cloudTimer);
       debouncedSaver.cancel();
       unsubscribeGraph();

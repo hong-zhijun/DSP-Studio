@@ -248,7 +248,7 @@ export function Topbar({
 
   return (
     <div className="z-20 shrink-0">
-      <header className="flex h-[44px] items-center justify-between gap-2 border-b border-subtle bg-panel px-2.5 text-[12px]">
+      <header className="flex h-[46px] items-center justify-between gap-2 border-b border-subtle bg-panel px-2.5 text-[13px]">
         {/* Left Zone: Brand + Worker Telemetry + Sidebar Toggles */}
         <div className="flex min-w-0 items-center gap-1.5">
           <div className="flex shrink-0 items-center gap-1.5 rounded-[3px] border border-teal bg-teal-soft px-1.5 py-[2px]">
@@ -307,7 +307,7 @@ export function Topbar({
               <div
                 key={board.id}
                 className={cn(
-                  'group flex shrink-0 items-center gap-1 rounded-[3px] border px-2 py-[2px] text-[11px] transition-colors',
+                  'group flex shrink-0 items-center gap-1 rounded-[3px] border px-2 py-[2px] text-[12px] transition-colors',
                   isActive
                     ? 'border-strong bg-cell font-semibold text-teal'
                     : 'border-transparent text-fg-secondary hover:bg-hover hover:text-fg-primary',
@@ -358,7 +358,7 @@ export function Topbar({
             onClick={onOpenTelemetry}
             title={`电网供电满足率 ${powerSatPct}%（点击查看全局遥测）`}
             className={cn(
-              'hidden items-center gap-1.5 rounded-[3px] border bg-cell px-2 py-1 text-[11px] transition-colors lg:flex cursor-pointer tabular-nums',
+              'hidden items-center gap-1.5 rounded-[3px] border bg-cell px-2 py-1 text-[12px] transition-colors lg:flex cursor-pointer tabular-nums',
               powerTone === 'danger'
                 ? 'border-danger text-danger'
                 : powerTone === 'amber'
@@ -387,7 +387,7 @@ export function Topbar({
             type="button"
             onClick={onOpenTechTree}
             title="蓝糖 / 红糖每分钟实时产出"
-            className="hidden items-center gap-2 rounded-[3px] border border-subtle bg-cell px-2 py-1 text-[11px] transition-colors hover:border-sky xl:flex cursor-pointer tabular-nums"
+            className="hidden items-center gap-2 rounded-[3px] border border-subtle bg-cell px-2 py-1 text-[12px] transition-colors hover:border-sky xl:flex cursor-pointer tabular-nums"
           >
             <span className="inline-flex items-center gap-1 text-sky font-semibold">
               <GameIcon

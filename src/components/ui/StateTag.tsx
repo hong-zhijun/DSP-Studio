@@ -26,7 +26,7 @@ export function StateTag({
   return (
     <span
       className={cn(
-        'inline-flex items-center justify-center rounded-[2px] px-1.5 py-[1px] text-[10px] font-semibold leading-tight tracking-wider uppercase tabular-nums',
+        'inline-flex items-center justify-center rounded-[2px] px-1.5 py-[1px] text-[11px] font-semibold leading-tight tracking-wider uppercase tabular-nums',
         TONE_STYLES[tone],
         bordered && 'border',
         className,

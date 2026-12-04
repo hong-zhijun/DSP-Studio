@@ -49,7 +49,7 @@ export function AppDialog({
         >
           <header className="flex items-center justify-between gap-3 border-b border-subtle bg-header px-3.5 py-2.5">
             <div className="min-w-0">
-              <DialogPrimitive.Title className="truncate text-[14px] font-bold tracking-wide text-fg-primary">
+              <DialogPrimitive.Title className="truncate text-[15px] font-bold tracking-wide text-fg-primary">
                 <span>{title}</span>
                 {subtitle ? (
                   <span className="ml-1.5 font-normal text-fg-secondary">
@@ -58,7 +58,7 @@ export function AppDialog({
                 ) : null}
               </DialogPrimitive.Title>
               {description ? (
-                <DialogPrimitive.Description className="mt-0.5 text-[11px] text-fg-muted">
+                <DialogPrimitive.Description className="mt-0.5 text-[12.5px] text-fg-muted">
                   {description}
                 </DialogPrimitive.Description>
               ) : (
@@ -75,7 +75,7 @@ export function AppDialog({
             </DialogPrimitive.Close>
           </header>
 
-          <div className="flex-1 overflow-y-auto p-3.5 text-[12px]">
+          <div className="flex-1 overflow-y-auto p-3.5 text-[13px]">
             {children}
           </div>
 

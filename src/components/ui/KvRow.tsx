@@ -28,7 +28,7 @@ export function KvRow({
   return (
     <div
       className={cn(
-        'flex items-center justify-between gap-2 text-[11.5px] leading-snug',
+        'flex items-center justify-between gap-2 text-[12.5px] leading-snug',
         className,
       )}
     >

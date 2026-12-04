@@ -86,6 +86,34 @@ export async function uploadMySave(
   return data.save;
 }
 
+/**
+ * Best-effort keepalive save used during tab close (`pagehide` / `beforeunload`)
+ * so the final pre-close factory state is flushed before production stops.
+ */
+export function uploadMySaveKeepalive(
+  envelope: SaveEnvelope<WorkspaceSavePayload>,
+  summary: SaveSummary,
+): void {
+  try {
+    void fetch('/api/saves/me', {
+      method: 'PUT',
+      credentials: 'same-origin',
+      keepalive: true,
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        schemaVersion: envelope.schemaVersion,
+        envelope,
+        summary,
+      }),
+    });
+  } catch {
+    // Ignore unload fetch errors
+  }
+}
+
 export async function fetchNeighbors(): Promise<NeighborListItem[]> {
   const data = await requestJson<{ neighbors: NeighborListItem[] }>('/api/neighbors', {
     method: 'GET',

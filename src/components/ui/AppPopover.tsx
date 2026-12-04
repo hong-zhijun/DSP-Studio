@@ -85,13 +85,13 @@ export function AppPopover({
           align={align}
           sideOffset={6}
           className={cn(
-            'z-50 min-w-[220px] rounded-[4px] border border-strong bg-panel p-2.5 text-[11.5px] text-fg-primary shadow-panel focus:outline-none',
+            'z-50 min-w-[220px] rounded-[4px] border border-strong bg-panel p-2.5 text-[13px] text-fg-primary shadow-panel focus:outline-none',
             className,
           )}
         >
           {title ? (
             <div className="mb-2 flex items-center justify-between gap-2 border-b border-subtle pb-1.5">
-              <span className="truncate text-[10.5px] font-bold tracking-wider text-fg-secondary uppercase">
+              <span className="truncate text-[12px] font-bold tracking-wider text-fg-secondary uppercase">
                 {title}
               </span>
               <PopoverPrimitive.Close

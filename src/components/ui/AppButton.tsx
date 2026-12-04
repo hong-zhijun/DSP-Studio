@@ -16,9 +16,9 @@ const VARIANT_CLASSES: Record<AppButtonVariant, string> = {
 };
 
 const SIZE_CLASSES: Record<AppButtonSize, string> = {
-  xs: 'h-6 px-2 text-[10.5px] gap-1',
-  sm: 'h-7 px-2.5 text-[11.5px] gap-1.5',
-  md: 'h-8 px-3 text-[12px] gap-2',
+  xs: 'h-7 px-2 text-[12px] gap-1',
+  sm: 'h-8 px-2.5 text-[13px] gap-1.5',
+  md: 'h-9 px-3 text-[13.5px] gap-2',
 };
 
 export interface AppButtonProps

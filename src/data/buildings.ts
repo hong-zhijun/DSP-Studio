@@ -74,7 +74,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'none',
     accent: 'teal',
     buildCost: {},
-    description: '母星核心基地：提供 +2.00 MW 起步电力，双入口自动回收工程建材入库。',
+    description: '母星核心基地：提供 +2.00 MW 起步电力，双入口可将任意产线物料直接汇入全局材料仓库。',
   },
 
   // 01 // 采集
@@ -220,7 +220,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'vertical',
     accent: 'blue',
     buildCost: { iron_ingot: 4, stone_brick: 4 },
-    description: '左 2 进右 2 出大容量缓冲（2,000/层），默认本地储存，可在检视面板开启同步供入全局建材库。',
+    description: '左 2 进右 2 出大容量仓库（2,000/层），存入物料自动计入全局材料仓库供建造与手搓使用，同时支持出口继续供给下游产线。',
   },
 
   // 04 // 能源与终局

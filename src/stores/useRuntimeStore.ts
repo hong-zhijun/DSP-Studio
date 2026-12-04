@@ -2,7 +2,9 @@ import { create } from 'zustand';
 import {
   BUILDING_MATERIAL_IDS,
   STARTER_MATERIALS,
+  isBuildingMaterial,
   type BuildingMaterialId,
+  type ItemId,
 } from '@/data/items';
 import { INITIAL_UNLOCKED_TECHS } from '@/data/techTree';
 import type {
@@ -37,6 +39,9 @@ export interface RuntimeState {
   applyOptimisticMaterialDelta: (
     deltas: Partial<Record<BuildingMaterialId, number>>,
   ) => void;
+  applyOptimisticWarehouseDelta: (
+    deltas: Partial<Record<ItemId, number>>,
+  ) => void;
   setEngineError: (message: string | null) => void;
 }
 
@@ -53,6 +58,8 @@ const INITIAL_GLOBAL: GlobalTelemetryMetrics = {
   blueRatePerMin: 0,
   redRatePerMin: 0,
   materials: { ...STARTER_MATERIALS },
+  warehouse: { ...STARTER_MATERIALS },
+  craftQueue: [],
   unlockedTechIds: [...INITIAL_UNLOCKED_TECHS],
   activeTechId: 'thermal_power',
   techProgress: {},
@@ -105,16 +112,43 @@ export const useRuntimeStore = create<RuntimeState>((set) => ({
   applyOptimisticMaterialDelta: (deltas) =>
     set((state) => {
       const nextMaterials = { ...state.global.materials };
+      const nextWarehouse = { ...state.global.warehouse };
       for (const key of BUILDING_MATERIAL_IDS) {
         const d = deltas[key];
         if (typeof d === 'number' && Number.isFinite(d)) {
-          nextMaterials[key] = Math.max(0, nextMaterials[key] + d);
+          const val = Math.max(0, (nextMaterials[key] ?? 0) + d);
+          nextMaterials[key] = val;
+          nextWarehouse[key] = Math.max(0, (nextWarehouse[key] ?? 0) + d);
         }
       }
       return {
         global: {
           ...state.global,
           materials: nextMaterials,
+          warehouse: nextWarehouse,
+        },
+      };
+    }),
+
+  applyOptimisticWarehouseDelta: (deltas) =>
+    set((state) => {
+      const nextMaterials = { ...state.global.materials };
+      const nextWarehouse = { ...state.global.warehouse };
+      for (const [rawId, d] of Object.entries(deltas)) {
+        const itemId = rawId as ItemId;
+        if (typeof d === 'number' && Number.isFinite(d)) {
+          const nextVal = Math.max(0, (nextWarehouse[itemId] ?? 0) + d);
+          nextWarehouse[itemId] = nextVal;
+          if (isBuildingMaterial(itemId)) {
+            nextMaterials[itemId] = Math.max(0, (nextMaterials[itemId] ?? 0) + d);
+          }
+        }
+      }
+      return {
+        global: {
+          ...state.global,
+          materials: nextMaterials,
+          warehouse: nextWarehouse,
         },
       };
     }),

@@ -52,7 +52,7 @@ export function AppDropdownMenu({
           side={side}
           sideOffset={5}
           className={cn(
-            'z-50 min-w-[196px] rounded-[4px] border border-strong bg-panel p-1 text-[11.5px] text-fg-primary shadow-panel',
+            'z-50 min-w-[208px] rounded-[4px] border border-strong bg-panel p-1 text-[13px] text-fg-primary shadow-panel',
             className,
           )}
         >
@@ -69,7 +69,7 @@ export function AppDropdownMenu({
               return (
                 <DropdownMenuPrimitive.Label
                   key={entry.id}
-                  className="px-2 py-1 text-[10px] font-bold tracking-wider text-fg-muted uppercase"
+                  className="px-2 py-1 text-[11px] font-bold tracking-wider text-fg-muted uppercase"
                 >
                   {entry.label}
                 </DropdownMenuPrimitive.Label>

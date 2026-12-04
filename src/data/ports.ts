@@ -46,8 +46,8 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
     case 'landing_pod':
       return {
         inputs: [
-          { id: 'in-0', direction: 'in', label: '建材回收 #1', kind: 'material' },
-          { id: 'in-1', direction: 'in', label: '建材回收 #2', kind: 'material' },
+          { id: 'in-0', direction: 'in', label: '仓库入库 #1', kind: 'any' },
+          { id: 'in-1', direction: 'in', label: '仓库入库 #2', kind: 'any' },
         ],
         outputs: [],
       };

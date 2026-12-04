@@ -488,4 +488,80 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
       ).valid,
     ).toBe(false);
   });
+
+  it('supports unified warehouse totals (including storage_mk1), hand-mining solid ores, and timed manual craft queue', () => {
+    const graph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        { id: 'pod', boardId: 'b1', buildingId: 'landing_pod', enabled: true, stackCount: 1 },
+        { id: 'str', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+      ],
+      edges: [],
+    };
+
+    const engine = new FixedTimestepEngine({ tickRateHz: 60 });
+    engine.initFromSnapshot(
+      graph,
+      makeEngineState({
+        nodeStates: {
+          str: { inputs: {}, outputs: {}, storage: { iron_ingot: 20, copper_ore: 10 } },
+        },
+      }),
+      1,
+    );
+
+    // Unified warehouse immediately reflects storage_mk1 contents alongside starter materials
+    const initial = engine.getTelemetrySnapshot().global;
+    expect(initial.materials.iron_ingot).toBe(100); // 80 starter + 20 in storage
+    expect(initial.warehouse.copper_ore).toBe(10);
+
+    // Hand-mining works for solid ores and rejects fluids
+    expect(engine.handMine('iron_ore', 5)).toBe(true);
+    expect(engine.handMine('crude_oil', 5)).toBe(false);
+    expect(engine.getTelemetrySnapshot().global.warehouse.iron_ore).toBe(5);
+
+    // Non-hand-craftable recipes (e.g. matrix_blue, refine_plasma) are rejected
+    expect(engine.enqueueCraft('matrix_blue', 1)).toBe(false);
+    expect(engine.enqueueCraft('refine_plasma', 1)).toBe(false);
+
+    // Enqueue 3 iron ingots (smelt_iron_ingot: 1 iron_ore -> 1 iron_ingot, 0.8s each)
+    expect(engine.enqueueCraft('smelt_iron_ingot', 3)).toBe(true);
+    const afterEnqueue = engine.getTelemetrySnapshot().global;
+    expect(afterEnqueue.warehouse.iron_ore).toBe(2); // 5 - 3 reserved
+    expect(afterEnqueue.craftQueue.length).toBe(1);
+    expect(afterEnqueue.craftQueue[0].totalCount).toBe(3);
+
+    // Step 1 second (60 ticks): 1 unit completes (0.8s), 2 remaining
+    for (let i = 0; i < 60; i++) engine.stepOnce(1 / 60);
+    const mid = engine.getTelemetrySnapshot().global;
+    expect(mid.materials.iron_ingot).toBe(101);
+    expect(mid.craftQueue[0].completedCount).toBe(1);
+
+    // Cancel remaining 2 units -> refunds 2 iron_ore back to warehouse
+    expect(engine.cancelCraft(mid.craftQueue[0].id)).toBe(true);
+    const afterCancel = engine.getTelemetrySnapshot().global;
+    expect(afterCancel.craftQueue.length).toBe(0);
+    expect(afterCancel.warehouse.iron_ore).toBe(4);
+  });
+
+  it('does not run offline catch-up production when reopening a saved state after tab close', () => {
+    const engine = new FixedTimestepEngine({ tickRateHz: 60 });
+    const savedState = makeEngineState({
+      tickCount: 500,
+      simTimeSec: 8.33,
+      savedAtMs: 1_000_000,
+    });
+
+    // Simulate reopening tab 10 minutes (600,000 ms) later
+    const settlement = engine.initFromSnapshot(
+      createIronGearChainSnapshot(),
+      savedState,
+      1,
+      1_600_000,
+    );
+
+    expect(settlement).toBeNull();
+    expect(engine.getTickCount()).toBe(500);
+    expect(engine.getMaterials().gear).toBe(30);
+  });
 });

@@ -1,4 +1,3 @@
-import { Activity } from 'lucide-react';
 import {
   AppButton,
   AppDrawer,
@@ -7,11 +6,9 @@ import {
   ModuleBox,
   SegmentedBar,
   StateTag,
-  toast,
 } from '@/components/ui';
 import { BUILDINGS_BY_ID } from '@/data/buildings';
-import { engineClient } from '@/services/engineClient';
-import { useAuthStore, useGraphStore, useRuntimeStore } from '@/stores';
+import { useGraphStore, useRuntimeStore } from '@/stores';
 
 export interface TelemetryDrawerProps {
   open: boolean;
@@ -22,7 +19,6 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
   const boards = useGraphStore((s) => s.boards);
   const activeBoardId = useGraphStore((s) => s.activeBoardId);
   const graphs = useGraphStore((s) => s.graphs);
-  const isVisitor = useAuthStore((s) => s.visitorMode.active);
 
   const workerConnected = useRuntimeStore((s) => s.workerConnected);
   const tickCount = useRuntimeStore((s) => s.tickCount);
@@ -34,13 +30,6 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
 
   const activeGraph = graphs[activeBoardId];
 
-  const handleSimulateOfflineCatchup = () => {
-    engineClient.send({ type: 'STEP_OFFLINE', elapsedMs: 10000 });
-    toast.info('已触发离线时间差快进结算', {
-      description: 'Worker 已按固定步长补算 +10.0s 产线仿真。',
-    });
-  };
-
   return (
     <AppDrawer
       open={open}
@@ -49,15 +38,7 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
       subtitle="全星系电网与产线瓶颈诊断"
       side="right"
       footer={
-        <div className="flex w-full items-center justify-between gap-2">
-          <AppButton
-            size="sm"
-            disabled={isVisitor}
-            onClick={handleSimulateOfflineCatchup}
-          >
-            <Activity className="h-3.5 w-3.5 text-sky" />
-            <span>离线补算 (+10s)</span>
-          </AppButton>
+        <div className="flex w-full items-center justify-end gap-2">
           <AppButton size="sm" onClick={() => onOpenChange(false)}>
             关闭
           </AppButton>
