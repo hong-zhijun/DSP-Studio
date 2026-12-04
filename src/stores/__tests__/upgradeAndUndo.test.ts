@@ -3,22 +3,44 @@ import {
   BUILDINGS_BY_ID,
   computeBuildingTransitionDelta,
 } from '@/data/buildings';
-import { BELT_SPECS, computeBeltTransitionDelta } from '@/data/belts';
+import {
+  BELT_SPECS,
+  computeBeltBuildCost,
+  computeBeltTransitionDelta,
+} from '@/data/belts';
 import type { ItemId } from '@/data/items';
 import { INITIAL_UNLOCKED_TECHS, TECH_TREE_LIST, type TechId } from '@/data/techTree';
-import type { NodeRuntimeMetrics } from '@/engine/protocol';
+import type { EngineTelemetrySnapshot, NodeRuntimeMetrics } from '@/engine/protocol';
 import { useAuthStore } from '@/stores/useAuthStore';
-import { useGraphStore } from '@/stores/useGraphStore';
+import {
+  computeNodeTotalBuildCost,
+  computeSaveSummary,
+  useGraphStore,
+} from '@/stores/useGraphStore';
 import { useRuntimeStore } from '@/stores/useRuntimeStore';
 import {
+  demolishBoardWithRefund,
   demolishNodeWithRefund,
+  enqueueResearchTech,
   getBatchUpgradePreview,
+  removeResearchQueueTech,
+  reorderResearchQueueTech,
+  sanitizeAndRecomputeBlueprint,
+  tryBatchRotateNodes,
   tryBatchUpgradeSelectedBelts,
   tryBatchUpgradeSelectedBuildings,
+  tryChangeNodeStackCount,
   tryConnectBelt,
+  tryConvertEdgeToTunnel,
+  tryCopySelectedNodes,
+  tryDuplicateNode,
+  tryPasteCopiedNodes,
+  tryPlaceBlueprint,
   tryPlaceBuilding,
   tryRedoGraphAction,
   tryUndoGraphAction,
+  tryUpdateNodeConfig,
+  tryUpgradeEdgeBeltTier,
   tryUpgradeNodeBuilding,
 } from '@/services/factoryActions';
 
@@ -680,5 +702,554 @@ describe('V3 Box-Selection Batch Upgrade (Belts & Buildings)', () => {
     expect(targetEdges).toHaveLength(2);
     expect(targetEdges.filter((e) => e.data?.beltTier === 3)).toHaveLength(1);
     expect(targetEdges.filter((e) => e.data?.beltTier === 1)).toHaveLength(1);
+  });
+});
+
+describe('Security & Economy Fixes: Zero-Segment Belt, Tunnels, Vehicles, Blueprints & Atomic Actions', () => {
+  beforeEach(() => {
+    useAuthStore.setState({
+      visitorMode: {
+        active: false,
+        ownerUsername: null,
+        ownerCreatedAt: null,
+        snapshotUpdatedAt: null,
+        ownBackup: null,
+      },
+    });
+    useGraphStore.getState().resetStarterPlanet();
+    useRuntimeStore.getState().resetRuntime();
+    setRuntimeContext({ warehouse: makeRichWarehouse(500) });
+  });
+
+  it('prevents infinite material exploit on zero-billed-segment belts and syncs all 3 segments of a converted tunnel with single settlement', () => {
+    const activeBoardId = useGraphStore.getState().activeBoardId;
+    const smelter = useGraphStore
+      .getState()
+      .addBuildingNode('arc_smelter', { x: 400, y: 200 });
+    const assembler = useGraphStore
+      .getState()
+      .addBuildingNode('assembler_mk1', { x: 800, y: 200 });
+
+    // 1. Standalone zero-billed edge (e.g. from junction split): upgrade/downgrade must NOT mint or charge materials
+    expect(
+      useGraphStore.getState().onConnect(
+        {
+          source: smelter.id,
+          sourceHandle: 'out-0',
+          target: assembler.id,
+          targetHandle: 'in-0',
+        },
+        { beltTier: 1, billedSegments: 0, paidCost: {} },
+      ).ok,
+    ).toBe(true);
+
+    const zeroEdge = useGraphStore
+      .getState()
+      .graphs[activeBoardId].edges.find(
+        (e) => e.source === smelter.id && e.target === assembler.id,
+      )!;
+    const whBeforeZero = { ...useRuntimeStore.getState().global.warehouse };
+
+    expect(tryUpgradeEdgeBeltTier(zeroEdge.id, 3)).toBe(true);
+    expect(useRuntimeStore.getState().global.warehouse).toEqual(whBeforeZero);
+    const zeroUpgraded = useGraphStore
+      .getState()
+      .graphs[activeBoardId].edges.find((e) => e.id === zeroEdge.id)!;
+    expect(zeroUpgraded.data?.beltTier).toBe(3);
+    expect(zeroUpgraded.data?.paidCost).toEqual({});
+
+    expect(tryUpgradeEdgeBeltTier(zeroEdge.id, 1)).toBe(true);
+    expect(useRuntimeStore.getState().global.warehouse).toEqual(whBeforeZero);
+
+    // 2. Converted underground tunnel: upgrading edgeIn (billedSegments=0) syncs edgeIn/edgeUg/edgeOut & bills edgeUg ONCE
+    useGraphStore.getState().deleteEdge(zeroEdge.id);
+    expect(
+      useGraphStore.getState().onConnect(
+        {
+          source: smelter.id,
+          sourceHandle: 'out-0',
+          target: assembler.id,
+          targetHandle: 'in-0',
+        },
+        {
+          beltTier: 1,
+          billedSegments: 2,
+          paidCost: computeBeltBuildCost(1, 2),
+        },
+      ).ok,
+    ).toBe(true);
+    const paidEdge = useGraphStore
+      .getState()
+      .graphs[activeBoardId].edges.find(
+        (e) => e.source === smelter.id && e.target === assembler.id,
+      )!;
+    expect(tryConvertEdgeToTunnel(paidEdge.id)).toBe(true);
+
+    const edgesAfterTunnel = useGraphStore.getState().graphs[activeBoardId].edges;
+    const edgeIn = edgesAfterTunnel.find((e) => e.source === smelter.id)!;
+    const edgeUg = edgesAfterTunnel.find((e) => e.data?.isUnderground)!;
+    const edgeOut = edgesAfterTunnel.find((e) => e.target === assembler.id)!;
+    expect(edgeIn.data?.billedSegments).toBe(0);
+    expect(edgeOut.data?.billedSegments).toBe(0);
+    expect(edgeUg.data?.billedSegments).toBe(2);
+
+    const whBeforeTunnelUp = { ...useRuntimeStore.getState().global.warehouse };
+    const revBeforeTunnelUp = useGraphStore.getState().revision;
+    expect(tryUpgradeEdgeBeltTier(edgeIn.id, 3)).toBe(true);
+    // Atomic single revision bump for all 3 segments
+    expect(useGraphStore.getState().revision).toBe(revBeforeTunnelUp + 1);
+
+    const expectedDelta = computeBeltTransitionDelta(1, 3, 2);
+    for (const [k, v] of Object.entries(expectedDelta.spend)) {
+      expect(useRuntimeStore.getState().global.warehouse[k as ItemId]).toBe(
+        (whBeforeTunnelUp[k as ItemId] ?? 0) - (v ?? 0),
+      );
+    }
+
+    const syncedEdges = useGraphStore.getState().graphs[activeBoardId].edges;
+    expect(syncedEdges.find((e) => e.id === edgeIn.id)?.data?.beltTier).toBe(3);
+    expect(syncedEdges.find((e) => e.id === edgeUg.id)?.data?.beltTier).toBe(3);
+    expect(syncedEdges.find((e) => e.id === edgeOut.id)?.data?.beltTier).toBe(3);
+    expect(syncedEdges.find((e) => e.id === edgeIn.id)?.data?.paidCost).toEqual({});
+    expect(syncedEdges.find((e) => e.id === edgeOut.id)?.data?.paidCost).toEqual({});
+    expect(syncedEdges.find((e) => e.id === edgeUg.id)?.data?.paidCost).toEqual(
+      computeBeltBuildCost(3, 2),
+    );
+
+    // Downgrade via edgeOut returns 100% exact materials
+    expect(tryUpgradeEdgeBeltTier(edgeOut.id, 1)).toBe(true);
+    expect(useRuntimeStore.getState().global.warehouse).toEqual(whBeforeTunnelUp);
+  });
+
+  it('excludes logistics drones/vessels from computeNodeTotalBuildCost to eliminate vehicle duplication/loss', () => {
+    const ilsCost = computeNodeTotalBuildCost({
+      buildingId: 'interstellar_logistics_station',
+      label: 'ILS',
+      enabled: true,
+      stackCount: 1,
+      droneCount: 50,
+      vesselCount: 10,
+    });
+    expect(ilsCost.logistics_drone).toBeUndefined();
+    expect(ilsCost.logistics_vessel).toBeUndefined();
+    expect(ilsCost).toEqual(BUILDINGS_BY_ID.interstellar_logistics_station.buildCost);
+  });
+
+  it('sanitizes forged blueprints, recomputes true node + belt costs, rejects forbidden nodes/half tunnels, and enforces tech locks on placement/paste', () => {
+    // 1. Forged zero buildCost + excessive stackCount + loaded drones + internal belt
+    const forged = {
+      name: 'Forged Free Factory',
+      code: 'HACK',
+      internalNodes: [
+        {
+          id: 'n1',
+          position: { x: 0, y: 0 },
+          data: {
+            buildingId: 'arc_smelter',
+            label: 'S1',
+            enabled: true,
+            stackCount: 999,
+            recipeId: 'smelt_iron_ingot',
+          },
+        },
+        {
+          id: 'n2',
+          position: { x: 320, y: 0 },
+          data: {
+            buildingId: 'planetary_logistics_station',
+            label: 'PLS',
+            enabled: true,
+            stackCount: 1,
+            droneCount: 50,
+          },
+        },
+      ],
+      internalEdges: [
+        {
+          id: 'e1',
+          source: 'n1',
+          sourceHandle: 'out-0',
+          target: 'n2',
+          targetHandle: 'in-0',
+          beltTier: 3,
+          billedSegments: 2,
+          paidCost: {},
+        },
+      ],
+      inputPorts: [],
+      outputPorts: [],
+      buildCost: {},
+      totalBasePowerKw: 0,
+    };
+
+    const sanitized = sanitizeAndRecomputeBlueprint(forged);
+    expect(sanitized.ok).toBe(true);
+    if (sanitized.ok) {
+      expect(sanitized.spec.internalNodes[0].data.stackCount).toBe(64);
+      expect(sanitized.spec.internalNodes[1].data.droneCount).toBe(0);
+      expect(sanitized.spec.internalEdges[0].paidCost).toEqual(
+        computeBeltBuildCost(3, 2),
+      );
+      expect(sanitized.spec.buildCost.graphene).toBe(2);
+      expect(sanitized.spec.buildCost.iron_ingot).toBeGreaterThan(200);
+      expect(sanitized.spec.totalBasePowerKw).toBe(
+        BUILDINGS_BY_ID.arc_smelter.powerKw * 64 +
+          BUILDINGS_BY_ID.planetary_logistics_station.powerKw,
+      );
+    }
+
+    // 2. Rejects forbidden buildings & unpaired half underground_tunnel
+    expect(
+      sanitizeAndRecomputeBlueprint({
+        ...forged,
+        internalNodes: [
+          {
+            id: 'v1',
+            position: { x: 0, y: 0 },
+            data: { buildingId: 'ore_vein', label: 'Vein', enabled: true, stackCount: 1 },
+          },
+        ],
+        internalEdges: [],
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      sanitizeAndRecomputeBlueprint({
+        ...forged,
+        internalNodes: [
+          {
+            id: 't1',
+            position: { x: 0, y: 0 },
+            data: {
+              buildingId: 'underground_tunnel',
+              label: 'Half Tunnel',
+              enabled: true,
+              stackCount: 1,
+              tunnelRole: 'entry',
+              tunnelPairId: 'missing-exit',
+            },
+          },
+        ],
+        internalEdges: [],
+      }).ok,
+    ).toBe(false);
+
+    // 3. Tech lock check on tryPlaceBlueprint: starter tech blocks locked buildings & clamps beltTier/stackCount
+    setRuntimeContext({
+      warehouse: makeRichWarehouse(1000),
+      unlockedTechIds: [...INITIAL_UNLOCKED_TECHS],
+    });
+    if (sanitized.ok) {
+      // Contains planetary_logistics_station which is locked under INITIAL_UNLOCKED_TECHS
+      expect(tryPlaceBlueprint(sanitized.spec)).toBe(false);
+    }
+
+    // Blueprint with only starter buildings but Mk.III belt and stackCount=6 -> clamped to Mk.I and stackCount=1
+    const starterBp = sanitizeAndRecomputeBlueprint({
+      name: 'Starter Pair',
+      code: 'STP',
+      internalNodes: [
+        {
+          id: 's1',
+          position: { x: 0, y: 0 },
+          data: {
+            buildingId: 'arc_smelter',
+            label: 'S1',
+            enabled: true,
+            stackCount: 6,
+            recipeId: 'smelt_iron_ingot',
+          },
+        },
+        {
+          id: 'a1',
+          position: { x: 200, y: 0 },
+          data: {
+            buildingId: 'assembler_mk1',
+            label: 'A1',
+            enabled: true,
+            stackCount: 4,
+            recipeId: 'craft_gear',
+          },
+        },
+      ],
+      internalEdges: [
+        {
+          id: 'ie1',
+          source: 's1',
+          target: 'a1',
+          beltTier: 3,
+          billedSegments: 2,
+        },
+      ],
+      inputPorts: [],
+      outputPorts: [],
+      buildCost: {},
+      totalBasePowerKw: 0,
+    });
+    expect(starterBp.ok).toBe(true);
+    if (starterBp.ok) {
+      expect(tryPlaceBlueprint(starterBp.spec)).toBe(true);
+      const activeBoardId = useGraphStore.getState().activeBoardId;
+      const placed = useGraphStore
+        .getState()
+        .graphs[activeBoardId].nodes.find(
+          (n) => n.data.buildingId === 'blueprint_module',
+        )!;
+      expect(placed.data.blueprint?.internalNodes[0].data.stackCount).toBe(1);
+      expect(placed.data.blueprint?.internalEdges[0].beltTier).toBe(1);
+      expect(placed.data.blueprint?.buildCost.graphene).toBeUndefined();
+    }
+
+    // 4. Duplicate & Paste enforce recipe/photon tech locks
+    const receiver = useGraphStore
+      .getState()
+      .addBuildingNode('ray_receiver', { x: 500, y: 300 });
+    useGraphStore.getState().updateNodeData(receiver.id, { receiverMode: 'photon' });
+    setRuntimeContext({
+      warehouse: makeRichWarehouse(1000),
+      unlockedTechIds: ['basic_industry', 'ray_receiver_tech'],
+    });
+    expect(tryDuplicateNode(receiver.id)).toBe(false);
+    useGraphStore.getState().setSelectedNodeId(receiver.id);
+    expect(tryCopySelectedNodes()).toBe(true);
+    expect(tryPasteCopiedNodes()).toBe(false);
+  });
+
+  it('packs internal belt costs & port kinds and unpacks paired underground tunnels with fresh ids/codes', () => {
+    const activeBoardId = useGraphStore.getState().activeBoardId;
+    const smelter = useGraphStore
+      .getState()
+      .addBuildingNode('arc_smelter', { x: 200, y: 200 });
+    const assembler = useGraphStore
+      .getState()
+      .addBuildingNode('assembler_mk1', { x: 600, y: 200 });
+    useGraphStore.getState().onConnect(
+      {
+        source: smelter.id,
+        sourceHandle: 'out-0',
+        target: assembler.id,
+        targetHandle: 'in-0',
+      },
+      { beltTier: 2, billedSegments: 2, paidCost: computeBeltBuildCost(2, 2) },
+    );
+    const edge = useGraphStore
+      .getState()
+      .graphs[activeBoardId].edges.find((e) => e.source === smelter.id)!;
+    expect(tryConvertEdgeToTunnel(edge.id)).toBe(true);
+
+    const nodesNow = useGraphStore.getState().graphs[activeBoardId].nodes;
+    const tunEntry = nodesNow.find(
+      (n) => n.data.buildingId === 'underground_tunnel' && n.data.tunnelRole === 'entry',
+    )!;
+    const tunExit = nodesNow.find(
+      (n) => n.data.buildingId === 'underground_tunnel' && n.data.tunnelRole === 'exit',
+    )!;
+
+    // Packing half a tunnel must fail
+    const halfPack = useGraphStore
+      .getState()
+      .packNodesToBlueprint([smelter.id, tunEntry.id], 'Half', 'HLF');
+    expect(halfPack.ok).toBe(false);
+
+    // Packing complete tunnel pair succeeds and preserves belt cost + port kinds
+    const fullPack = useGraphStore
+      .getState()
+      .packNodesToBlueprint(
+        [smelter.id, tunEntry.id, tunExit.id, assembler.id],
+        'Full Tunnel Line',
+        'FTL',
+      );
+    expect(fullPack.ok).toBe(true);
+    if (fullPack.ok) {
+      const spec = fullPack.node.data.blueprint!;
+      expect(spec.buildCost.electromagnetic_turbine).toBe(2);
+      expect(spec.inputPorts[0]?.kind).toBe('item');
+
+      expect(useGraphStore.getState().unpackBlueprintNode(fullPack.node.id)).toBe(true);
+      const afterUnpack = useGraphStore.getState().graphs[activeBoardId];
+      const newEntry = afterUnpack.nodes.find(
+        (n) => n.data.buildingId === 'underground_tunnel' && n.data.tunnelRole === 'entry',
+      )!;
+      const newExit = afterUnpack.nodes.find(
+        (n) => n.data.buildingId === 'underground_tunnel' && n.data.tunnelRole === 'exit',
+      )!;
+      expect(newEntry.data.tunnelPairId).toBe(newExit.id);
+      expect(newExit.data.tunnelPairId).toBe(newEntry.id);
+      const restoredUg = afterUnpack.edges.find((e) => e.data?.isUnderground)!;
+      expect(restoredUg.data?.billedSegments).toBe(2);
+      expect(restoredUg.data?.paidCost).toEqual(computeBeltBuildCost(2, 2));
+    }
+  });
+
+  it('refunds incompatible belts on tryUpdateNodeConfig, guards storage shrink capacity, refunds demolished boards, and aggregates galaxy power in computeSaveSummary', () => {
+    const activeBoardId = useGraphStore.getState().activeBoardId;
+    const smelter = useGraphStore
+      .getState()
+      .addBuildingNode('arc_smelter', { x: 200, y: 200 });
+    const assembler = useGraphStore
+      .getState()
+      .addBuildingNode('assembler_mk1', { x: 500, y: 200 });
+
+    const beltCost = computeBeltBuildCost(1, 2);
+    useGraphStore.getState().onConnect(
+      {
+        source: smelter.id,
+        sourceHandle: 'out-0',
+        target: assembler.id,
+        targetHandle: 'in-0',
+      },
+      { beltTier: 1, billedSegments: 2, paidCost: beltCost },
+    );
+
+    // Switching smelter from smelt_iron_ingot -> smelt_copper_ingot makes belt to craft_gear incompatible
+    const whBeforeConfig = { ...useRuntimeStore.getState().global.warehouse };
+    expect(tryUpdateNodeConfig(smelter.id, { recipeId: 'smelt_copper_ingot' })).toBe(true);
+    expect(useGraphStore.getState().graphs[activeBoardId].edges).toHaveLength(0);
+    expect(useRuntimeStore.getState().global.warehouse.iron_ingot).toBe(
+      (whBeforeConfig.iron_ingot ?? 0) + (beltCost.iron_ingot ?? 0),
+    );
+
+    // Storage shrink guard when storageUsedSlots > target capacity
+    const storage = useGraphStore
+      .getState()
+      .addBuildingNode('storage_mk1', { x: 800, y: 200 });
+    useGraphStore.getState().updateNodeData(storage.id, { stackCount: 3 });
+    setRuntimeContext({
+      warehouse: makeRichWarehouse(500),
+      nodesById: {
+        [storage.id]: {
+          nodeId: storage.id,
+          status: 'RUN',
+          bufferRatio: 0.8,
+          loadRatio: 0,
+          throughputPerMin: 0,
+          powerKw: 0,
+          inputBuffers: [],
+          outputBuffers: [],
+          storageUsedSlots: 45,
+          storageSlotLimit: 60,
+          activeTick: 1,
+        },
+      },
+    });
+    expect(tryChangeNodeStackCount(storage.id, 2)).toBe(false);
+    expect(
+      useGraphStore
+        .getState()
+        .graphs[activeBoardId].nodes.find((n) => n.id === storage.id)?.data.stackCount,
+    ).toBe(3);
+
+    // Board demolition refunds buildings on that board
+    const expBoard = useGraphStore.getState().addBoard('测试星');
+    useGraphStore.getState().addBuildingNode('wind_turbine', { x: 300, y: 300 });
+    const whBeforeDemolishBoard = { ...useRuntimeStore.getState().global.warehouse };
+    expect(demolishBoardWithRefund(expBoard.id)).toBe(true);
+    expect(useRuntimeStore.getState().global.warehouse.iron_ingot).toBe(
+      (whBeforeDemolishBoard.iron_ingot ?? 0) +
+        (BUILDINGS_BY_ID.wind_turbine.buildCost.iron_ingot ?? 0),
+    );
+
+    // computeSaveSummary aggregates power across all planets in boardsPower
+    const summary = computeSaveSummary(
+      useGraphStore.getState().boards,
+      useGraphStore.getState().graphs,
+      {
+        ...useRuntimeStore.getState().global,
+        powerGenKw: 0,
+        powerReqKw: 0,
+        boardsPower: {
+          'planet-starter': {
+            boardId: 'planet-starter',
+            powerGenKw: 12000,
+            powerReqKw: 8000,
+            powerSatisfaction: 1,
+            accumulatorStoredKj: 0,
+            accumulatorCapacityKj: 0,
+            accumulatorNetKw: 0,
+          },
+          'planet-desert': {
+            boardId: 'planet-desert',
+            powerGenKw: 5000,
+            powerReqKw: 3000,
+            powerSatisfaction: 1,
+            accumulatorStoredKj: 0,
+            accumulatorCapacityKj: 0,
+            accumulatorNetKw: 0,
+          },
+        },
+      },
+    );
+    expect(summary.powerGenMW).toBe(17);
+    expect(summary.powerReqMW).toBe(11);
+  });
+
+  it('applies optimistic research queue updates, stabilizes 20Hz telemetry array references, resets waveform on board switch, and performs atomic batch rotation + stale undo skipping', () => {
+    // Initial/reset selectedNodeId must be null (no dangling pod-icarus)
+    expect(useGraphStore.getState().selectedNodeId).toBeNull();
+
+    // Optimistic V4 research queue updates
+    setRuntimeContext({
+      warehouse: makeRichWarehouse(200),
+      unlockedTechIds: ['basic_industry'],
+    });
+    useRuntimeStore.getState().applyOptimisticResearchQueue([]);
+    enqueueResearchTech('thermal_power', 'append');
+    expect(useRuntimeStore.getState().global.researchQueue).toEqual(['thermal_power']);
+    expect(useRuntimeStore.getState().global.activeTechId).toBe('thermal_power');
+    enqueueResearchTech('fluid_optics', 'append');
+    expect(useRuntimeStore.getState().global.researchQueue).toEqual([
+      'thermal_power',
+      'fluid_optics',
+    ]);
+    reorderResearchQueueTech('fluid_optics', 'top');
+    expect(useRuntimeStore.getState().global.researchQueue[0]).toBe('fluid_optics');
+    removeResearchQueueTech('fluid_optics');
+    expect(useRuntimeStore.getState().global.researchQueue).toEqual(['thermal_power']);
+
+    // 20Hz telemetry reference stability & waveform reset on board switch
+    const baseGlobal = useRuntimeStore.getState().global;
+    const makeTelemetry = (
+      boardId: string,
+      sample: number,
+    ): EngineTelemetrySnapshot => ({
+      tickCount: 1,
+      simTimeSec: 1,
+      tickRateHz: 60,
+      lastTickDurationMs: 1,
+      speed: 1,
+      activeBoardId: boardId,
+      nodes: {},
+      edges: {},
+      global: {
+        ...baseGlobal,
+        unlockedTechIds: ['basic_industry'],
+        researchQueue: ['thermal_power'],
+        waveformSample: sample,
+        waveformGenRatio: 1,
+      },
+    });
+    useRuntimeStore.getState().applyTelemetry(makeTelemetry('board-a', 0.7));
+    const techsRef1 = useRuntimeStore.getState().global.unlockedTechIds;
+    const queueRef1 = useRuntimeStore.getState().global.researchQueue;
+    useRuntimeStore.getState().applyTelemetry(makeTelemetry('board-a', 0.8));
+    expect(useRuntimeStore.getState().global.unlockedTechIds).toBe(techsRef1);
+    expect(useRuntimeStore.getState().global.researchQueue).toBe(queueRef1);
+
+    // Board switch resets old waveform samples
+    useRuntimeStore.getState().applyTelemetry(makeTelemetry('board-b', 0.2));
+    const wave = useRuntimeStore.getState().waveformHistory;
+    expect(wave[wave.length - 1].load).toBe(0.2);
+    expect(wave[wave.length - 2].load).toBe(0);
+
+    // Atomic batch rotation bumps revision once & undo skips stale deleted-node snapshots
+    const n1 = useGraphStore.getState().addBuildingNode('arc_smelter', { x: 200, y: 200 });
+    const n2 = useGraphStore.getState().addBuildingNode('arc_smelter', { x: 400, y: 200 });
+    const revBeforeRot = useGraphStore.getState().revision;
+    expect(tryBatchRotateNodes([n1.id, n2.id], true)).toBe(2);
+    expect(useGraphStore.getState().revision).toBe(revBeforeRot + 1);
+
+    // Delete both rotated nodes -> undo snapshot now affects no surviving nodes and must return false
+    useGraphStore.getState().deleteNodesBatch([n1.id, n2.id]);
+    expect(tryUndoGraphAction()).toBe(false);
   });
 });

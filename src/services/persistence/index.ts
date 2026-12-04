@@ -14,9 +14,11 @@ export {
   clearWorkspaceFromIndexedDB,
   createDebouncedSaver,
   downloadSaveEnvelopeJson,
+  getActiveStorageKey,
   loadWorkspaceFromIndexedDB,
   parseImportedSaveJson,
   saveWorkspaceToIndexedDB,
   serializeSaveEnvelope,
+  setActiveStorageUserId,
   type DebouncedSaver,
 } from './storage';

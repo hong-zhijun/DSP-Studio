@@ -6,7 +6,7 @@ import {
   isBuildingMaterial,
   type ItemId,
 } from '@/data/items';
-import { INITIAL_UNLOCKED_TECHS } from '@/data/techTree';
+import { INITIAL_UNLOCKED_TECHS, type TechId } from '@/data/techTree';
 import type {
   EdgeRuntimeMetrics,
   EngineTelemetrySnapshot,
@@ -23,6 +23,7 @@ export interface PowerWavePoint {
 
 export interface RuntimeState {
   workerConnected: boolean;
+  activeBoardId: string | null;
   tickCount: number;
   simTimeSec: number;
   tickRateHz: number;
@@ -42,46 +43,67 @@ export interface RuntimeState {
   applyOptimisticWarehouseDelta: (
     deltas: Partial<Record<ItemId, number>>,
   ) => void;
+  applyOptimisticResearchQueue: (nextQueue: TechId[]) => void;
+  resetRuntime: (options?: { preserveWorkerConnected?: boolean }) => void;
   setEngineError: (message: string | null) => void;
 }
 
-const INITIAL_GLOBAL: GlobalTelemetryMetrics = {
-  nodeCount: 0,
-  edgeCount: 0,
-  totalThroughput: 0,
-  powerGenKw: 0,
-  powerReqKw: 0,
-  powerSatisfaction: 1,
-  boardsPower: {},
-  dysonSolarSails: 0,
-  dysonStructurePoints: 0,
-  dysonCellSails: 0,
-  dysonOrbitPowerKw: 0,
-  rayReceivedKw: 0,
-  blueRatePerMin: 0,
-  redRatePerMin: 0,
-  yellowRatePerMin: 0,
-  purpleRatePerMin: 0,
-  greenRatePerMin: 0,
-  whiteRatePerMin: 0,
-  logisticsFlights: [],
-  itemRates: {},
-  boardItemRates: {},
-  materials: { ...STARTER_MATERIALS },
-  warehouse: { ...STARTER_MATERIALS },
-  backpackUsedSlots: calcInventoryUsedSlots(STARTER_MATERIALS),
-  backpackSlotLimit: BACKPACK_SLOT_LIMIT,
-  craftQueue: [],
-  unlockedTechIds: [...INITIAL_UNLOCKED_TECHS],
-  activeTechId: 'thermal_power',
-  researchQueue: ['thermal_power'],
-  techProgress: {},
-  waveformSample: 0,
-  waveformGenRatio: 1,
-};
+function createInitialWaveform(): PowerWavePoint[] {
+  return Array.from({ length: MAX_WAVEFORM_POINTS }, () => ({
+    load: 0,
+    gen: 1,
+  }));
+}
+
+function createInitialGlobal(): GlobalTelemetryMetrics {
+  return {
+    nodeCount: 0,
+    edgeCount: 0,
+    totalThroughput: 0,
+    powerGenKw: 0,
+    powerReqKw: 0,
+    powerSatisfaction: 1,
+    boardsPower: {},
+    dysonSolarSails: 0,
+    dysonStructurePoints: 0,
+    dysonCellSails: 0,
+    dysonOrbitPowerKw: 0,
+    rayReceivedKw: 0,
+    blueRatePerMin: 0,
+    redRatePerMin: 0,
+    yellowRatePerMin: 0,
+    purpleRatePerMin: 0,
+    greenRatePerMin: 0,
+    whiteRatePerMin: 0,
+    logisticsFlights: [],
+    itemRates: {},
+    boardItemRates: {},
+    materials: { ...STARTER_MATERIALS },
+    warehouse: { ...STARTER_MATERIALS },
+    backpackUsedSlots: calcInventoryUsedSlots(STARTER_MATERIALS),
+    backpackSlotLimit: BACKPACK_SLOT_LIMIT,
+    craftQueue: [],
+    unlockedTechIds: [...INITIAL_UNLOCKED_TECHS],
+    activeTechId: 'thermal_power',
+    researchQueue: ['thermal_power'],
+    techProgress: {},
+    waveformSample: 0,
+    waveformGenRatio: 1,
+  };
+}
+
+function arraysShallowEqual<T>(a: readonly T[], b: readonly T[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
 
 export const useRuntimeStore = create<RuntimeState>((set) => ({
   workerConnected: false,
+  activeBoardId: null,
   tickCount: 0,
   simTimeSec: 0,
   tickRateHz: 60,
@@ -89,11 +111,8 @@ export const useRuntimeStore = create<RuntimeState>((set) => ({
   speed: 1,
   nodesById: {},
   edgesById: {},
-  global: INITIAL_GLOBAL,
-  waveformHistory: Array.from({ length: MAX_WAVEFORM_POINTS }, () => ({
-    load: 0,
-    gen: 1,
-  })),
+  global: createInitialGlobal(),
+  waveformHistory: createInitialWaveform(),
   lastError: null,
 
   setWorkerConnected: (workerConnected) => set({ workerConnected }),
@@ -104,12 +123,43 @@ export const useRuntimeStore = create<RuntimeState>((set) => ({
         load: snapshot.global.waveformSample,
         gen: snapshot.global.waveformGenRatio,
       };
+      const boardSwitched =
+        state.activeBoardId !== null &&
+        state.activeBoardId !== snapshot.activeBoardId;
+      const baseWave = boardSwitched
+        ? createInitialWaveform()
+        : state.waveformHistory;
       const nextWave =
-        state.waveformHistory.length >= MAX_WAVEFORM_POINTS
-          ? [...state.waveformHistory.slice(1), point]
-          : [...state.waveformHistory, point];
+        baseWave.length >= MAX_WAVEFORM_POINTS
+          ? [...baseWave.slice(1), point]
+          : [...baseWave, point];
+
+      const stableUnlockedTechIds = arraysShallowEqual(
+        state.global.unlockedTechIds,
+        snapshot.global.unlockedTechIds,
+      )
+        ? state.global.unlockedTechIds
+        : snapshot.global.unlockedTechIds;
+
+      const stableResearchQueue = arraysShallowEqual(
+        state.global.researchQueue,
+        snapshot.global.researchQueue,
+      )
+        ? state.global.researchQueue
+        : snapshot.global.researchQueue;
+
+      const nextGlobal =
+        stableUnlockedTechIds === snapshot.global.unlockedTechIds &&
+        stableResearchQueue === snapshot.global.researchQueue
+          ? snapshot.global
+          : {
+              ...snapshot.global,
+              unlockedTechIds: stableUnlockedTechIds,
+              researchQueue: stableResearchQueue,
+            };
 
       return {
+        activeBoardId: snapshot.activeBoardId,
         tickCount: snapshot.tickCount,
         simTimeSec: snapshot.simTimeSec,
         tickRateHz: snapshot.tickRateHz,
@@ -117,7 +167,7 @@ export const useRuntimeStore = create<RuntimeState>((set) => ({
         speed: snapshot.speed,
         nodesById: snapshot.nodes,
         edgesById: snapshot.edges,
-        global: snapshot.global,
+        global: nextGlobal,
         waveformHistory: nextWave,
       };
     }),
@@ -169,6 +219,33 @@ export const useRuntimeStore = create<RuntimeState>((set) => ({
         },
       };
     }),
+
+  applyOptimisticResearchQueue: (nextQueue) =>
+    set((state) => {
+      const copied = [...nextQueue];
+      return {
+        global: {
+          ...state.global,
+          researchQueue: copied,
+          activeTechId: copied[0] ?? null,
+        },
+      };
+    }),
+
+  resetRuntime: (options) =>
+    set((state) => ({
+      workerConnected:
+        options?.preserveWorkerConnected === false ? false : state.workerConnected,
+      activeBoardId: null,
+      tickCount: 0,
+      simTimeSec: 0,
+      lastTickDurationMs: 0,
+      nodesById: {},
+      edgesById: {},
+      global: createInitialGlobal(),
+      waveformHistory: createInitialWaveform(),
+      lastError: null,
+    })),
 
   setEngineError: (lastError) => set({ lastError }),
 }));

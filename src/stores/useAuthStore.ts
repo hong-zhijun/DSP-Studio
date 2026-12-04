@@ -6,7 +6,11 @@ import {
   registerWithPassword,
   type AuthUser,
 } from '@/services/api/authApi';
-import type { SaveEnvelope, WorkspaceSavePayload } from '@/services/persistence';
+import {
+  setActiveStorageUserId,
+  type SaveEnvelope,
+  type WorkspaceSavePayload,
+} from '@/services/persistence';
 
 export type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated';
 export type CloudSyncStatus = 'idle' | 'syncing' | 'synced' | 'error';
@@ -50,6 +54,16 @@ const EMPTY_VISITOR: VisitorModeState = {
   ownBackup: null,
 };
 
+const COPIED_BLUEPRINTS_STORAGE_KEY = 'dsp-studio:copied-blueprints';
+
+let beforeLogoutHandler: (() => Promise<void>) | null = null;
+
+export function registerBeforeLogoutHandler(
+  handler: (() => Promise<void>) | null,
+): void {
+  beforeLogoutHandler = handler;
+}
+
 export const useAuthStore = create<AuthState>((set, get) => ({
   status: 'loading',
   user: null,
@@ -62,6 +76,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set({ status: 'loading' });
     try {
       const user = await fetchCurrentUser();
+      setActiveStorageUserId(user ? user.id : null);
       set({
         user,
         status: user ? 'authenticated' : 'unauthenticated',
@@ -69,6 +84,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       });
       return user;
     } catch {
+      setActiveStorageUserId(null);
       set({
         user: null,
         status: 'unauthenticated',
@@ -82,11 +98,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set({ submitting: true });
     try {
       const user = await loginWithPassword(username, password);
+      setActiveStorageUserId(user.id);
       set({
         user,
         status: 'authenticated',
         submitting: false,
         visitorMode: EMPTY_VISITOR,
+        cloudSyncStatus: 'idle',
+        lastCloudSyncedAt: null,
       });
       return user;
     } catch (err) {
@@ -99,11 +118,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set({ submitting: true });
     try {
       const user = await registerWithPassword(username, password);
+      setActiveStorageUserId(user.id);
       set({
         user,
         status: 'authenticated',
         submitting: false,
         visitorMode: EMPTY_VISITOR,
+        cloudSyncStatus: 'idle',
+        lastCloudSyncedAt: null,
       });
       return user;
     } catch (err) {
@@ -113,10 +135,22 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   logout: async () => {
+    const wasAuthenticated = get().status === 'authenticated';
     set({ submitting: true });
     try {
+      if (wasAuthenticated && beforeLogoutHandler) {
+        await beforeLogoutHandler().catch(() => undefined);
+      }
       await logoutSession();
     } finally {
+      setActiveStorageUserId(null);
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.removeItem(COPIED_BLUEPRINTS_STORAGE_KEY);
+        }
+      } catch {
+        // Ignore storage cleanup error
+      }
       set({
         user: null,
         status: 'unauthenticated',

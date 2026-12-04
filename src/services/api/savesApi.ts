@@ -86,15 +86,28 @@ export async function uploadMySave(
   return data.save;
 }
 
+export const KEEPALIVE_MAX_BYTES = 60_000;
+
 /**
  * Best-effort keepalive save used during tab close (`pagehide` / `beforeunload`)
  * so the final pre-close factory state is flushed before production stops.
+ * Skips keepalive fetch when the serialized UTF-8 payload exceeds 60 KiB
+ * (browser keepalive hard cap is 64 KiB).
  */
 export function uploadMySaveKeepalive(
   envelope: SaveEnvelope<WorkspaceSavePayload>,
   summary: SaveSummary,
-): void {
+): boolean {
   try {
+    const body = JSON.stringify({
+      schemaVersion: envelope.schemaVersion,
+      envelope,
+      summary,
+    });
+    const byteLength = new TextEncoder().encode(body).byteLength;
+    if (byteLength > KEEPALIVE_MAX_BYTES) {
+      return false;
+    }
     void fetch('/api/saves/me', {
       method: 'PUT',
       credentials: 'same-origin',
@@ -103,14 +116,12 @@ export function uploadMySaveKeepalive(
         Accept: 'application/json',
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        schemaVersion: envelope.schemaVersion,
-        envelope,
-        summary,
-      }),
-    });
+      body,
+    }).catch(() => undefined);
+    return true;
   } catch {
     // Ignore unload fetch errors
+    return false;
   }
 }
 

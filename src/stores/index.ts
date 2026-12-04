@@ -1,4 +1,5 @@
 export {
+  registerBeforeLogoutHandler,
   useAuthStore,
   type AuthState,
   type AuthStatus,
@@ -7,6 +8,7 @@ export {
 } from './useAuthStore';
 export {
   canAffordMaterialCost,
+  computeGraphTotalBuildCost,
   computeNodeTotalBuildCost,
   computeSaveSummary,
   mergeMaterialCosts,

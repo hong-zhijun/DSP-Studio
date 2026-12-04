@@ -10,29 +10,65 @@ import {
 const LEGACY_INDEXED_DB_STORAGE_KEY = 'dsp-studio:workspace:primary';
 const INDEXED_DB_STORAGE_KEY = 'dsp-studio:workspace:v3';
 
+let activeStorageUserId: string | number | null = null;
+
+export function setActiveStorageUserId(userId: string | number | null): void {
+  activeStorageUserId = userId;
+}
+
+export function getActiveStorageKey(
+  userId: string | number | null = activeStorageUserId,
+): string {
+  if (
+    userId !== null &&
+    userId !== undefined &&
+    String(userId).trim().length > 0
+  ) {
+    return `${INDEXED_DB_STORAGE_KEY}:u:${String(userId).trim()}`;
+  }
+  return INDEXED_DB_STORAGE_KEY;
+}
+
 export async function saveWorkspaceToIndexedDB(
   payload: WorkspaceSavePayload,
   createdAt?: number,
 ): Promise<SaveEnvelope<WorkspaceSavePayload>> {
   const envelope = createSaveEnvelope(payload, createdAt);
-  await set(INDEXED_DB_STORAGE_KEY, envelope);
+  await set(getActiveStorageKey(), envelope);
   return envelope;
 }
 
 export async function loadWorkspaceFromIndexedDB(): Promise<ParseEnvelopeResult | null> {
-  const raw = await get<unknown>(INDEXED_DB_STORAGE_KEY);
-  if (raw === undefined || raw === null) {
-    // Clean up legacy V1/V2 local cache so stale data never overwrites fresh V3 saves
-    await del(LEGACY_INDEXED_DB_STORAGE_KEY).catch(() => undefined);
-    return null;
+  const key = getActiveStorageKey();
+  const raw = await get<unknown>(key);
+  if (raw !== undefined && raw !== null) {
+    return migrateAndValidateEnvelope(raw);
   }
-  return migrateAndValidateEnvelope(raw);
+
+  // One-time compatibility fallback for legacy single-key V3 cache when migrating to per-user keys
+  if (key !== INDEXED_DB_STORAGE_KEY) {
+    const legacySingleRaw = await get<unknown>(INDEXED_DB_STORAGE_KEY);
+    if (legacySingleRaw !== undefined && legacySingleRaw !== null) {
+      const migrated = migrateAndValidateEnvelope(legacySingleRaw);
+      if (migrated.ok) {
+        await set(key, migrated.envelope).catch(() => undefined);
+        await del(INDEXED_DB_STORAGE_KEY).catch(() => undefined);
+      }
+      return migrated;
+    }
+  }
+
+  // Clean up legacy V1/V2 local cache so stale data never overwrites fresh V3 saves
+  await del(LEGACY_INDEXED_DB_STORAGE_KEY).catch(() => undefined);
+  return null;
 }
 
 export async function clearWorkspaceFromIndexedDB(): Promise<void> {
+  const key = getActiveStorageKey();
   await Promise.all([
-    del(INDEXED_DB_STORAGE_KEY),
+    del(key),
     del(LEGACY_INDEXED_DB_STORAGE_KEY),
+    ...(key === INDEXED_DB_STORAGE_KEY ? [] : [del(INDEXED_DB_STORAGE_KEY)]),
   ]);
 }
 
