@@ -9,6 +9,8 @@ import {
 } from '@/data/belts';
 import {
   BUILDINGS_BY_ID,
+  computeBuildingTransitionDelta,
+  getBuildingUpgradeChain,
   type BuildingId,
   type MaterialCost,
 } from '@/data/buildings';
@@ -16,6 +18,7 @@ import {
   BACKPACK_SLOT_LIMIT,
   ITEMS_BY_ID,
   SOLID_ORE_IDS,
+  STORAGE_SLOTS_PER_STACK,
   calcSlotHeadroom,
   type ItemId,
 } from '@/data/items';
@@ -56,7 +59,6 @@ import {
   usePreferencesStore,
   useRuntimeStore,
 } from '@/stores';
-import { computeGraphTotalBuildCost } from '@/stores/useGraphStore';
 import type {
   BlueprintModuleSpec,
   EngineeringEdgeData,
@@ -716,59 +718,15 @@ function applyHistoryTransition(direction: 'undo' | 'redo'): boolean {
   }
 
   const graphState = useGraphStore.getState();
-  const current = graphState.graphs[graphState.activeBoardId];
-  if (!current) return false;
-
-  const target =
-    direction === 'undo'
-      ? graphState.peekUndoSnapshot()
-      : graphState.peekRedoSnapshot();
-  if (!target) return false;
-
-  const currentCost = computeGraphTotalBuildCost(current);
-  const targetCost = computeGraphTotalBuildCost(target);
-  const allKeys = new Set<ItemId>([
-    ...(Object.keys(currentCost) as ItemId[]),
-    ...(Object.keys(targetCost) as ItemId[]),
-  ]);
-
-  const spend: MaterialCost = {};
-  const netDeltas: Partial<Record<ItemId, number>> = {};
-  for (const key of allKeys) {
-    const diff = (targetCost[key] ?? 0) - (currentCost[key] ?? 0);
-    if (diff > 0) {
-      spend[key] = diff;
-      netDeltas[key] = -diff;
-    } else if (diff < 0) {
-      netDeltas[key] = -diff;
-    }
-  }
-
-  if (Object.keys(spend).length > 0) {
-    const afford = canAffordMaterialCost(
-      useRuntimeStore.getState().global.warehouse,
-      spend,
-      1,
-    );
-    if (!afford.ok) {
-      toast.warning(
-        direction === 'undo'
-          ? '背包材料不足，无法撤销'
-          : '背包材料不足，无法重做',
-        {
-          description: `恢复设施需补扣：${formatMaterialSummary(afford.missing)}`,
-        },
-      );
-      return false;
-    }
-  }
-
   const committed =
     direction === 'undo' ? graphState.commitUndo() : graphState.commitRedo();
   if (!committed) return false;
 
-  applyMaterialDelta(netDeltas);
-  toast.info(direction === 'undo' ? '已撤销上一步操作' : '已重做操作');
+  toast.info(
+    direction === 'undo'
+      ? '已撤销画布布局移动/旋转'
+      : '已重做画布布局移动/旋转',
+  );
   return true;
 }
 
@@ -1241,9 +1199,538 @@ export function returnToOwnPlanet(): void {
   });
 }
 
+function buildNetMaterialDeltas(
+  spend: MaterialCost,
+  refund: MaterialCost,
+): Partial<Record<ItemId, number>> {
+  const deltas: Partial<Record<ItemId, number>> = {};
+  for (const [k, v] of Object.entries(spend)) {
+    if (typeof v === 'number' && v > 0) {
+      const key = k as ItemId;
+      deltas[key] = (deltas[key] ?? 0) - v;
+    }
+  }
+  for (const [k, v] of Object.entries(refund)) {
+    if (typeof v === 'number' && v > 0) {
+      const key = k as ItemId;
+      deltas[key] = (deltas[key] ?? 0) + v;
+    }
+  }
+  for (const k of Object.keys(deltas) as ItemId[]) {
+    if (deltas[k] === 0) {
+      delete deltas[k];
+    }
+  }
+  return deltas;
+}
+
+function aggregateNetTransitions(
+  transitions: ReadonlyArray<{ spend: MaterialCost; refund: MaterialCost }>,
+): { spend: MaterialCost; refund: MaterialCost } {
+  const balance: Partial<Record<ItemId, number>> = {};
+  for (const t of transitions) {
+    for (const [k, v] of Object.entries(t.spend)) {
+      if (typeof v === 'number' && v > 0) {
+        const key = k as ItemId;
+        balance[key] = (balance[key] ?? 0) + v;
+      }
+    }
+    for (const [k, v] of Object.entries(t.refund)) {
+      if (typeof v === 'number' && v > 0) {
+        const key = k as ItemId;
+        balance[key] = (balance[key] ?? 0) - v;
+      }
+    }
+  }
+  const spend: MaterialCost = {};
+  const refund: MaterialCost = {};
+  for (const [k, net] of Object.entries(balance)) {
+    if (typeof net !== 'number' || net === 0) continue;
+    const key = k as ItemId;
+    if (net > 0) spend[key] = net;
+    else refund[key] = Math.abs(net);
+  }
+  return { spend, refund };
+}
+
+function buildStorageUpgradeDataPatch(
+  node: Node<FactoryNodeData>,
+  targetBuildingId: BuildingId,
+): Partial<FactoryNodeData> | undefined {
+  if (node.data.buildingId === 'storage_mk1' && targetBuildingId === 'storage_mk2') {
+    const nextFilters: Record<string, ItemId | null> = {
+      ...(node.data.portOutFilters ?? {}),
+    };
+    if (node.data.storageOutFilter) {
+      nextFilters['out-0'] = node.data.storageOutFilter;
+    }
+    return {
+      portOutFilters: nextFilters,
+      storageOutFilter: null,
+    };
+  }
+  if (node.data.buildingId === 'storage_mk2' && targetBuildingId === 'storage_mk1') {
+    return {
+      storageOutFilter: node.data.portOutFilters?.['out-0'] ?? null,
+      portOutFilters: undefined,
+    };
+  }
+  return undefined;
+}
+
 export function tryUpgradeNodeBuilding(
-  _nodeId: string,
-  _targetBuildingId: BuildingId,
+  nodeId: string,
+  targetBuildingId: BuildingId,
 ): boolean {
-  return false;
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止升降级建筑');
+    return false;
+  }
+
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId];
+  const node = activeGraph?.nodes.find((n) => n.id === nodeId);
+  if (!node) return false;
+
+  const fromId = node.data.buildingId;
+  if (fromId === targetBuildingId) return false;
+
+  const chain = getBuildingUpgradeChain(fromId);
+  if (!chain || !chain.includes(targetBuildingId)) {
+    toast.warning('无法原地替换该建筑', {
+      description: '仅支持同系列建筑原地升降级（行星内物流站与星际物流站不可互升）。',
+    });
+    return false;
+  }
+
+  const runtimeState = useRuntimeStore.getState();
+  const unlocked = getUnlockedBuildings(runtimeState.global.unlockedTechIds);
+  if (!unlocked.has(targetBuildingId)) {
+    const reqTech = getRequiredTechForBuilding(targetBuildingId);
+    toast.warning('目标建筑尚未解锁', {
+      description: reqTech
+        ? `请先在科技树研究：${reqTech.name}`
+        : `请先解锁前置科技后再升级至 ${BUILDINGS_BY_ID[targetBuildingId].name}。`,
+    });
+    return false;
+  }
+
+  const stackCount = Math.max(1, node.data.stackCount || 1);
+
+  if (fromId === 'storage_mk2' && targetBuildingId === 'storage_mk1') {
+    const hasPort2Belt = activeGraph.edges.some(
+      (e) =>
+        (e.target === nodeId && (e.targetHandle ?? 'in-0') === 'in-1') ||
+        (e.source === nodeId && (e.sourceHandle ?? 'out-0') === 'out-1'),
+    );
+    if (hasPort2Belt) {
+      toast.warning('请先拆除大型储物仓 #2 端口的传送带再降级');
+      return false;
+    }
+
+    const usedSlots = runtimeState.nodesById[nodeId]?.storageUsedSlots ?? 0;
+    const mk1Limit = STORAGE_SLOTS_PER_STACK * stackCount;
+    if (usedSlots > mk1Limit) {
+      toast.warning('当前存货格数超出小型储物仓上限，请先转移部分物品', {
+        description: `当前已用 ${usedSlots} 格，小型储物仓上限为 ${mk1Limit} 格。`,
+      });
+      return false;
+    }
+  }
+
+  const { spend, refund } = computeBuildingTransitionDelta(
+    fromId,
+    targetBuildingId,
+    stackCount,
+  );
+  if (Object.keys(spend).length > 0) {
+    const afford = canAffordMaterialCost(
+      runtimeState.global.warehouse,
+      spend,
+      1,
+    );
+    if (!afford.ok) {
+      toast.warning('背包材料不足，无法升降级建筑', {
+        description: `缺少：${formatMaterialSummary(afford.missing)}`,
+      });
+      return false;
+    }
+  }
+
+  const dataPatch = buildStorageUpgradeDataPatch(node, targetBuildingId);
+  const upgraded = graphState.upgradeNodeBuilding(
+    nodeId,
+    targetBuildingId,
+    dataPatch,
+  );
+  if (!upgraded) return false;
+
+  applyMaterialDelta(buildNetMaterialDeltas(spend, refund));
+
+  const isUpgrade = chain.indexOf(targetBuildingId) > chain.indexOf(fromId);
+  const targetDef = BUILDINGS_BY_ID[targetBuildingId];
+  const parts: string[] = [];
+  if (Object.keys(spend).length > 0) {
+    parts.push(`补扣：${formatMaterialSummary(spend)}`);
+  }
+  if (Object.keys(refund).length > 0) {
+    parts.push(`退还：${formatMaterialSummary(refund)}`);
+  }
+  toast.success(
+    isUpgrade
+      ? `已原地升级为 [${targetDef.code}] ${targetDef.name}`
+      : `已原地降级为 [${targetDef.code}] ${targetDef.name}`,
+    parts.length > 0 ? { description: parts.join(' · ') } : undefined,
+  );
+  return true;
+}
+
+interface BatchBeltCandidate {
+  edge: Edge<EngineeringEdgeData>;
+  fromTier: BeltTier;
+  targetTier: BeltTier;
+  segments: number;
+  spend: MaterialCost;
+  refund: MaterialCost;
+}
+
+interface BatchBuildingCandidate {
+  node: Node<FactoryNodeData>;
+  fromId: BuildingId;
+  targetId: BuildingId;
+  spend: MaterialCost;
+  refund: MaterialCost;
+}
+
+export interface BatchUpgradePreview {
+  beltCount: number;
+  beltTargetTier: BeltTier;
+  beltSpend: MaterialCost;
+  beltRefund: MaterialCost;
+  buildingCount: number;
+  buildingSpend: MaterialCost;
+  buildingRefund: MaterialCost;
+}
+
+function collectBatchUpgradeCandidates(
+  nodes: readonly Node<FactoryNodeData>[],
+  edges: readonly Edge<EngineeringEdgeData>[],
+  selectedNodeId: string | null,
+  selectedEdgeId: string | null,
+  unlockedTechIds: readonly TechId[],
+): {
+  beltTargetTier: BeltTier;
+  belts: BatchBeltCandidate[];
+  buildings: BatchBuildingCandidate[];
+} {
+  const rawSelectedNodes = nodes.filter((n) => n.selected);
+  const selectedNodes =
+    rawSelectedNodes.length > 0
+      ? rawSelectedNodes
+      : selectedNodeId
+        ? nodes.filter((n) => n.id === selectedNodeId)
+        : [];
+  const selectedNodeIdSet = new Set(selectedNodes.map((n) => n.id));
+
+  const maxBeltTier = getMaxBeltTier(unlockedTechIds);
+  const belts: BatchBeltCandidate[] = [];
+  for (const edge of edges) {
+    if (edge.data?.isVeinCoupling) continue;
+    const inScope =
+      Boolean(edge.selected) ||
+      (selectedEdgeId !== null && edge.id === selectedEdgeId) ||
+      (selectedNodeIdSet.has(edge.source) && selectedNodeIdSet.has(edge.target));
+    if (!inScope) continue;
+
+    const fromTier: BeltTier = edge.data?.beltTier ?? 1;
+    if (fromTier >= maxBeltTier) continue;
+
+    const segments =
+      edge.data?.billedSegments === 0
+        ? 0
+        : Math.max(1, edge.data?.billedSegments ?? 1);
+    const { spend, refund } =
+      segments > 0
+        ? computeBeltTransitionDelta(fromTier, maxBeltTier, segments)
+        : { spend: {}, refund: {} };
+    belts.push({
+      edge,
+      fromTier,
+      targetTier: maxBeltTier,
+      segments,
+      spend,
+      refund,
+    });
+  }
+
+  const unlockedBuildings = getUnlockedBuildings(unlockedTechIds);
+  const buildings: BatchBuildingCandidate[] = [];
+  for (const node of selectedNodes) {
+    const fromId = node.data.buildingId;
+    const chain = getBuildingUpgradeChain(fromId);
+    if (!chain) continue;
+    const currIdx = chain.indexOf(fromId);
+    if (currIdx < 0) continue;
+
+    let targetId: BuildingId | null = null;
+    for (let i = chain.length - 1; i > currIdx; i--) {
+      if (unlockedBuildings.has(chain[i])) {
+        targetId = chain[i];
+        break;
+      }
+    }
+    if (!targetId) continue;
+
+    const stackCount = Math.max(1, node.data.stackCount || 1);
+    const { spend, refund } = computeBuildingTransitionDelta(
+      fromId,
+      targetId,
+      stackCount,
+    );
+    buildings.push({
+      node,
+      fromId,
+      targetId,
+      spend,
+      refund,
+    });
+  }
+
+  return { beltTargetTier: maxBeltTier, belts, buildings };
+}
+
+export function computeBatchUpgradePreview(
+  nodes: readonly Node<FactoryNodeData>[],
+  edges: readonly Edge<EngineeringEdgeData>[],
+  selectedNodeId: string | null,
+  selectedEdgeId: string | null,
+  unlockedTechIds: readonly TechId[],
+): BatchUpgradePreview {
+  const { beltTargetTier, belts, buildings } = collectBatchUpgradeCandidates(
+    nodes,
+    edges,
+    selectedNodeId,
+    selectedEdgeId,
+    unlockedTechIds,
+  );
+  const beltNet = aggregateNetTransitions(belts);
+  const buildingNet = aggregateNetTransitions(buildings);
+  return {
+    beltCount: belts.length,
+    beltTargetTier,
+    beltSpend: beltNet.spend,
+    beltRefund: beltNet.refund,
+    buildingCount: buildings.length,
+    buildingSpend: buildingNet.spend,
+    buildingRefund: buildingNet.refund,
+  };
+}
+
+export function getBatchUpgradePreview(): BatchUpgradePreview {
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId];
+  const unlockedTechIds = useRuntimeStore.getState().global.unlockedTechIds;
+  return computeBatchUpgradePreview(
+    activeGraph?.nodes ?? [],
+    activeGraph?.edges ?? [],
+    graphState.selectedNodeId,
+    graphState.selectedEdgeId,
+    unlockedTechIds,
+  );
+}
+
+export function tryBatchUpgradeSelectedBelts(): number {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止批量升级传送带');
+    return 0;
+  }
+
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId];
+  if (!activeGraph) return 0;
+
+  const runtimeGlobal = useRuntimeStore.getState().global;
+  const { beltTargetTier, belts } = collectBatchUpgradeCandidates(
+    activeGraph.nodes,
+    activeGraph.edges,
+    graphState.selectedNodeId,
+    graphState.selectedEdgeId,
+    runtimeGlobal.unlockedTechIds,
+  );
+
+  if (belts.length === 0) {
+    toast.info('选中范围内没有可升级的传送带');
+    return 0;
+  }
+
+  const totalNet = aggregateNetTransitions(belts);
+  const fullAfford = canAffordMaterialCost(
+    runtimeGlobal.warehouse,
+    totalNet.spend,
+    1,
+  );
+
+  if (fullAfford.ok) {
+    for (const item of belts) {
+      const nextPaidCost =
+        item.segments > 0
+          ? computeBeltBuildCost(beltTargetTier, item.segments)
+          : {};
+      graphState.updateEdgeBeltTier(item.edge.id, beltTargetTier, nextPaidCost);
+    }
+    applyMaterialDelta(buildNetMaterialDeltas(totalNet.spend, totalNet.refund));
+
+    const spec = BELT_SPECS[beltTargetTier];
+    const parts: string[] = [];
+    if (Object.keys(totalNet.spend).length > 0) {
+      parts.push(`消耗：${formatMaterialSummary(totalNet.spend)}`);
+    }
+    if (Object.keys(totalNet.refund).length > 0) {
+      parts.push(`退还：${formatMaterialSummary(totalNet.refund)}`);
+    }
+    toast.success(`已批量升级 ${belts.length} 条传送带至 ${spec.name}`, {
+      description: parts.length > 0 ? parts.join(' · ') : `运力 ${spec.ratePerMin}/m`,
+    });
+    return belts.length;
+  }
+
+  // Partial settlement in order
+  const simPool: Partial<Record<ItemId, number>> = { ...runtimeGlobal.warehouse };
+  const appliedTransitions: Array<{ spend: MaterialCost; refund: MaterialCost }> = [];
+  let upgradedCount = 0;
+  let skippedCount = 0;
+
+  for (const item of belts) {
+    const afford = canAffordMaterialCost(simPool, item.spend, 1);
+    if (!afford.ok) {
+      skippedCount += 1;
+      continue;
+    }
+    const stepDeltas = buildNetMaterialDeltas(item.spend, item.refund);
+    for (const [k, delta] of Object.entries(stepDeltas)) {
+      if (typeof delta === 'number') {
+        const key = k as ItemId;
+        simPool[key] = Math.max(0, (simPool[key] ?? 0) + delta);
+      }
+    }
+    const nextPaidCost =
+      item.segments > 0
+        ? computeBeltBuildCost(beltTargetTier, item.segments)
+        : {};
+    graphState.updateEdgeBeltTier(item.edge.id, beltTargetTier, nextPaidCost);
+    appliedTransitions.push(item);
+    upgradedCount += 1;
+  }
+
+  if (upgradedCount === 0) {
+    toast.warning('背包材料不足，无法升级选中的传送带', {
+      description: `全量升级缺少：${formatMaterialSummary(fullAfford.missing)}`,
+    });
+    return 0;
+  }
+
+  const appliedNet = aggregateNetTransitions(appliedTransitions);
+  applyMaterialDelta(buildNetMaterialDeltas(appliedNet.spend, appliedNet.refund));
+  toast.warning(
+    `已升级 ${upgradedCount} 条传送带至 ${BELT_SPECS[beltTargetTier].name}（跳过 ${skippedCount} 条）`,
+    {
+      description: '其余传送带因背包材料不足已跳过。',
+    },
+  );
+  return upgradedCount;
+}
+
+export function tryBatchUpgradeSelectedBuildings(): number {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止批量升级建筑');
+    return 0;
+  }
+
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId];
+  if (!activeGraph) return 0;
+
+  const runtimeGlobal = useRuntimeStore.getState().global;
+  const { buildings } = collectBatchUpgradeCandidates(
+    activeGraph.nodes,
+    activeGraph.edges,
+    graphState.selectedNodeId,
+    graphState.selectedEdgeId,
+    runtimeGlobal.unlockedTechIds,
+  );
+
+  if (buildings.length === 0) {
+    toast.info('选中范围内没有可升级的同系建筑');
+    return 0;
+  }
+
+  const totalNet = aggregateNetTransitions(buildings);
+  const fullAfford = canAffordMaterialCost(
+    runtimeGlobal.warehouse,
+    totalNet.spend,
+    1,
+  );
+
+  if (fullAfford.ok) {
+    for (const item of buildings) {
+      const dataPatch = buildStorageUpgradeDataPatch(item.node, item.targetId);
+      graphState.upgradeNodeBuilding(item.node.id, item.targetId, dataPatch);
+    }
+    applyMaterialDelta(buildNetMaterialDeltas(totalNet.spend, totalNet.refund));
+
+    const parts: string[] = [];
+    if (Object.keys(totalNet.spend).length > 0) {
+      parts.push(`补扣：${formatMaterialSummary(totalNet.spend)}`);
+    }
+    if (Object.keys(totalNet.refund).length > 0) {
+      parts.push(`退还：${formatMaterialSummary(totalNet.refund)}`);
+    }
+    toast.success(
+      `已批量升级 ${buildings.length} 座建筑至当前最高已解锁等级`,
+      parts.length > 0 ? { description: parts.join(' · ') } : undefined,
+    );
+    return buildings.length;
+  }
+
+  // Partial settlement in order
+  const simPool: Partial<Record<ItemId, number>> = { ...runtimeGlobal.warehouse };
+  const appliedTransitions: Array<{ spend: MaterialCost; refund: MaterialCost }> = [];
+  let upgradedCount = 0;
+  let skippedCount = 0;
+
+  for (const item of buildings) {
+    const afford = canAffordMaterialCost(simPool, item.spend, 1);
+    if (!afford.ok) {
+      skippedCount += 1;
+      continue;
+    }
+    const stepDeltas = buildNetMaterialDeltas(item.spend, item.refund);
+    for (const [k, delta] of Object.entries(stepDeltas)) {
+      if (typeof delta === 'number') {
+        const key = k as ItemId;
+        simPool[key] = Math.max(0, (simPool[key] ?? 0) + delta);
+      }
+    }
+    const dataPatch = buildStorageUpgradeDataPatch(item.node, item.targetId);
+    graphState.upgradeNodeBuilding(item.node.id, item.targetId, dataPatch);
+    appliedTransitions.push(item);
+    upgradedCount += 1;
+  }
+
+  if (upgradedCount === 0) {
+    toast.warning('背包材料不足，无法升级选中的建筑', {
+      description: `全量升级缺少：${formatMaterialSummary(fullAfford.missing)}`,
+    });
+    return 0;
+  }
+
+  const appliedNet = aggregateNetTransitions(appliedTransitions);
+  applyMaterialDelta(buildNetMaterialDeltas(appliedNet.spend, appliedNet.refund));
+  toast.warning(
+    `已升级 ${upgradedCount} 座建筑（跳过 ${skippedCount} 座）`,
+    {
+      description: '其余建筑因背包材料不足已跳过。',
+    },
+  );
+  return upgradedCount;
 }

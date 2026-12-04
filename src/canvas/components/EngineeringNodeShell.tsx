@@ -104,13 +104,13 @@ export function getBuildingSizeTier(buildingId: BuildingId): NodeSizeTier {
     case 'assembler_mk2':
     case 'assembler_mk3':
     case 'fractionator':
-    case 'matrix_lab':
-    case 'matrix_lab_mk2':
       return 'lg';
     case 'oil_refinery':
     case 'chemical_plant':
     case 'chemical_plant_mk2':
     case 'particle_collider':
+    case 'matrix_lab':
+    case 'matrix_lab_mk2':
     case 'planetary_logistics_station':
     case 'interstellar_logistics_station':
     case 'blueprint_module':
@@ -173,6 +173,8 @@ export interface EngineeringNodeShellProps {
   disabled?: boolean;
   /** Fixed terrain/base anchor that cannot be dragged on canvas */
   locked?: boolean;
+  /** Max port count on any single side (ensures sufficient height for 4-6 handles) */
+  maxSidePorts?: number;
   /** Handle elements rendered around the shell */
   handles?: ReactNode;
   /** Node body content */
@@ -199,11 +201,18 @@ export function EngineeringNodeShell({
   selected = false,
   disabled = false,
   locked = false,
+  maxSidePorts = 1,
   handles,
   children,
   className,
 }: EngineeringNodeShellProps) {
   const spec = NODE_TIER_SPECS[sizeTier];
+  const minHeightClass =
+    maxSidePorts >= 6
+      ? 'min-h-[156px]'
+      : maxSidePorts >= 4
+        ? 'min-h-[124px]'
+        : undefined;
   const stripeTone: SemanticTone =
     faultTone === 'red'
       ? 'red'
@@ -214,8 +223,9 @@ export function EngineeringNodeShell({
   return (
     <div
       className={cn(
-        'relative rounded-[4px] border border-l-[3px] bg-panel font-mono text-[12.5px] text-fg-primary shadow-panel transition-colors duration-100 select-none',
+        'relative flex flex-col rounded-[4px] border border-l-[3px] bg-panel font-mono text-[12.5px] text-fg-primary shadow-panel transition-colors duration-100 select-none',
         spec.widthClass,
+        minHeightClass,
         LEFT_ACCENT_BORDER_CLASS[stripeTone],
         locked && 'cursor-default',
         selected
@@ -307,7 +317,7 @@ export function EngineeringNodeShell({
       </div>
 
       {/* Section 2: 1B Chamber Body (auto-sized to actual content, zero dead space) */}
-      <div className={cn('flex items-center', spec.bodyPadClass)}>
+      <div className={cn('flex flex-1 items-center', spec.bodyPadClass)}>
         {children}
       </div>
 
