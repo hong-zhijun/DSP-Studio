@@ -73,6 +73,7 @@ export function CanvasToolbar() {
   );
 
   const [packOpen, setPackOpen] = useState(false);
+  const [packInitialTab, setPackInitialTab] = useState<'pack' | 'share'>('pack');
 
   const handleResetZoom = () => {
     void setViewport({ x: 40, y: 20, zoom: 1 }, { duration: 180 });
@@ -90,16 +91,7 @@ export function CanvasToolbar() {
   };
 
   const handleOpenPack = () => {
-    if (isVisitor) {
-      toast.warning('只读观摩模式不可封装子模块');
-      return;
-    }
-    if (selectedNodeIds.length < 2) {
-      toast.info('请先框选至少 2 个加工/物流节点', {
-        description: '按住 Shift 拖动框选或 Shift+点击多个节点，再点击封装为子模块。',
-      });
-      return;
-    }
+    setPackInitialTab(selectedNodeIds.length >= 2 ? 'pack' : 'share');
     setPackOpen(true);
   };
 
@@ -290,15 +282,19 @@ export function CanvasToolbar() {
 
         <AppButton
           size="xs"
-          variant={selectedNodeIds.length >= 2 && !isVisitor ? 'primary' : 'default'}
-          disabled={isVisitor}
+          variant={selectedNodeIds.length >= 2 ? 'primary' : 'default'}
           onClick={handleOpenPack}
           className="gap-1"
         >
           <Package className="h-3 w-3 text-quantum" />
           <span>
-            [封装子模块
-            {selectedNodeIds.length >= 2 ? ` · ${selectedNodeIds.length}` : ''}]
+            {isVisitor
+              ? selectedNodeIds.length >= 2
+                ? `[提取同事蓝图 · ${selectedNodeIds.length}]`
+                : '[蓝图分享码]'
+              : selectedNodeIds.length >= 2
+                ? `[封装子模块 · ${selectedNodeIds.length}]`
+                : '[封装 / 分享码]'}
           </span>
         </AppButton>
       </div>
@@ -307,6 +303,7 @@ export function CanvasToolbar() {
         open={packOpen}
         onOpenChange={setPackOpen}
         selectedNodeIds={selectedNodeIds}
+        initialTab={packInitialTab}
       />
     </>
   );

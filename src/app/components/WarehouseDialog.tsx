@@ -10,12 +10,14 @@ import {
 import {
   ITEMS_LIST,
   SOLID_ORE_IDS,
+  STARTER_MATERIALS,
   calcItemSlots,
+  type BuildingMaterialId,
   type ItemCategory,
   type ItemDef,
   type ItemId,
 } from '@/data/items';
-import { getHandCraftRecipeForItem } from '@/data/recipes';
+import { RECIPES_LIST, getHandCraftRecipeForItem } from '@/data/recipes';
 import { getUnlockedRecipes } from '@/data/techTree';
 import { cn } from '@/lib/cn';
 import { useRuntimeStore } from '@/stores';
@@ -336,7 +338,15 @@ export function WarehouseDialog({
                       const usedSlots = calcItemSlots(item.id, backpackQty);
                       const inStorage = storageByItem[item.id] ?? 0;
                       const isMat = Boolean(item.isBuildingMaterial);
-                      const isLowMat = isMat && backpackQty <= 5;
+                      const isMatRelevantNow =
+                        isMat &&
+                        ((STARTER_MATERIALS[item.id as BuildingMaterialId] ?? 0) > 0 ||
+                          RECIPES_LIST.some(
+                            (r) =>
+                              unlockedRecipes.has(r.id) &&
+                              r.outputs.some((o) => o.itemId === item.id),
+                          ));
+                      const isLowMat = isMatRelevantNow && backpackQty <= 5;
                       const handRecipe = getHandCraftRecipeForItem(item.id);
                       const canHandCraftNow =
                         Boolean(handRecipe) &&

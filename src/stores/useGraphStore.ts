@@ -131,7 +131,30 @@ export function computeNodeTotalBuildCost(data: FactoryNodeData): MaterialCost {
   }
   const def = BUILDINGS_BY_ID[data.buildingId];
   if (!def) return {};
-  return scaleMaterialCost(def.buildCost, Math.max(1, data.stackCount || 1));
+  const baseCost = scaleMaterialCost(
+    def.buildCost,
+    Math.max(1, data.stackCount || 1),
+  );
+
+  // Include permanently loaded logistics drones & vessels so demolish/undo/redo conserves vehicles 100%
+  if (
+    data.buildingId === 'planetary_logistics_station' ||
+    data.buildingId === 'interstellar_logistics_station'
+  ) {
+    const drones = Math.max(0, Math.floor(data.droneCount ?? 0));
+    const vessels =
+      data.buildingId === 'interstellar_logistics_station'
+        ? Math.max(0, Math.floor(data.vesselCount ?? 0))
+        : 0;
+    if (drones > 0 || vessels > 0) {
+      return mergeMaterialCosts(baseCost, {
+        ...(drones > 0 ? { logistics_drone: drones } : {}),
+        ...(vessels > 0 ? { logistics_vessel: vessels } : {}),
+      });
+    }
+  }
+
+  return baseCost;
 }
 
 export function computeGraphTotalBuildCost(

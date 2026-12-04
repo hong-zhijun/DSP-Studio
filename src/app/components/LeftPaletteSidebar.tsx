@@ -22,6 +22,7 @@ import {
 import {
   BUILDING_MATERIAL_IDS,
   ITEMS_BY_ID,
+  STARTER_MATERIALS,
   type ItemId,
 } from '@/data/items';
 import {
@@ -303,8 +304,10 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
 
   const lowMaterialCount = useMemo(
     () =>
-      BUILDING_MATERIAL_IDS.filter((matId) => (materials[matId] ?? 0) <= 5)
-        .length,
+      BUILDING_MATERIAL_IDS.filter(
+        (matId) =>
+          (STARTER_MATERIALS[matId] ?? 0) > 0 && (materials[matId] ?? 0) <= 5,
+      ).length,
     [materials],
   );
 
