@@ -3,10 +3,12 @@ import {
   AlertTriangle,
   ArrowRight,
   BatteryCharging,
+  FlaskConical,
   Globe,
   Plane,
   Rocket,
   Sun,
+  Trophy,
   Zap,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -24,6 +26,11 @@ import {
 } from '@/components/ui';
 import { BUILDINGS_BY_ID } from '@/data/buildings';
 import { ITEMS_BY_ID, ITEMS_LIST, type ItemId } from '@/data/items';
+import {
+  TECH_BY_ID,
+  TECH_TREE_LIST,
+  isVictoryUnlocked,
+} from '@/data/techTree';
 import { cn } from '@/lib/cn';
 import { useGraphStore, useRuntimeStore } from '@/stores';
 import type { LogisticsMode } from '@/types';
@@ -374,6 +381,10 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
   const dysonStructPowerKw = global.dysonStructurePoints * 96;
   const dysonCellPowerKw = global.dysonCellSails * 36;
   const dysonSwarmPowerKw = global.dysonSolarSails * 36;
+  const victoryUnlocked = isVictoryUnlocked(global.unlockedTechIds);
+  const activeTech = global.activeTechId
+    ? TECH_BY_ID[global.activeTechId]
+    : null;
 
   return (
     <AppDrawer
@@ -483,14 +494,112 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
                 </span>
               </div>
             </div>
-            <div className="rounded-[3px] border border-subtle bg-header px-2.5 py-2">
-              <div className="text-[10.5px] text-fg-muted">四色矩阵 /m</div>
-              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
-                <span className="text-sky">{global.blueRatePerMin.toFixed(0)}</span>
-                <span className="text-danger">{global.redRatePerMin.toFixed(0)}</span>
-                <span className="text-amber">{global.yellowRatePerMin.toFixed(0)}</span>
-                <span className="text-quantum">{global.purpleRatePerMin.toFixed(0)}</span>
+            <div
+              className={cn(
+                'rounded-[3px] border bg-header px-2.5 py-2',
+                victoryUnlocked ? 'border-teal/60' : 'border-subtle',
+              )}
+            >
+              <div className="flex items-center justify-between gap-1 text-[10.5px] text-fg-muted">
+                <span>星际科技</span>
+                {victoryUnlocked ? (
+                  <StateTag tone="teal">★ 通关</StateTag>
+                ) : null}
               </div>
+              <div className="text-[15px] font-bold text-sky">
+                {global.unlockedTechIds.length}
+                <span className="ml-1 text-[10.5px] font-normal text-fg-muted">
+                  / {TECH_TREE_LIST.length}
+                </span>
+              </div>
+              {activeTech && !victoryUnlocked ? (
+                <div className="truncate text-[9.5px] text-fg-muted">
+                  研: {activeTech.name}
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          {/* 6-Color Matrix Live Telemetry & Victory Banner */}
+          <div
+            className={cn(
+              'space-y-1.5 rounded-[3px] border bg-header px-2.5 py-2 tabular-nums',
+              victoryUnlocked ? 'border-teal/60' : 'border-subtle',
+            )}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10.5px]">
+              <span className="inline-flex items-center gap-1 font-semibold tracking-wider text-fg-muted">
+                <FlaskConical className="h-3 w-3 text-sky" />
+                <span>SIX-COLOR MATRIX // 六色矩阵实时产速 (/m)</span>
+              </span>
+              {victoryUnlocked ? (
+                <span className="inline-flex items-center gap-1 rounded-[2px] border border-teal/50 bg-teal-soft px-1.5 py-[1px] text-[10px] font-bold text-teal">
+                  <Trophy className="h-3 w-3 shrink-0" />
+                  <span>★ MISSION COMPLETE</span>
+                </span>
+              ) : null}
+            </div>
+            <div className="grid grid-cols-3 gap-1.5 text-[11px] font-semibold sm:grid-cols-6">
+              <span className="inline-flex items-center gap-1 rounded-[2px] border border-subtle bg-panel px-1.5 py-1 text-sky">
+                <GameIcon
+                  kind="item"
+                  id="em_matrix"
+                  size={13}
+                  fallbackCode="BLU"
+                  fallbackTone="blue"
+                />
+                <span>{global.blueRatePerMin.toFixed(1)}</span>
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-[2px] border border-subtle bg-panel px-1.5 py-1 text-danger">
+                <GameIcon
+                  kind="item"
+                  id="energy_matrix"
+                  size={13}
+                  fallbackCode="RED"
+                  fallbackTone="red"
+                />
+                <span>{global.redRatePerMin.toFixed(1)}</span>
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-[2px] border border-subtle bg-panel px-1.5 py-1 text-amber">
+                <GameIcon
+                  kind="item"
+                  id="structure_matrix"
+                  size={13}
+                  fallbackCode="YLW"
+                  fallbackTone="orange"
+                />
+                <span>{(global.yellowRatePerMin ?? 0).toFixed(1)}</span>
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-[2px] border border-subtle bg-panel px-1.5 py-1 text-quantum">
+                <GameIcon
+                  kind="item"
+                  id="information_matrix"
+                  size={13}
+                  fallbackCode="PRP"
+                  fallbackTone="purple"
+                />
+                <span>{(global.purpleRatePerMin ?? 0).toFixed(1)}</span>
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-[2px] border border-subtle bg-panel px-1.5 py-1 text-teal">
+                <GameIcon
+                  kind="item"
+                  id="gravity_matrix"
+                  size={13}
+                  fallbackCode="GRN"
+                  fallbackTone="teal"
+                />
+                <span>{(global.greenRatePerMin ?? 0).toFixed(1)}</span>
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-[2px] border border-subtle bg-panel px-1.5 py-1 text-fg-primary">
+                <GameIcon
+                  kind="item"
+                  id="universe_matrix"
+                  size={13}
+                  fallbackCode="WHT"
+                  fallbackTone="blue"
+                />
+                <span>{(global.whiteRatePerMin ?? 0).toFixed(1)}</span>
+              </span>
             </div>
           </div>
 

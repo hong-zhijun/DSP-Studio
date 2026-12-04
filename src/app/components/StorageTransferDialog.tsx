@@ -21,6 +21,7 @@ import {
   ITEMS_LIST,
   calcSlotHeadroom,
   getItemStackSize,
+  getStorageSlotsPerStack,
   type ItemId,
 } from '@/data/items';
 import { cn } from '@/lib/cn';
@@ -70,7 +71,12 @@ export function StorageTransferDialog({
   }, [activeBoardId, graphs, nodeId]);
 
   const isFluidTank = targetNode?.data.buildingId === 'fluid_tank';
-  const containerName = isFluidTank ? '储液罐' : '储物仓';
+  const isStorageMk2 = targetNode?.data.buildingId === 'storage_mk2';
+  const containerName = isFluidTank
+    ? '储液罐'
+    : isStorageMk2
+      ? '大型储物仓'
+      : '储物仓';
 
   const storageEntries = useMemo(() => {
     return (runtime?.storageSummary ?? [])
@@ -101,7 +107,13 @@ export function StorageTransferDialog({
   );
 
   const storageUsedSlots = runtime?.storageUsedSlots ?? 0;
-  const storageSlotLimit = runtime?.storageSlotLimit ?? (isFluidTank ? 50 : 20);
+  const fallbackSlotLimit = targetNode
+    ? getStorageSlotsPerStack(targetNode.data.buildingId) *
+      Math.max(1, targetNode.data.stackCount || 1)
+    : isFluidTank
+      ? 50
+      : 20;
+  const storageSlotLimit = runtime?.storageSlotLimit ?? fallbackSlotLimit;
   const storageAutoLimitSlots =
     runtime?.storageAutoLimitSlots ?? storageSlotLimit;
 

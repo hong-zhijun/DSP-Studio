@@ -18,6 +18,7 @@ import {
 } from '@/components/ui';
 import {
   BUILDINGS_BY_ID,
+  getBuildingUpgradeChain,
   type BuildingDef,
   type BuildingId,
 } from '@/data/buildings';
@@ -26,12 +27,15 @@ import {
   ITEMS_BY_ID,
   ITEMS_LIST,
   SOLID_ORE_IDS,
+  STORAGE_MK2_SLOTS_PER_STACK,
+  STORAGE_SLOTS_PER_STACK,
   THERMAL_FUEL_IDS,
   type ItemId,
 } from '@/data/items';
 import { getRecipesForBuilding } from '@/data/recipes';
 import {
   TECH_TREE_LIST,
+  getLogisticsBonusMultiplier,
   getMaxStackCount,
   getMiningBonusMultiplier,
   getRequiredTechForBuilding,
@@ -95,10 +99,24 @@ const ASSEMBLER_CHAIN: BuildingChainStep[] = [
   { buildingId: 'assembler_mk3', metric: '1.50× 极速' },
 ];
 
-const LOGISTICS_CHAIN: BuildingChainStep[] = [
-  { buildingId: 'storage_mk1', metric: '20格/层 储仓' },
-  { buildingId: 'planetary_logistics_station', metric: '3槽 50运输机' },
-  { buildingId: 'interstellar_logistics_station', metric: '5槽 跨星飞运' },
+const CHEMICAL_CHAIN: BuildingChainStep[] = [
+  { buildingId: 'chemical_plant', metric: '1.00× 化工' },
+  { buildingId: 'chemical_plant_mk2', metric: '2.00× 量子化工' },
+];
+
+const STORAGE_CHAIN: BuildingChainStep[] = [
+  { buildingId: 'storage_mk1', metric: `${STORAGE_SLOTS_PER_STACK}格/层 · 1进1出` },
+  { buildingId: 'storage_mk2', metric: `${STORAGE_MK2_SLOTS_PER_STACK}格/层 · 2进2出` },
+];
+
+const MATRIX_LAB_CHAIN: BuildingChainStep[] = [
+  { buildingId: 'matrix_lab', metric: '1.00× · 20/m/层' },
+  { buildingId: 'matrix_lab_mk2', metric: '2.50× · 50/m/层' },
+];
+
+const INDEPENDENT_LOGISTICS_STATIONS: BuildingChainStep[] = [
+  { buildingId: 'planetary_logistics_station', metric: '3槽 50运输机 (独立)' },
+  { buildingId: 'interstellar_logistics_station', metric: '5槽 跨星飞运 (独立)' },
 ];
 
 const POWER_CHAIN: BuildingChainStep[] = [
@@ -106,7 +124,8 @@ const POWER_CHAIN: BuildingChainStep[] = [
   { buildingId: 'thermal_power_plant', metric: '+2.16 MW' },
   { buildingId: 'solar_panel', metric: '+360 kW 阵列' },
   { buildingId: 'mini_fusion_plant', metric: '+15.0 MW 聚变' },
-  { buildingId: 'ray_receiver', metric: '+15.0 MW 射线' },
+  { buildingId: 'ray_receiver', metric: '+15~30 MW 射线' },
+  { buildingId: 'artificial_star', metric: '+72.0 MW 反物质' },
 ];
 
 const ACCUMULATOR_CHAIN: BuildingChainStep[] = [
@@ -117,10 +136,15 @@ const ACCUMULATOR_CHAIN: BuildingChainStep[] = [
 const DYSON_CHAIN: BuildingChainStep[] = [
   { buildingId: 'em_rail_ejector', metric: '20 帆/m 弹射' },
   { buildingId: 'vertical_launching_silo', metric: '5 箭/m 构壳' },
-  { buildingId: 'ray_receiver', metric: '+15.0 MW 并网' },
+  { buildingId: 'ray_receiver', metric: '+15MW / 6光子/m' },
 ];
 
-const BUILDING_UPGRADE_CHAINS: Partial<Record<BuildingId, BuildingChainStep[]>> = {
+const COLLIDER_CHAIN: BuildingChainStep[] = [
+  { buildingId: 'fractionator', metric: '1% 氢分馏重氢' },
+  { buildingId: 'particle_collider', metric: '对撞重氢/奇异/反物质' },
+];
+
+const BUILDING_FAMILY_CHAINS: Partial<Record<BuildingId, BuildingChainStep[]>> = {
   miner_mk1: MINER_CHAIN,
   miner_mk2: MINER_CHAIN,
   arc_smelter: SMELTER_CHAIN,
@@ -128,18 +152,26 @@ const BUILDING_UPGRADE_CHAINS: Partial<Record<BuildingId, BuildingChainStep[]>> 
   assembler_mk1: ASSEMBLER_CHAIN,
   assembler_mk2: ASSEMBLER_CHAIN,
   assembler_mk3: ASSEMBLER_CHAIN,
-  storage_mk1: LOGISTICS_CHAIN,
-  planetary_logistics_station: LOGISTICS_CHAIN,
-  interstellar_logistics_station: LOGISTICS_CHAIN,
+  chemical_plant: CHEMICAL_CHAIN,
+  chemical_plant_mk2: CHEMICAL_CHAIN,
+  storage_mk1: STORAGE_CHAIN,
+  storage_mk2: STORAGE_CHAIN,
+  matrix_lab: MATRIX_LAB_CHAIN,
+  matrix_lab_mk2: MATRIX_LAB_CHAIN,
+  planetary_logistics_station: INDEPENDENT_LOGISTICS_STATIONS,
+  interstellar_logistics_station: INDEPENDENT_LOGISTICS_STATIONS,
   wind_turbine: POWER_CHAIN,
   thermal_power_plant: POWER_CHAIN,
   solar_panel: POWER_CHAIN,
   mini_fusion_plant: POWER_CHAIN,
+  artificial_star: POWER_CHAIN,
   accumulator_node: ACCUMULATOR_CHAIN,
   energy_exchanger: ACCUMULATOR_CHAIN,
   em_rail_ejector: DYSON_CHAIN,
   vertical_launching_silo: DYSON_CHAIN,
   ray_receiver: DYSON_CHAIN,
+  fractionator: COLLIDER_CHAIN,
+  particle_collider: COLLIDER_CHAIN,
 };
 
 const FLUID_ITEMS = ITEMS_LIST.filter((item) => item.state === 'fluid');
@@ -190,12 +222,33 @@ function buildTechUpgradeSteps(building: BuildingDef): TechUpgradeStep[] {
       (building.id === 'miner_mk1' ||
         building.id === 'miner_mk2' ||
         building.id === 'water_pump' ||
-        building.id === 'oil_extractor') &&
+        building.id === 'oil_extractor' ||
+        building.id === 'orbital_collector') &&
       tech.miningBonusMultiplier &&
       tech.miningBonusMultiplier > 1
     ) {
       const pct = Math.round((tech.miningBonusMultiplier - 1) * 100);
-      effects.push(`采集速率全局强化 +${pct}%`);
+      effects.push(
+        `采集效率提升至 ${tech.miningBonusMultiplier}× (+${pct}%)`,
+      );
+    }
+
+    if (
+      (building.id === 'planetary_logistics_station' ||
+        building.id === 'interstellar_logistics_station' ||
+        building.id === 'orbital_collector') &&
+      tech.logisticsBonusMultiplier &&
+      tech.logisticsBonusMultiplier > 1
+    ) {
+      effects.push(
+        `物流运输机/星际船运力提升至 ${tech.logisticsBonusMultiplier}×`,
+      );
+    }
+
+    if (building.id === 'ray_receiver' && tech.unlockReceiverPhoton) {
+      effects.push(
+        '解锁「光子生成模式」(6 临界光子/m) 与引力透镜 2.0× 催化 (+30 MW / 12 光子/m)',
+      );
     }
 
     if (
@@ -211,22 +264,43 @@ function buildTechUpgradeSteps(building: BuildingDef): TechUpgradeStep[] {
     }
 
     if (building.id === 'miner_mk1' && tech.unlockBuildings.includes('miner_mk2')) {
-      effects.push('开放进阶替换：大型采矿机 (360/m)');
+      effects.push('开放同系原地升级：大型采矿机 (360/m)');
     }
 
     if (building.id === 'arc_smelter' && tech.unlockBuildings.includes('plane_smelter')) {
-      effects.push('开放进阶替换：位面熔炉 (2.00×)');
+      effects.push('开放同系原地升级：位面熔炉 (2.00×)');
     }
 
     if (building.id === 'assembler_mk1' && tech.unlockBuildings.includes('assembler_mk2')) {
-      effects.push('开放进阶替换：制造台 Mk.II (1.00×)');
+      effects.push('开放同系原地升级：制造台 Mk.II (1.00×)');
     }
 
     if (
       (building.id === 'assembler_mk1' || building.id === 'assembler_mk2') &&
       tech.unlockBuildings.includes('assembler_mk3')
     ) {
-      effects.push('开放终阶替换：制造台 Mk.III (1.50×)');
+      effects.push('开放同系原地升级：制造台 Mk.III (1.50×)');
+    }
+
+    if (
+      building.id === 'chemical_plant' &&
+      tech.unlockBuildings.includes('chemical_plant_mk2')
+    ) {
+      effects.push('开放同系原地升级：量子化工厂 (2.00×)');
+    }
+
+    if (
+      building.id === 'storage_mk1' &&
+      tech.unlockBuildings.includes('storage_mk2')
+    ) {
+      effects.push('开放同系原地升级：大型储物仓 (60 格/层 · 2进2出)');
+    }
+
+    if (
+      building.id === 'matrix_lab' &&
+      tech.unlockBuildings.includes('matrix_lab_mk2')
+    ) {
+      effects.push('开放同系原地升级：自演化研究站 (2.50× · 50/m/层)');
     }
 
     if (building.id === 'em_rail_ejector' && tech.unlockBuildings.includes('ray_receiver')) {
@@ -311,7 +385,12 @@ export function BuildingDetailDialog({
   const reqTech = getRequiredTechForBuilding(building.id);
   const maxStack = getMaxStackCount(building.id, unlockedTechIds);
   const miningBonus = getMiningBonusMultiplier(unlockedTechIds);
-  const upgradeChain = BUILDING_UPGRADE_CHAINS[building.id];
+  const logisticsBonus = getLogisticsBonusMultiplier(unlockedTechIds);
+  const upgradeChain = BUILDING_FAMILY_CHAINS[building.id];
+  const isInPlaceUpgradeable = Boolean(getBuildingUpgradeChain(building.id));
+  const isIndependentLogistics =
+    building.id === 'planetary_logistics_station' ||
+    building.id === 'interstellar_logistics_station';
 
   return (
     <AppDialog
@@ -534,8 +613,19 @@ export function BuildingDetailDialog({
           <div className="space-y-2.5">
             {upgradeChain && upgradeChain.length > 0 ? (
               <div className="space-y-1">
-                <div className="text-[10.5px] font-semibold text-fg-muted">
-                  设施进阶路线（点击可切换查看）
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[10.5px] font-semibold text-fg-muted">
+                  <span>
+                    {isInPlaceUpgradeable
+                      ? '同系原地升级链（支持画布内补差价升降级，点击可切换查看）'
+                      : isIndependentLogistics
+                        ? '独立物流塔对比（PLS 与 ILS 为独立建筑，不支持原地互升）'
+                        : '同体系设施对比（点击可切换查看）'}
+                  </span>
+                  {isInPlaceUpgradeable ? (
+                    <StateTag tone="teal">支持原地升降级</StateTag>
+                  ) : isIndependentLogistics ? (
+                    <StateTag tone="orange">独立设施 · 不互升</StateTag>
+                  ) : null}
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {upgradeChain.map((step, idx) => {
@@ -548,7 +638,13 @@ export function BuildingDetailDialog({
                         className="flex items-center gap-1.5"
                       >
                         {idx > 0 ? (
-                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
+                          isIndependentLogistics ? (
+                            <span className="px-0.5 text-[10px] font-bold text-fg-muted">
+                              |
+                            </span>
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
+                          )
                         ) : null}
                         <button
                           type="button"
@@ -639,102 +735,117 @@ export function BuildingDetailDialog({
           }
         >
           {recipes.length > 0 ? (
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {recipes.map((recipe) => {
-                const recipeUnlocked = unlockedRecipes.has(recipe.id);
-                const recipeReqTech = !recipeUnlocked
-                  ? getRequiredTechForRecipe(recipe.id)
-                  : undefined;
-                const primaryOut = recipe.outputs[0];
-                const ratePerMin = primaryOut
-                  ? ((primaryOut.amount * 60) / recipe.durationSec) *
-                    building.speedMultiplier
-                  : 0;
+            <div className="space-y-2">
+              {building.id === 'matrix_lab' || building.id === 'matrix_lab_mk2' ? (
+                <div className="rounded-[3px] border border-sky/40 bg-sky-soft/40 px-2.5 py-1.5 text-[11px] text-fg-secondary tabular-nums">
+                  科研上传模式支持蓝 / 红 / 黄 / 紫 / 绿 / 白六色矩阵并行上传，每层速率{' '}
+                  <strong className="text-sky">
+                    {Math.round(20 * building.speedMultiplier)}/m
+                  </strong>
+                  （当前最高堆叠 ×{maxStack} 层 ={' '}
+                  <strong className="text-teal">
+                    {Math.round(20 * building.speedMultiplier * maxStack)}/m
+                  </strong>
+                  ）。
+                </div>
+              ) : null}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {recipes.map((recipe) => {
+                  const recipeUnlocked = unlockedRecipes.has(recipe.id);
+                  const recipeReqTech = !recipeUnlocked
+                    ? getRequiredTechForRecipe(recipe.id)
+                    : undefined;
+                  const primaryOut = recipe.outputs[0];
+                  const ratePerMin = primaryOut
+                    ? ((primaryOut.amount * 60) / recipe.durationSec) *
+                      building.speedMultiplier
+                    : 0;
 
-                return (
-                  <div
-                    key={recipe.id}
-                    className={cn(
-                      'rounded-[3px] border border-l-2 bg-panel p-2 space-y-1.5',
-                      recipeUnlocked
-                        ? 'border-subtle border-l-teal'
-                        : 'border-subtle border-l-amber opacity-75',
-                    )}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-[11.5px] font-bold text-fg-primary">
-                        {recipe.name}
-                      </span>
-                      {recipeUnlocked ? (
-                        <span className="shrink-0 text-[10px] font-semibold text-teal tabular-nums">
-                          {recipe.durationSec}s · {ratePerMin.toFixed(1)}/m
-                        </span>
-                      ) : (
-                        <span className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-amber/40 bg-amber-soft px-1 text-[9.5px] font-semibold text-amber">
-                          <Lock className="h-2.5 w-2.5" />
-                          <span>{recipeReqTech?.code ?? 'LOCKED'}</span>
-                        </span>
+                  return (
+                    <div
+                      key={recipe.id}
+                      className={cn(
+                        'rounded-[3px] border border-l-2 bg-panel p-2 space-y-1.5',
+                        recipeUnlocked
+                          ? 'border-subtle border-l-teal'
+                          : 'border-subtle border-l-amber opacity-75',
                       )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1 rounded-[2px] border border-subtle bg-base px-1.5 py-1 text-[11px] tabular-nums">
-                      {recipe.inputs.map((slot, idx) => {
-                        const inp = ITEMS_BY_ID[slot.itemId];
-                        return (
-                          <span
-                            key={slot.itemId}
-                            className="inline-flex items-center gap-1"
-                          >
-                            {idx > 0 ? (
-                              <span className="text-[10px] text-fg-muted">+</span>
-                            ) : null}
-                            <span className="inline-flex items-center gap-1 rounded-[2px] bg-cell px-1 py-[1px]">
-                              <GameIcon
-                                kind="item"
-                                id={inp.id}
-                                size={16}
-                                alt={inp.name}
-                                fallbackCode={inp.shortCode}
-                                fallbackTone={inp.tone}
-                              />
-                              <span className="text-fg-primary">{inp.name}</span>
-                              <span className="font-bold text-sky">×{slot.amount}</span>
-                            </span>
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-[11.5px] font-bold text-fg-primary">
+                          {recipe.name}
+                        </span>
+                        {recipeUnlocked ? (
+                          <span className="shrink-0 text-[10px] font-semibold text-teal tabular-nums">
+                            {recipe.durationSec}s · {ratePerMin.toFixed(1)}/m
                           </span>
-                        );
-                      })}
-
-                      <ArrowRight className="mx-0.5 h-3 w-3 shrink-0 text-teal" />
-
-                      {recipe.outputs.map((slot, idx) => {
-                        const out = ITEMS_BY_ID[slot.itemId];
-                        return (
-                          <span
-                            key={slot.itemId}
-                            className="inline-flex items-center gap-1"
-                          >
-                            {idx > 0 ? (
-                              <span className="text-[10px] text-fg-muted">+</span>
-                            ) : null}
-                            <span className="inline-flex items-center gap-1 rounded-[2px] bg-cell px-1 py-[1px]">
-                              <GameIcon
-                                kind="item"
-                                id={out.id}
-                                size={16}
-                                alt={out.name}
-                                fallbackCode={out.shortCode}
-                                fallbackTone={out.tone}
-                              />
-                              <span className="text-fg-primary">{out.name}</span>
-                              <span className="font-bold text-teal">×{slot.amount}</span>
-                            </span>
+                        ) : (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-amber/40 bg-amber-soft px-1 text-[9.5px] font-semibold text-amber">
+                            <Lock className="h-2.5 w-2.5" />
+                            <span>{recipeReqTech?.code ?? 'LOCKED'}</span>
                           </span>
-                        );
-                      })}
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1 rounded-[2px] border border-subtle bg-base px-1.5 py-1 text-[11px] tabular-nums">
+                        {recipe.inputs.map((slot, idx) => {
+                          const inp = ITEMS_BY_ID[slot.itemId];
+                          return (
+                            <span
+                              key={slot.itemId}
+                              className="inline-flex items-center gap-1"
+                            >
+                              {idx > 0 ? (
+                                <span className="text-[10px] text-fg-muted">+</span>
+                              ) : null}
+                              <span className="inline-flex items-center gap-1 rounded-[2px] bg-cell px-1 py-[1px]">
+                                <GameIcon
+                                  kind="item"
+                                  id={inp.id}
+                                  size={16}
+                                  alt={inp.name}
+                                  fallbackCode={inp.shortCode}
+                                  fallbackTone={inp.tone}
+                                />
+                                <span className="text-fg-primary">{inp.name}</span>
+                                <span className="font-bold text-sky">×{slot.amount}</span>
+                              </span>
+                            </span>
+                          );
+                        })}
+
+                        <ArrowRight className="mx-0.5 h-3 w-3 shrink-0 text-teal" />
+
+                        {recipe.outputs.map((slot, idx) => {
+                          const out = ITEMS_BY_ID[slot.itemId];
+                          return (
+                            <span
+                              key={slot.itemId}
+                              className="inline-flex items-center gap-1"
+                            >
+                              {idx > 0 ? (
+                                <span className="text-[10px] text-fg-muted">+</span>
+                              ) : null}
+                              <span className="inline-flex items-center gap-1 rounded-[2px] bg-cell px-1 py-[1px]">
+                                <GameIcon
+                                  kind="item"
+                                  id={out.id}
+                                  size={16}
+                                  alt={out.name}
+                                  fallbackCode={out.shortCode}
+                                  fallbackTone={out.tone}
+                                />
+                                <span className="text-fg-primary">{out.name}</span>
+                                <span className="font-bold text-teal">×{slot.amount}</span>
+                              </span>
+                            </span>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
           ) : building.id === 'miner_mk1' || building.id === 'miner_mk2' ? (
             <div className="flex flex-wrap gap-1.5">
@@ -775,7 +886,9 @@ export function BuildingDetailDialog({
                     fallbackTone="blue"
                   />
                   <span className="font-semibold text-fg-primary">氢</span>
-                  <span className="font-bold text-sky">240/m</span>
+                  <span className="font-bold text-sky">
+                    {(240 * miningBonus).toFixed(0)}/m
+                  </span>
                 </div>
                 <div className="inline-flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
                   <GameIcon
@@ -787,7 +900,9 @@ export function BuildingDetailDialog({
                     fallbackTone="purple"
                   />
                   <span className="font-semibold text-fg-primary">重氢</span>
-                  <span className="font-bold text-quantum">40/m</span>
+                  <span className="font-bold text-quantum">
+                    {(40 * miningBonus).toFixed(0)}/m
+                  </span>
                 </div>
               </div>
               <div className="rounded-[3px] border border-quantum/40 bg-quantum-soft/40 px-2.5 py-1.5 text-[11px] text-fg-secondary">
@@ -832,6 +947,27 @@ export function BuildingDetailDialog({
                 <span className="font-bold text-quantum">重氢 1%×阵列</span>
               </span>
             </div>
+          ) : building.id === 'storage_mk1' || building.id === 'storage_mk2' ? (
+            <div className="space-y-1.5 rounded-[3px] border border-subtle bg-panel p-2.5 text-[11.5px] tabular-nums">
+              <div className="flex flex-wrap items-center gap-2">
+                <StateTag tone="blue">
+                  {building.id === 'storage_mk2'
+                    ? `${STORAGE_MK2_SLOTS_PER_STACK} 格/层`
+                    : `${STORAGE_SLOTS_PER_STACK} 格/层`}
+                </StateTag>
+                <StateTag tone="teal">
+                  {building.id === 'storage_mk2'
+                    ? '2 进 2 出（双口独立过滤）'
+                    : '1 进 1 出（单口过滤）'}
+                </StateTag>
+                <StateTag tone="purple">最高堆叠 ×{maxStack} 层</StateTag>
+              </div>
+              <p className="text-[11px] leading-relaxed text-fg-secondary">
+                {building.id === 'storage_mk2'
+                  ? `大型储物仓单层容量 ${STORAGE_MK2_SLOTS_PER_STACK} 格（当前最高可堆叠至 ${STORAGE_MK2_SLOTS_PER_STACK * maxStack} 格），支持 out-0 / out-1 双口独立物品过滤、锁格限流、同步供入建材库与右键背包自由存取；可由储物仓原地补差价无损升级。`
+                  : `基础储物仓单层容量 ${STORAGE_SLOTS_PER_STACK} 格（当前最高可堆叠至 ${STORAGE_SLOTS_PER_STACK * maxStack} 格），支持出仓过滤、锁格限流与右键背包存取；解锁 T13 后可原地补差价无损升级为大型储物仓。`}
+              </p>
+            </div>
           ) : building.id === 'fluid_tank' ? (
             <div className="space-y-2">
               <div className="flex flex-wrap gap-1.5">
@@ -870,7 +1006,9 @@ export function BuildingDetailDialog({
                     fallbackTone="teal"
                   />
                   <span className="font-semibold text-fg-primary">物流运输机</span>
-                  <span className="font-bold text-teal">最多 50 架 (24/m·架)</span>
+                  <span className="font-bold text-teal">
+                    最多 50 架 ({(24 * logisticsBonus).toFixed(0)}/m·架)
+                  </span>
                 </div>
                 {building.id === 'interstellar_logistics_station' ? (
                   <div className="inline-flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
@@ -883,7 +1021,9 @@ export function BuildingDetailDialog({
                       fallbackTone="purple"
                     />
                     <span className="font-semibold text-fg-primary">星际运输船</span>
-                    <span className="font-bold text-quantum">最多 10 艘 (180/m·艘)</span>
+                    <span className="font-bold text-quantum">
+                      最多 10 艘 ({(180 * logisticsBonus).toFixed(0)}/m·艘)
+                    </span>
                   </div>
                 ) : null}
               </div>
@@ -963,6 +1103,60 @@ export function BuildingDetailDialog({
               <span className="font-semibold text-fg-primary">氘核燃料棒 ×2.0/m</span>
               <ArrowRight className="h-3.5 w-3.5 text-teal" />
               <span className="font-bold text-teal">稳定清洁发电 +15.00 MW</span>
+            </div>
+          ) : building.id === 'artificial_star' ? (
+            <div className="inline-flex flex-wrap items-center gap-2 rounded-[3px] border border-amber/40 bg-panel px-2.5 py-1.5 text-[11.5px] tabular-nums">
+              <GameIcon
+                kind="item"
+                id="antimatter_fuel_rod"
+                size={18}
+                alt="反物质燃料棒"
+                fallbackCode="AFR"
+                fallbackTone="red"
+              />
+              <span className="font-semibold text-fg-primary">反物质燃料棒 ×1.0/m</span>
+              <ArrowRight className="h-3.5 w-3.5 text-amber" />
+              <span className="font-bold text-amber">终极稳定发电 +72.00 MW</span>
+            </div>
+          ) : building.id === 'ray_receiver' ? (
+            <div className="space-y-1.5 text-[11.5px] tabular-nums">
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                <div className="rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
+                  <div className="font-bold text-teal">⚡ 并网发电模式</div>
+                  <div className="text-[10.5px] text-fg-secondary">
+                    请求 18.75 MW 戴森功率 → 80% 并网输出 +15.00 MW（透镜催化 +30.00 MW）
+                  </div>
+                </div>
+                <div className="rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
+                  <div className="flex items-center gap-1 font-bold text-amber">
+                    <GameIcon
+                      kind="item"
+                      id="critical_photon"
+                      size={15}
+                      alt="临界光子"
+                      fallbackCode="CPH"
+                      fallbackTone="orange"
+                    />
+                    <span>☀ 光子生成模式 [T28]</span>
+                  </div>
+                  <div className="text-[10.5px] text-fg-secondary">
+                    请求 60 MW 戴森功率 → 凝聚 6.0/m 临界光子（透镜催化 12.0/m）
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 rounded-[3px] border border-teal/40 bg-teal-soft/30 px-2.5 py-1 text-[10.5px] text-fg-secondary">
+                <GameIcon
+                  kind="item"
+                  id="graviton_lens"
+                  size={15}
+                  alt="引力透镜"
+                  fallbackCode="LEN"
+                  fallbackTone="teal"
+                />
+                <span>
+                  可选在 [in-0] 输入引力透镜（仅耗 0.10/m）触发 <strong className="text-teal">2.0× 催化翻倍</strong>；无透镜亦可常规运行。
+                </span>
+              </div>
             </div>
           ) : building.id === 'vertical_launching_silo' ? (
             <div className="inline-flex flex-wrap items-center gap-2 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5 text-[11.5px] tabular-nums">

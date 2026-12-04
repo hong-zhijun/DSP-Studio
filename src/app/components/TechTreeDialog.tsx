@@ -1,4 +1,14 @@
-import { Backpack, Check, FlaskConical, Globe, Lock, Play } from 'lucide-react';
+import {
+  Backpack,
+  Check,
+  FlaskConical,
+  Globe,
+  Lock,
+  Plane,
+  Play,
+  Sun,
+  Trophy,
+} from 'lucide-react';
 import {
   AppButton,
   AppDialog,
@@ -16,6 +26,7 @@ import {
   TECH_BY_ID,
   TECH_TREE_LIST,
   canResearchTech,
+  isVictoryUnlocked,
   type TechDef,
   type TechTier,
 } from '@/data/techTree';
@@ -29,7 +40,7 @@ export interface TechTreeDialogProps {
   onOpenChange: (open: boolean) => void;
 }
 
-const TIER_ORDER: readonly TechTier[] = [1, 2, 3, 4, 5, 6, 7];
+const TIER_ORDER: readonly TechTier[] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 
 const TIER_TITLES: Record<TechTier, string> = {
   1: 'TIER 01 // 基础工业与热电起步',
@@ -53,13 +64,17 @@ function computeTechProgressRatio(
   const enCost = tech.cost.energy_matrix ?? 0;
   const stCost = tech.cost.structure_matrix ?? 0;
   const infCost = tech.cost.information_matrix ?? 0;
-  const totalCost = emCost + enCost + stCost + infCost;
+  const grCost = tech.cost.gravity_matrix ?? 0;
+  const unCost = tech.cost.universe_matrix ?? 0;
+  const totalCost = emCost + enCost + stCost + infCost + grCost + unCost;
   if (totalCost <= 0) return 1;
   const done =
     Math.min(emCost, progress?.em_matrix ?? 0) +
     Math.min(enCost, progress?.energy_matrix ?? 0) +
     Math.min(stCost, progress?.structure_matrix ?? 0) +
-    Math.min(infCost, progress?.information_matrix ?? 0);
+    Math.min(infCost, progress?.information_matrix ?? 0) +
+    Math.min(grCost, progress?.gravity_matrix ?? 0) +
+    Math.min(unCost, progress?.universe_matrix ?? 0);
   return Math.max(0, Math.min(1, done / totalCost));
 }
 
@@ -71,9 +86,12 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
   const redRate = useRuntimeStore((s) => s.global.redRatePerMin);
   const yellowRate = useRuntimeStore((s) => s.global.yellowRatePerMin ?? 0);
   const purpleRate = useRuntimeStore((s) => s.global.purpleRatePerMin ?? 0);
+  const greenRate = useRuntimeStore((s) => s.global.greenRatePerMin ?? 0);
+  const whiteRate = useRuntimeStore((s) => s.global.whiteRatePerMin ?? 0);
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
 
   const unlockedSet = new Set(unlockedTechIds);
+  const victoryUnlocked = isVictoryUnlocked(unlockedTechIds);
 
   const handleSelectTech = (tech: TechDef) => {
     if (isVisitor) {
@@ -82,7 +100,7 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
     }
     selectActiveTech(tech.id);
     toast.success(`已切换当前研究：${tech.name}`, {
-      description: '矩阵研究站（科研模式）将自动消耗对应四色矩阵推进进度。',
+      description: '矩阵研究站（科研模式）将自动消耗对应六色矩阵推进进度。',
     });
   };
 
@@ -91,12 +109,12 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
       open={open}
       onOpenChange={onOpenChange}
       title="TECH TREE"
-      subtitle={`星际科技树 (${unlockedTechIds.length}/${TECH_TREE_LIST.length})`}
-      description="在画布中建造矩阵研究站并切换至「科研模式」，输入蓝 / 红 / 黄 / 紫四色矩阵即可推进当前选定科技。"
+      subtitle={`星际科技树 (${unlockedTechIds.length}/${TECH_TREE_LIST.length})${victoryUnlocked ? ' · ★ MISSION COMPLETE' : ''}`}
+      description="在画布中建造矩阵研究站 / 自演化研究站并切换至「科研模式」，输入蓝 / 红 / 黄 / 紫 / 绿 / 白六色矩阵即可推进当前选定科技。"
       size="xl"
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-3 text-[11px] text-fg-secondary tabular-nums">
+          <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-fg-secondary tabular-nums">
             <span className="inline-flex items-center gap-1 text-sky">
               <GameIcon
                 kind="item"
@@ -137,6 +155,26 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
               />
               <span>紫糖 {purpleRate.toFixed(1)}/m</span>
             </span>
+            <span className="inline-flex items-center gap-1 text-teal">
+              <GameIcon
+                kind="item"
+                id="gravity_matrix"
+                size={14}
+                fallbackCode="GRN"
+                fallbackTone="teal"
+              />
+              <span>绿糖 {greenRate.toFixed(1)}/m</span>
+            </span>
+            <span className="inline-flex items-center gap-1 text-fg-primary">
+              <GameIcon
+                kind="item"
+                id="universe_matrix"
+                size={14}
+                fallbackCode="WHT"
+                fallbackTone="blue"
+              />
+              <span>白糖 {whiteRate.toFixed(1)}/m</span>
+            </span>
           </div>
           <AppButton size="sm" onClick={() => onOpenChange(false)}>
             关闭
@@ -145,12 +183,12 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
       }
     >
       <div className="space-y-4">
-        {/* Top 4-Color Matrix Live Telemetry Strip */}
+        {/* Top 6-Color Matrix Live Telemetry Strip */}
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-subtle bg-header px-3 py-2 text-[11.5px] tabular-nums">
           <span className="text-[10.5px] font-semibold tracking-wider text-fg-muted">
-            MATRIX TELEMETRY // 四色矩阵实时产速
+            MATRIX TELEMETRY // 六色矩阵实时产速
           </span>
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <span className="inline-flex items-center gap-1 font-semibold text-sky">
               <GameIcon
                 kind="item"
@@ -191,6 +229,26 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
               />
               <span>紫糖 {purpleRate.toFixed(1)}/m</span>
             </span>
+            <span className="inline-flex items-center gap-1 font-semibold text-teal">
+              <GameIcon
+                kind="item"
+                id="gravity_matrix"
+                size={14}
+                fallbackCode="GRN"
+                fallbackTone="teal"
+              />
+              <span>绿糖 {greenRate.toFixed(1)}/m</span>
+            </span>
+            <span className="inline-flex items-center gap-1 font-semibold text-fg-primary">
+              <GameIcon
+                kind="item"
+                id="universe_matrix"
+                size={14}
+                fallbackCode="WHT"
+                fallbackTone="blue"
+              />
+              <span>白糖 {whiteRate.toFixed(1)}/m</span>
+            </span>
           </div>
         </div>
 
@@ -221,36 +279,62 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
                   const enCost = tech.cost.energy_matrix ?? 0;
                   const stCost = tech.cost.structure_matrix ?? 0;
                   const infCost = tech.cost.information_matrix ?? 0;
-                  const isFree = emCost + enCost + stCost + infCost === 0;
+                  const grCost = tech.cost.gravity_matrix ?? 0;
+                  const unCost = tech.cost.universe_matrix ?? 0;
+                  const isFree =
+                    emCost + enCost + stCost + infCost + grCost + unCost === 0;
+                  const isVictory = tech.isVictoryTech === true;
 
                   return (
                     <div
                       key={tech.id}
                       className={cn(
                         'flex flex-col justify-between gap-2 rounded-[4px] border border-l-2 bg-header p-2.5 transition-colors',
-                        isActive
-                          ? 'border-teal border-l-teal bg-cell'
-                          : isUnlocked
-                            ? 'border-subtle border-l-teal/70'
-                            : canStart
-                              ? 'border-strong border-l-sky'
-                              : 'border-subtle border-l-subtle opacity-65',
+                        isVictory && 'md:col-span-2',
+                        isVictory && isUnlocked
+                          ? 'border-teal border-l-teal bg-teal-soft'
+                          : isVictory
+                            ? 'border-teal border-l-teal bg-cell'
+                            : isActive
+                              ? 'border-teal border-l-teal bg-cell'
+                              : isUnlocked
+                                ? 'border-subtle border-l-teal/70'
+                                : canStart
+                                  ? 'border-strong border-l-sky'
+                                  : 'border-subtle border-l-subtle opacity-65',
                       )}
                     >
                       <div className="space-y-1.5">
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span className="rounded-[2px] border border-subtle bg-base px-1 py-[1px] text-[9.5px] font-bold text-fg-muted">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={cn(
+                                  'rounded-[2px] border px-1 py-[1px] text-[9.5px] font-bold',
+                                  isVictory
+                                    ? 'border-teal/50 bg-teal-soft text-teal'
+                                    : 'border-subtle bg-base text-fg-muted',
+                                )}
+                              >
                                 {tech.code}
                               </span>
+                              {isVictory ? (
+                                <Trophy className="h-3.5 w-3.5 shrink-0 text-teal" />
+                              ) : null}
                               <span className="truncate text-[12px] font-bold text-fg-primary">
                                 {tech.name}
                               </span>
+                              {isVictory ? (
+                                <StateTag tone="teal" bordered>
+                                  ★ 终局通关
+                                </StateTag>
+                              ) : null}
                             </div>
                           </div>
                           {isUnlocked ? (
-                            <StateTag tone="teal">DONE</StateTag>
+                            <StateTag tone="teal">
+                              {isVictory ? '★ COMPLETE' : 'DONE'}
+                            </StateTag>
                           ) : isActive ? (
                             <StateTag tone="blue">ACTIVE</StateTag>
                           ) : canStart ? (
@@ -359,15 +443,38 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
                           ) : null}
                           {tech.miningBonusMultiplier &&
                           tech.miningBonusMultiplier > 1 ? (
-                            <span className="inline-flex items-center rounded-[2px] border border-sky/40 bg-sky-soft px-1.5 py-[1px] text-[10px] font-semibold text-sky">
-                              矿机采集 +
-                              {Math.round((tech.miningBonusMultiplier - 1) * 100)}%
+                            <span className="inline-flex items-center rounded-[2px] border border-sky/40 bg-sky-soft px-1.5 py-[1px] text-[10px] font-semibold text-sky tabular-nums">
+                              采集效率 ×{tech.miningBonusMultiplier} (+
+                              {Math.round((tech.miningBonusMultiplier - 1) * 100)}%)
+                            </span>
+                          ) : null}
+                          {tech.unlockReceiverPhoton ? (
+                            <span className="inline-flex items-center gap-1 rounded-[2px] border border-amber/50 bg-amber-soft px-1.5 py-[1px] text-[10px] font-semibold text-amber">
+                              <Sun className="h-3 w-3 shrink-0" />
+                              <span>
+                                ☀ 解锁射线接收站「光子生成模式」与引力透镜催化
+                              </span>
+                            </span>
+                          ) : null}
+                          {tech.logisticsBonusMultiplier &&
+                          tech.logisticsBonusMultiplier > 1 ? (
+                            <span className="inline-flex items-center gap-1 rounded-[2px] border border-quantum/50 bg-quantum-soft px-1.5 py-[1px] text-[10px] font-semibold text-quantum tabular-nums">
+                              <Plane className="h-3 w-3 shrink-0" />
+                              <span>
+                                ✈ 物流机/星际船运力 ×{tech.logisticsBonusMultiplier}
+                              </span>
+                            </span>
+                          ) : null}
+                          {isVictory ? (
+                            <span className="inline-flex items-center gap-1 rounded-[2px] border border-teal/60 bg-teal-soft px-1.5 py-[1px] text-[10px] font-bold text-teal">
+                              <Trophy className="h-3 w-3 shrink-0" />
+                              <span>★ 点亮宇宙探索通关荣耀徽章</span>
                             </span>
                           ) : null}
                         </div>
                       </div>
 
-                      {/* Footer: 4-Color Cost, progress & action */}
+                      {/* Footer: 6-Color Cost, progress & action */}
                       <div className="space-y-1.5 border-t border-subtle pt-2">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] tabular-nums">
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -440,6 +547,44 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
                                       : (prog?.information_matrix ?? 0),
                                   )}
                                   /{infCost}
+                                </span>
+                              </span>
+                            ) : null}
+                            {grCost > 0 ? (
+                              <span className="inline-flex items-center gap-1 text-teal">
+                                <GameIcon
+                                  kind="item"
+                                  id="gravity_matrix"
+                                  size={13}
+                                  fallbackCode="GRN"
+                                  fallbackTone="teal"
+                                />
+                                <span>
+                                  {Math.floor(
+                                    isUnlocked
+                                      ? grCost
+                                      : (prog?.gravity_matrix ?? 0),
+                                  )}
+                                  /{grCost}
+                                </span>
+                              </span>
+                            ) : null}
+                            {unCost > 0 ? (
+                              <span className="inline-flex items-center gap-1 rounded-[2px] border border-sky/40 bg-sky-soft px-1.5 py-[1px] font-semibold text-sky">
+                                <GameIcon
+                                  kind="item"
+                                  id="universe_matrix"
+                                  size={13}
+                                  fallbackCode="WHT"
+                                  fallbackTone="blue"
+                                />
+                                <span>
+                                  {Math.floor(
+                                    isUnlocked
+                                      ? unCost
+                                      : (prog?.universe_matrix ?? 0),
+                                  )}
+                                  /{unCost}
                                 </span>
                               </span>
                             ) : null}
