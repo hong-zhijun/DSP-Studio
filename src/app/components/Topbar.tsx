@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Sun,
   Trash2,
+  Trophy,
   Undo2,
   User,
   X,
@@ -38,7 +39,10 @@ import {
 import {
   TECH_BY_ID,
   TECH_TREE_LIST,
+  getLogisticsBonusMultiplier,
   getMaxUnlockedPlanetSlot,
+  getMiningBonusMultiplier,
+  isVictoryUnlocked,
   type TechId,
 } from '@/data/techTree';
 import { cn } from '@/lib/cn';
@@ -122,20 +126,27 @@ export function Topbar({
         : 'teal';
 
   const activeTech = global.activeTechId ? TECH_BY_ID[global.activeTechId] : null;
+  const victoryUnlocked = isVictoryUnlocked(global.unlockedTechIds);
+  const miningBonus = getMiningBonusMultiplier(global.unlockedTechIds);
+  const logisticsBonus = getLogisticsBonusMultiplier(global.unlockedTechIds);
   const activeTechPct = (() => {
     if (!activeTech) return 0;
     const emCost = activeTech.cost.em_matrix ?? 0;
     const enCost = activeTech.cost.energy_matrix ?? 0;
     const stCost = activeTech.cost.structure_matrix ?? 0;
     const infCost = activeTech.cost.information_matrix ?? 0;
-    const total = emCost + enCost + stCost + infCost;
+    const grCost = activeTech.cost.gravity_matrix ?? 0;
+    const unCost = activeTech.cost.universe_matrix ?? 0;
+    const total = emCost + enCost + stCost + infCost + grCost + unCost;
     if (total <= 0) return 100;
     const prog = global.techProgress[activeTech.id];
     const done =
       Math.min(emCost, prog?.em_matrix ?? 0) +
       Math.min(enCost, prog?.energy_matrix ?? 0) +
       Math.min(stCost, prog?.structure_matrix ?? 0) +
-      Math.min(infCost, prog?.information_matrix ?? 0);
+      Math.min(infCost, prog?.information_matrix ?? 0) +
+      Math.min(grCost, prog?.gravity_matrix ?? 0) +
+      Math.min(unCost, prog?.universe_matrix ?? 0);
     return Math.round((done / total) * 100);
   })();
 
@@ -362,7 +373,7 @@ export function Topbar({
         {/* Center Zone: 4-Planet Solar System Switcher */}
         <nav
           aria-label="恒星系行星切换栏"
-          className="flex min-w-0 max-w-[40%] items-center gap-1 overflow-x-auto rounded-[4px] border border-subtle bg-base p-[3px]"
+          className="flex min-w-0 max-w-[36%] items-center gap-1 overflow-x-auto rounded-[4px] border border-subtle bg-base p-[3px]"
         >
           {isVisitor ? (
             boards.map((board) => {
@@ -480,7 +491,7 @@ export function Topbar({
           )}
         </nav>
 
-        {/* Right Zone: Power Grid + 4-Color Matrix Rates + Tech Tree + Neighbors + Cloud + Theme */}
+        {/* Right Zone: Power Grid + 6-Color Matrix Rates + Victory Badge + Tech Tree + Neighbors + Cloud + Theme */}
         <div className="flex shrink-0 items-center gap-1.5">
           {/* Power Grid Pill */}
           <button
@@ -512,54 +523,97 @@ export function Topbar({
             </strong>
           </button>
 
-          {/* 4-Color Matrix Production Pill */}
-          <button
-            type="button"
-            onClick={onOpenTechTree}
-            title="蓝 / 红 / 黄 / 紫四色科研矩阵每分钟实时产出"
-            className="hidden items-center gap-2 rounded-[3px] border border-subtle bg-cell px-2 py-1 text-[11.5px] transition-colors hover:border-sky xl:flex cursor-pointer tabular-nums"
+          {/* 6-Color Matrix Production Pill */}
+          <AppTooltip
+            side="bottom"
+            content={`六色矩阵实时产速：蓝 ${global.blueRatePerMin.toFixed(1)}/m · 红 ${global.redRatePerMin.toFixed(1)}/m · 黄 ${(global.yellowRatePerMin ?? 0).toFixed(1)}/m · 紫 ${(global.purpleRatePerMin ?? 0).toFixed(1)}/m · 绿 ${(global.greenRatePerMin ?? 0).toFixed(1)}/m · 白 ${(global.whiteRatePerMin ?? 0).toFixed(1)}/m`}
           >
-            <span className="inline-flex items-center gap-1 font-semibold text-sky">
-              <GameIcon
-                kind="item"
-                id="em_matrix"
-                size={13}
-                fallbackCode="B"
-                fallbackTone="blue"
-              />
-              {global.blueRatePerMin.toFixed(0)}/m
-            </span>
-            <span className="inline-flex items-center gap-1 font-semibold text-danger">
-              <GameIcon
-                kind="item"
-                id="energy_matrix"
-                size={13}
-                fallbackCode="R"
-                fallbackTone="red"
-              />
-              {global.redRatePerMin.toFixed(0)}/m
-            </span>
-            <span className="inline-flex items-center gap-1 font-semibold text-amber">
-              <GameIcon
-                kind="item"
-                id="structure_matrix"
-                size={13}
-                fallbackCode="Y"
-                fallbackTone="orange"
-              />
-              {(global.yellowRatePerMin ?? 0).toFixed(0)}/m
-            </span>
-            <span className="inline-flex items-center gap-1 font-semibold text-quantum">
-              <GameIcon
-                kind="item"
-                id="information_matrix"
-                size={13}
-                fallbackCode="P"
-                fallbackTone="purple"
-              />
-              {(global.purpleRatePerMin ?? 0).toFixed(0)}/m
-            </span>
-          </button>
+            <button
+              type="button"
+              onClick={onOpenTechTree}
+              className="hidden items-center gap-1.5 rounded-[3px] border border-subtle bg-cell px-2 py-1 text-[11px] leading-none transition-colors hover:border-sky xl:flex cursor-pointer tabular-nums"
+            >
+              <span className="inline-flex items-center gap-0.5 font-semibold text-sky">
+                <GameIcon
+                  kind="item"
+                  id="em_matrix"
+                  size={12}
+                  fallbackCode="B"
+                  fallbackTone="blue"
+                />
+                {global.blueRatePerMin.toFixed(0)}
+              </span>
+              <span className="inline-flex items-center gap-0.5 font-semibold text-danger">
+                <GameIcon
+                  kind="item"
+                  id="energy_matrix"
+                  size={12}
+                  fallbackCode="R"
+                  fallbackTone="red"
+                />
+                {global.redRatePerMin.toFixed(0)}
+              </span>
+              <span className="inline-flex items-center gap-0.5 font-semibold text-amber">
+                <GameIcon
+                  kind="item"
+                  id="structure_matrix"
+                  size={12}
+                  fallbackCode="Y"
+                  fallbackTone="orange"
+                />
+                {(global.yellowRatePerMin ?? 0).toFixed(0)}
+              </span>
+              <span className="inline-flex items-center gap-0.5 font-semibold text-quantum">
+                <GameIcon
+                  kind="item"
+                  id="information_matrix"
+                  size={12}
+                  fallbackCode="P"
+                  fallbackTone="purple"
+                />
+                {(global.purpleRatePerMin ?? 0).toFixed(0)}
+              </span>
+              <span className="inline-flex items-center gap-0.5 font-semibold text-teal">
+                <GameIcon
+                  kind="item"
+                  id="gravity_matrix"
+                  size={12}
+                  fallbackCode="G"
+                  fallbackTone="teal"
+                />
+                {(global.greenRatePerMin ?? 0).toFixed(0)}
+              </span>
+              <span className="inline-flex items-center gap-0.5 font-semibold text-fg-primary">
+                <GameIcon
+                  kind="item"
+                  id="universe_matrix"
+                  size={12}
+                  fallbackCode="W"
+                  fallbackTone="blue"
+                />
+                {(global.whiteRatePerMin ?? 0).toFixed(0)}
+              </span>
+              <span className="text-[10px] text-fg-muted">/m</span>
+            </button>
+          </AppTooltip>
+
+          {/* Victory Mission Complete Honor Badge */}
+          {victoryUnlocked ? (
+            <AppTooltip
+              side="bottom"
+              content={`★ 宇宙探索任务达成！祝贺工程师点亮全部星际科技终局。当前全局终极加成：全设施采集效率 ×${miningBonus.toFixed(1)} · 物流机/星际船运力 ×${logisticsBonus.toFixed(1)} · 已解锁 ${global.unlockedTechIds.length}/${TECH_TREE_LIST.length} 项科技。`}
+            >
+              <button
+                type="button"
+                onClick={onOpenTechTree}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[3px] border border-teal bg-teal-soft px-2 py-[3px] text-[11px] font-bold tracking-wider text-teal transition-colors hover:bg-cell tabular-nums"
+              >
+                <Trophy className="h-3 w-3 shrink-0" />
+                <span className="hidden 2xl:inline">★ MISSION COMPLETE</span>
+                <span className="2xl:hidden">[★ 通关]</span>
+              </button>
+            </AppTooltip>
+          ) : null}
 
           {/* Active Tech Capsule */}
           <AppButton

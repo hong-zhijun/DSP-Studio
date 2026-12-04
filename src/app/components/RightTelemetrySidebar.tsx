@@ -1,16 +1,23 @@
 import {
   AlertTriangle,
+  ArrowDownCircle,
   ArrowDownUp,
   ArrowRight,
+  ArrowUpCircle,
   ArrowUpFromLine,
   BatteryCharging,
   Copy,
+  Flame,
+  Lock,
   PackageOpen,
   Pickaxe,
   Plane,
   Rocket,
   RotateCw,
+  Sparkles,
+  Sun,
   Trash2,
+  Zap,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -41,15 +48,22 @@ import {
   computeBeltTransitionDelta,
   type BeltTier,
 } from '@/data/belts';
-import { BUILDINGS_BY_ID } from '@/data/buildings';
+import {
+  BUILDINGS_BY_ID,
+  computeBuildingTransitionDelta,
+  getBuildingUpgradeChain,
+  type BuildingId,
+} from '@/data/buildings';
 import {
   BUILDING_MATERIAL_IDS,
   FLUID_TANK_SLOTS_PER_STACK,
   ITEMS_BY_ID,
   ITEMS_LIST,
   SOLID_ORE_IDS,
+  STORAGE_MK2_SLOTS_PER_STACK,
   STORAGE_SLOTS_PER_STACK,
   calcSlotHeadroom,
+  getStorageSlotsPerStack,
   type ItemId,
 } from '@/data/items';
 import { getNodePorts } from '@/data/ports';
@@ -58,8 +72,12 @@ import {
   TECH_BY_ID,
   getMaxBeltTier,
   getMaxStackCount,
+  getRequiredTechForBuilding,
+  getUnlockedBuildings,
   getUnlockedRecipes,
+  isReceiverPhotonUnlocked,
 } from '@/data/techTree';
+import { cn } from '@/lib/cn';
 import { engineClient } from '@/services/engineClient';
 import {
   demolishEdgeWithRefund,
@@ -69,6 +87,7 @@ import {
   tryConvertEdgeToTunnel,
   tryDuplicateNode,
   tryUpgradeEdgeBeltTier,
+  tryUpgradeNodeBuilding,
 } from '@/services/factoryActions';
 import {
   useAuthStore,
@@ -85,6 +104,8 @@ import type {
   FactoryNodeData,
   LogisticsMode,
   LogisticsSlotConfig,
+  NodeRotation,
+  ReceiverMode,
   SemanticTone,
   SplitterMode,
 } from '@/types';
@@ -135,7 +156,44 @@ const RESEARCH_MATRIX_PORTS: Array<{
   { handleId: 'in-1', itemId: 'energy_matrix', shortLabel: '红糖', tone: 'red' },
   { handleId: 'in-2', itemId: 'structure_matrix', shortLabel: '黄糖', tone: 'orange' },
   { handleId: 'in-3', itemId: 'information_matrix', shortLabel: '紫糖', tone: 'purple' },
+  { handleId: 'in-4', itemId: 'gravity_matrix', shortLabel: '绿糖', tone: 'teal' },
+  { handleId: 'in-5', itemId: 'universe_matrix', shortLabel: '白糖', tone: 'blue' },
 ];
+
+function getBuildingTierMetric(buildingId: BuildingId): string {
+  switch (buildingId) {
+    case 'miner_mk1':
+      return '180/m · -420kW';
+    case 'miner_mk2':
+      return '360/m · -1.20MW';
+    case 'arc_smelter':
+      return '1.00× · -360kW';
+    case 'plane_smelter':
+      return '2.00× · -1.44MW';
+    case 'assembler_mk1':
+      return '0.75× · -270kW';
+    case 'assembler_mk2':
+      return '1.00× · -540kW';
+    case 'assembler_mk3':
+      return '1.50× · -1.08MW';
+    case 'chemical_plant':
+      return '1.00× · -720kW';
+    case 'chemical_plant_mk2':
+      return '2.00× · -2.16MW';
+    case 'storage_mk1':
+      return `${STORAGE_SLOTS_PER_STACK}格/层 · 1进1出`;
+    case 'storage_mk2':
+      return `${STORAGE_MK2_SLOTS_PER_STACK}格/层 · 2进2出`;
+    case 'matrix_lab':
+      return '1.00× · 20/m/层';
+    case 'matrix_lab_mk2':
+      return '2.50× · 50/m/层';
+    default: {
+      const def = BUILDINGS_BY_ID[buildingId];
+      return `${def.speedMultiplier.toFixed(2)}×`;
+    }
+  }
+}
 
 const MAX_STATION_DRONES = 50;
 const MAX_STATION_VESSELS = 10;
@@ -512,6 +570,26 @@ function SelectedNodeInspector({
     () => getUnlockedRecipes(unlockedTechIds),
     [unlockedTechIds],
   );
+  const unlockedBuildings = useMemo(
+    () => getUnlockedBuildings(unlockedTechIds),
+    [unlockedTechIds],
+  );
+  const upgradeChain = useMemo(
+    () => getBuildingUpgradeChain(data.buildingId),
+    [data.buildingId],
+  );
+  const photonUnlocked = useMemo(
+    () => isReceiverPhotonUnlocked(unlockedTechIds),
+    [unlockedTechIds],
+  );
+  const isMatrixLab =
+    data.buildingId === 'matrix_lab' || data.buildingId === 'matrix_lab_mk2';
+
+  const handleSetRotation = (nextRotation: NodeRotation) => {
+    if (isVisitor || nextRotation === currentRotation) return;
+    useGraphStore.getState().pushHistorySnapshot();
+    updateNodeData(nodeId, { rotation: nextRotation });
+  };
 
   const isPls = data.buildingId === 'planetary_logistics_station';
   const isIls = data.buildingId === 'interstellar_logistics_station';
@@ -560,7 +638,9 @@ function SelectedNodeInspector({
 
   // Storage output filter options: pin items currently in this storage to top for 1-click selection
   const storageFilterOptions = useMemo<AppSelectOption[]>(() => {
-    if (data.buildingId !== 'storage_mk1') return [];
+    if (data.buildingId !== 'storage_mk1' && data.buildingId !== 'storage_mk2') {
+      return [];
+    }
     const inStockMap = new Map<ItemId, number>();
     for (const entry of runtime?.storageSummary ?? []) {
       if (entry.amount > 0) {
@@ -734,6 +814,27 @@ function SelectedNodeInspector({
       [handleId]: nextFilter,
     };
     updateNodeData(nodeId, { portOutFilters: nextMap });
+
+    if (!nextFilter) return;
+    const state = useGraphStore.getState();
+    const activeGraph = state.graphs[state.activeBoardId];
+    if (!activeGraph) return;
+
+    const outEdge = activeGraph.edges.find(
+      (e) => e.source === nodeId && (e.sourceHandle ?? 'out-0') === handleId,
+    );
+    if (!outEdge) return;
+
+    const tgtNode = activeGraph.nodes.find((n) => n.id === outEdge.target);
+    if (!tgtNode) return;
+    const tgtPort = getNodePorts(tgtNode.data).inputs.find(
+      (p) => p.id === (outEdge.targetHandle ?? 'in-0'),
+    );
+    if (tgtPort?.kind === 'item' && tgtPort.itemId && tgtPort.itemId !== nextFilter) {
+      toast.warning(`出口 [${handleId}] 过滤与下游端口不匹配`, {
+        description: `当前锁定输出 ${ITEMS_BY_ID[nextFilter].name}，但下游需要 ${ITEMS_BY_ID[tgtPort.itemId].name}；出口已停发以防串货。`,
+      });
+    }
   };
 
   const handleStorageOutFilterChange = (val: string) => {
@@ -808,6 +909,117 @@ function SelectedNodeInspector({
         </StateTag>
       </div>
 
+      {/* Same-Family In-Place Building Tier Upgrade / Downgrade */}
+      {upgradeChain && upgradeChain.length > 1 ? (
+        <div className="space-y-1.5 rounded-[3px] border border-subtle bg-panel p-2">
+          <div className="flex items-center justify-between gap-1 text-[10.5px]">
+            <span className="font-semibold tracking-wider text-fg-muted">
+              BUILDING TIER // 同系设施升降级
+            </span>
+            {data.stackCount > 1 ? (
+              <StateTag tone="blue">×{data.stackCount}</StateTag>
+            ) : null}
+          </div>
+          <div className="space-y-1">
+            {upgradeChain.map((targetId, idx) => {
+              const targetDef = BUILDINGS_BY_ID[targetId];
+              const isCurrent = targetId === data.buildingId;
+              const currentIdx = upgradeChain.indexOf(data.buildingId);
+              const isUpgrade = idx > currentIdx;
+              const unlocked = unlockedBuildings.has(targetId);
+              const reqTech = !unlocked
+                ? getRequiredTechForBuilding(targetId)
+                : undefined;
+              const { spend, refund } = computeBuildingTransitionDelta(
+                data.buildingId,
+                targetId,
+                data.stackCount,
+              );
+              const spendLabel = formatCostCompact(spend);
+              const refundLabel = formatCostCompact(refund);
+
+              return (
+                <AppButton
+                  key={targetId}
+                  size="xs"
+                  active={isCurrent}
+                  disabled={isVisitor || !unlocked || isCurrent}
+                  onClick={() => tryUpgradeNodeBuilding(nodeId, targetId)}
+                  className={cn(
+                    'h-auto w-full flex-col items-stretch gap-0.5 py-1.5 text-left',
+                    isCurrent && 'border-teal bg-teal-soft/40',
+                  )}
+                >
+                  <div className="flex w-full items-center justify-between gap-1.5">
+                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                      <GameIcon
+                        kind="building"
+                        id={targetId}
+                        size={16}
+                        alt={targetDef.name}
+                        fallbackCode={targetDef.code}
+                        fallbackTone={unlocked ? targetDef.accent : 'muted'}
+                      />
+                      <span className="truncate font-semibold text-fg-primary">
+                        {targetDef.name}
+                      </span>
+                    </span>
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[10px] tabular-nums">
+                      {isCurrent ? (
+                        <StateTag tone="teal">当前</StateTag>
+                      ) : !unlocked ? (
+                        <span className="inline-flex items-center gap-0.5 text-amber">
+                          <Lock className="h-2.5 w-2.5" />
+                          <span>{reqTech?.code ?? 'LOCKED'}</span>
+                        </span>
+                      ) : isUpgrade ? (
+                        <span className="inline-flex items-center gap-0.5 font-semibold text-teal">
+                          <ArrowUpCircle className="h-3 w-3" />
+                          <span>升级</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-0.5 font-semibold text-sky">
+                          <ArrowDownCircle className="h-3 w-3" />
+                          <span>降级</span>
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                  <div className="flex w-full items-center justify-between gap-1 text-[9.5px] text-fg-muted tabular-nums">
+                    <span>{getBuildingTierMetric(targetId)}</span>
+                    {!unlocked && reqTech ? (
+                      <span className="truncate text-amber">
+                        需 {reqTech.name}
+                      </span>
+                    ) : null}
+                  </div>
+                  {unlocked && !isCurrent && (spendLabel || refundLabel) ? (
+                    <div className="space-y-0.5 border-t border-subtle/60 pt-0.5 text-[9.5px] tabular-nums">
+                      {spendLabel ? (
+                        <div className="flex items-start justify-between gap-1">
+                          <span className="shrink-0 text-fg-muted">补扣</span>
+                          <span className="text-right text-amber">
+                            -{spendLabel}
+                          </span>
+                        </div>
+                      ) : null}
+                      {refundLabel ? (
+                        <div className="flex items-start justify-between gap-1">
+                          <span className="shrink-0 text-fg-muted">退还</span>
+                          <span className="text-right text-teal">
+                            +{refundLabel}
+                          </span>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </AppButton>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
       {/* Node Name */}
       <div className="space-y-1">
         <span className="text-[12px] text-fg-muted">节点名称</span>
@@ -827,9 +1039,7 @@ function SelectedNodeInspector({
               type="button"
               disabled={isVisitor}
               onClick={() =>
-                updateNodeData(nodeId, {
-                  rotation: stepNodeRotation(currentRotation, 90),
-                })
+                handleSetRotation(stepNodeRotation(currentRotation, 90))
               }
               title="顺时针旋转 90°（快捷键 R）"
               className="inline-flex cursor-pointer items-center gap-1 rounded-[2px] px-1 py-0.5 text-[10px] font-semibold text-teal hover:bg-hover disabled:cursor-not-allowed disabled:opacity-45"
@@ -846,7 +1056,7 @@ function SelectedNodeInspector({
                 active={currentRotation === opt.rotation}
                 disabled={isVisitor}
                 title={`${opt.shortLabel} (${opt.rotation}°)`}
-                onClick={() => updateNodeData(nodeId, { rotation: opt.rotation })}
+                onClick={() => handleSetRotation(opt.rotation)}
                 className="px-1 tabular-nums"
               >
                 <span className="font-bold">{opt.arrow}</span>
@@ -881,10 +1091,17 @@ function SelectedNodeInspector({
         </div>
       ) : null}
 
-      {/* Matrix Lab Mode Switch */}
-      {data.buildingId === 'matrix_lab' ? (
+      {/* Matrix Lab Mode Switch (matrix_lab & matrix_lab_mk2) */}
+      {isMatrixLab ? (
         <div className="space-y-1">
-          <span className="text-[10.5px] text-fg-muted">研究站运行模式</span>
+          <div className="flex items-center justify-between text-[10.5px]">
+            <span className="text-fg-muted">研究站运行模式</span>
+            <StateTag
+              tone={data.buildingId === 'matrix_lab_mk2' ? 'purple' : 'blue'}
+            >
+              {buildingDef.speedMultiplier.toFixed(2)}× 速率
+            </StateTag>
+          </div>
           <div className="grid grid-cols-2 gap-1.5">
             <AppButton
               size="xs"
@@ -908,7 +1125,7 @@ function SelectedNodeInspector({
 
       {/* Recipe Selector */}
       {buildingRecipes.length > 0 &&
-      !(data.buildingId === 'matrix_lab' && data.labMode === 'research') ? (
+      !(isMatrixLab && data.labMode === 'research') ? (
         <div className="space-y-1.5">
           <span className="text-[12px] text-fg-muted">生产配方</span>
           <RecipePickerPopover
@@ -1069,6 +1286,116 @@ function SelectedNodeInspector({
                       (data.storageLimitRatio ?? 1),
                   )}{' '}
                 / {runtime?.storageSlotLimit ?? STORAGE_SLOTS_PER_STACK * data.stackCount}{' '}
+                格
+              </span>
+            </div>
+            <div className="grid grid-cols-4 gap-1">
+              {STORAGE_LIMIT_PRESETS.map((preset) => (
+                <AppButton
+                  key={preset.ratio}
+                  size="xs"
+                  active={(data.storageLimitRatio ?? 1) === preset.ratio}
+                  disabled={isVisitor}
+                  onClick={() =>
+                    updateNodeData(nodeId, { storageLimitRatio: preset.ratio })
+                  }
+                >
+                  {preset.label}
+                </AppButton>
+              ))}
+            </div>
+          </div>
+
+          <StorageTransferDialog
+            open={transferOpen}
+            onOpenChange={setTransferOpen}
+            nodeId={nodeId}
+            nodeLabel={data.label}
+          />
+        </div>
+      ) : null}
+
+      {/* Storage Mk.II Controls: Transfer + Dual Output Filters + Sync Materials + Slot Lock */}
+      {data.buildingId === 'storage_mk2' ? (
+        <div className="space-y-2 border-t border-subtle pt-2">
+          <AppButton
+            size="sm"
+            variant="primary"
+            disabled={isVisitor}
+            onClick={() => setTransferOpen(true)}
+            className="w-full"
+          >
+            <ArrowUpFromLine className="h-3.5 w-3.5" />
+            <span>存取物品到背包</span>
+          </AppButton>
+
+          <div className="flex items-center justify-between gap-2 rounded-[3px] border border-subtle bg-panel px-2 py-1.5">
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-fg-primary">
+                同步供入建材库
+              </div>
+              <div className="text-[9.5px] text-fg-muted">
+                入仓建材自动同步到背包可用池
+              </div>
+            </div>
+            <AppSwitch
+              checked={data.storageSyncMaterials === true}
+              disabled={isVisitor}
+              onCheckedChange={(checked) =>
+                updateNodeData(nodeId, { storageSyncMaterials: checked })
+              }
+              label={data.storageSyncMaterials ? 'SYNC' : 'OFF'}
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-semibold text-fg-muted">
+              双出口独立物品过滤 (out-0 / out-1)
+            </div>
+            {(['out-0', 'out-1'] as const).map((handleId, idx) => {
+              const selectedItem = data.portOutFilters?.[handleId] ?? null;
+              return (
+                <div key={handleId} className="space-y-1">
+                  <div className="flex items-center justify-between text-[10.5px]">
+                    <span className="text-fg-secondary">
+                      出仓口 #{idx + 1} [{handleId}]
+                    </span>
+                    {selectedItem ? (
+                      <StateTag tone="teal">
+                        锁: {ITEMS_BY_ID[selectedItem]?.name ?? selectedItem}
+                      </StateTag>
+                    ) : (
+                      <span className="text-[10px] text-fg-muted">自动匹配</span>
+                    )}
+                  </div>
+                  <AppSelect
+                    value={selectedItem ?? '__none__'}
+                    options={storageFilterOptions}
+                    disabled={isVisitor}
+                    onValueChange={(val) =>
+                      handlePortOutFilterChange(handleId, val)
+                    }
+                    ariaLabel={`大型储物仓 ${handleId} 出仓过滤`}
+                    className="h-7 text-[11.5px]"
+                  />
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11.5px] tabular-nums">
+              <span className="text-fg-muted">自动入库上限（锁格）</span>
+              <span className="font-semibold text-sky">
+                {runtime?.storageAutoLimitSlots ??
+                  Math.round(
+                    STORAGE_MK2_SLOTS_PER_STACK *
+                      data.stackCount *
+                      (data.storageLimitRatio ?? 1),
+                  )}{' '}
+                /{' '}
+                {runtime?.storageSlotLimit ??
+                  STORAGE_MK2_SLOTS_PER_STACK * data.stackCount}{' '}
                 格
               </span>
             </div>
@@ -1705,6 +2032,236 @@ function SelectedNodeInspector({
         </div>
       ) : null}
 
+      {/* Ray Receiver Dual-Mode & Graviton Lens Catalyst Controls */}
+      {data.buildingId === 'ray_receiver' ? (() => {
+        const receiverMode: ReceiverMode = data.receiverMode ?? 'power';
+        const lensBuf = runtime?.inputBuffers.find((b) => b.handleId === 'in-0');
+        const lensAmount = lensBuf?.amount ?? 0;
+        const lensCapacity = lensBuf?.capacity ?? 10;
+        const hasLens = lensAmount > 0.0001;
+        return (
+          <div className="space-y-2 border-t border-subtle pt-2">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold text-fg-muted">接收站模式</span>
+                <StateTag tone={receiverMode === 'photon' ? 'orange' : 'teal'}>
+                  {receiverMode === 'photon' ? 'PHOTON' : 'POWER'}
+                </StateTag>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <AppButton
+                  size="xs"
+                  active={receiverMode === 'power'}
+                  disabled={isVisitor}
+                  onClick={() =>
+                    updateNodeData(nodeId, { receiverMode: 'power' })
+                  }
+                  className="h-auto flex-col gap-0.5 py-1.5 text-[10.5px] tabular-nums"
+                >
+                  <span className="inline-flex items-center gap-1 font-bold">
+                    <Zap className="h-3 w-3 text-teal" />
+                    <span>并网发电</span>
+                  </span>
+                  <span className="text-[9.5px] text-fg-muted">+15 MW</span>
+                </AppButton>
+                <AppButton
+                  size="xs"
+                  active={receiverMode === 'photon'}
+                  disabled={isVisitor || !photonUnlocked}
+                  title={
+                    photonUnlocked
+                      ? '切换为临界光子凝聚模式 (6 光子/m)'
+                      : '需先研究 [T28] 引力矩阵与狄拉克逆变 解锁'
+                  }
+                  onClick={() =>
+                    updateNodeData(nodeId, { receiverMode: 'photon' })
+                  }
+                  className="h-auto flex-col gap-0.5 py-1.5 text-[10.5px] tabular-nums"
+                >
+                  <span className="inline-flex items-center gap-1 font-bold">
+                    {photonUnlocked ? (
+                      <Sun className="h-3 w-3 text-amber" />
+                    ) : (
+                      <Lock className="h-3 w-3 text-fg-muted" />
+                    )}
+                    <span>光子生成</span>
+                  </span>
+                  <span className="text-[9.5px] text-fg-muted">6 光子/m</span>
+                </AppButton>
+              </div>
+              {!photonUnlocked ? (
+                <div className="flex items-center gap-1.5 rounded-[2px] border border-amber/40 bg-amber-soft px-2 py-1 text-[10px] font-semibold text-amber">
+                  <Lock className="h-3 w-3 shrink-0" />
+                  <span>需研究 [T28] 引力矩阵与狄拉克逆变 解锁光子生成模式</span>
+                </div>
+              ) : null}
+            </div>
+
+            {/* Graviton Lens Catalyst Slot */}
+            <div
+              className={cn(
+                'space-y-1.5 rounded-[3px] border bg-panel p-2 tabular-nums',
+                hasLens ? 'border-teal/60' : 'border-subtle',
+              )}
+            >
+              <div className="flex items-center justify-between gap-1 text-[10.5px]">
+                <span className="inline-flex items-center gap-1 font-semibold text-fg-primary">
+                  <GameIcon
+                    kind="item"
+                    id="graviton_lens"
+                    size={14}
+                    alt="引力透镜"
+                    fallbackCode="LEN"
+                    fallbackTone="teal"
+                  />
+                  <span>[in-0] 引力透镜催化</span>
+                </span>
+                <StateTag tone={hasLens ? 'teal' : 'muted'}>
+                  {hasLens ? '透镜催化 2.0x' : '常规接收 1.0x'}
+                </StateTag>
+              </div>
+              <KvRow
+                label="透镜槽库存"
+                value={`${lensAmount.toFixed(1)} / ${lensCapacity}`}
+                tone={hasLens ? 'teal' : 'muted'}
+              />
+              <SegmentedBar
+                value={lensCapacity > 0 ? lensAmount / lensCapacity : 0}
+                tone={hasLens ? 'teal' : 'muted'}
+              />
+              <p className="text-[10px] leading-snug text-fg-secondary">
+                {hasLens
+                  ? '透镜催化 2.0x (+30MW / 12光子/m，消耗 0.10/m 引力透镜)'
+                  : '常规接收 1.0x（可选输入引力透镜触发 2.0x 催化，无透镜不报缺料）'}
+              </p>
+            </div>
+
+            <div className="space-y-1 rounded-[3px] border border-subtle bg-panel p-2">
+              {receiverMode === 'photon' ? (
+                <>
+                  <KvRow
+                    label="临界光子产出"
+                    value={`${(runtime?.throughputPerMin ?? 0).toFixed(1)} /m`}
+                    tone="orange"
+                  />
+                  <KvRow
+                    label="轨道功率需求"
+                    value={hasLens ? '120.00 MW (2.0x)' : '60.00 MW (1.0x)'}
+                    tone="purple"
+                  />
+                </>
+              ) : (
+                <>
+                  <KvRow
+                    label="实时并网出力"
+                    value={formatPower(runtime?.powerKw ?? 0)}
+                    tone={(runtime?.powerKw ?? 0) > 1 ? 'teal' : 'orange'}
+                  />
+                  <KvRow
+                    label="发电上限 (80%效)"
+                    value={hasLens ? '+30.00 MW (2.0x)' : '+15.00 MW (1.0x)'}
+                    tone="purple"
+                  />
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })() : null}
+
+      {/* Chemical Plant Mk.II & Particle Collider Dedicated Telemetry */}
+      {data.buildingId === 'chemical_plant_mk2' ? (
+        <div className="space-y-1 rounded-[3px] border border-quantum/40 bg-panel p-2">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-quantum">
+            <span className="inline-flex items-center gap-1">
+              <Sparkles className="h-3 w-3" />
+              <span>量子化工极速催化</span>
+            </span>
+            <StateTag tone="purple">2.00×</StateTag>
+          </div>
+          <KvRow
+            label="阵列等效速度"
+            value={`${(buildingDef.speedMultiplier * data.stackCount).toFixed(2)}× (×${data.stackCount})`}
+            tone="purple"
+          />
+          <KvRow
+            label="实时功耗"
+            value={formatPower(runtime?.powerKw ?? buildingDef.powerKw * data.stackCount)}
+            tone="orange"
+          />
+        </div>
+      ) : null}
+
+      {data.buildingId === 'particle_collider' ? (
+        <div className="space-y-1 rounded-[3px] border border-quantum/40 bg-panel p-2">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-quantum">
+            <span className="inline-flex items-center gap-1">
+              <Sparkles className="h-3 w-3" />
+              <span>高能粒子对撞机遥测</span>
+            </span>
+            <StateTag tone="orange">-12 MW/台</StateTag>
+          </div>
+          <KvRow
+            label="实时功耗"
+            value={formatPower(runtime?.powerKw ?? buildingDef.powerKw * data.stackCount)}
+            tone="orange"
+          />
+          <p className="text-[10px] leading-snug text-fg-secondary">
+            执行质能裂解（反物质 + 氢）时任一出口满仓会触发背压 BLOCKED，请保持双产物及时疏导。
+          </p>
+        </div>
+      ) : null}
+
+      {/* Artificial Star Dedicated Telemetry */}
+      {data.buildingId === 'artificial_star' ? (() => {
+        const rodBuf = runtime?.inputBuffers.find((b) => b.handleId === 'in-0');
+        const rodAmount = rodBuf?.amount ?? 0;
+        const rodCapacity = rodBuf?.capacity ?? 10;
+        return (
+          <div className="space-y-1.5 rounded-[3px] border border-amber/50 bg-panel p-2 tabular-nums">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-amber">
+              <span className="inline-flex items-center gap-1">
+                <Flame className="h-3.5 w-3.5 text-danger" />
+                <span>人造恒星湮灭反应堆</span>
+              </span>
+              <StateTag tone="orange">+72.00 MW</StateTag>
+            </div>
+            <KvRow
+              label="实时并网出力"
+              value={formatPower(runtime?.powerKw ?? 0)}
+              tone={(runtime?.powerKw ?? 0) > 1 ? 'teal' : 'orange'}
+            />
+            <KvRow
+              label="满载燃料消耗"
+              value="1.0 /min 反物质燃料棒"
+              tone="red"
+            />
+            <div className="space-y-1 border-t border-subtle pt-1">
+              <div className="flex items-center justify-between text-[10.5px]">
+                <span className="inline-flex items-center gap-1 text-fg-primary">
+                  <GameIcon
+                    kind="item"
+                    id="antimatter_fuel_rod"
+                    size={13}
+                    alt="反物质燃料棒"
+                    fallbackCode="AFR"
+                    fallbackTone="red"
+                  />
+                  <span>[in-0] 反物质燃料棒缓冲</span>
+                </span>
+                <span className="font-semibold text-fg-secondary">
+                  {rodAmount.toFixed(1)}/{rodCapacity}
+                </span>
+              </div>
+              <SegmentedBar
+                value={rodCapacity > 0 ? rodAmount / rodCapacity : 0}
+                tone={rodAmount > 0.1 ? 'red' : 'orange'}
+              />
+            </div>
+          </div>
+        );
+      })() : null}
+
       {/* Vertical Launching Silo Dedicated Telemetry */}
       {data.buildingId === 'vertical_launching_silo' ? (
         <div className="space-y-1 rounded-[3px] border border-amber/40 bg-panel p-2">
@@ -1728,13 +2285,13 @@ function SelectedNodeInspector({
         </div>
       ) : null}
 
-      {/* Matrix Lab Research Mode: 4-Color Matrix Buffer Slots */}
-      {data.buildingId === 'matrix_lab' && data.labMode === 'research' ? (
+      {/* Matrix Lab Research Mode: 6-Color Matrix Buffer Slots (matrix_lab & matrix_lab_mk2) */}
+      {isMatrixLab && data.labMode === 'research' ? (
         <div className="space-y-1.5 rounded-[3px] border border-sky/40 bg-panel p-2">
           <div className="flex items-center justify-between text-[11px] font-semibold text-sky">
-            <span>四色矩阵科研缓冲槽</span>
+            <span>六色矩阵科研缓冲槽</span>
             <span className="text-[10px] tabular-nums text-fg-muted">
-              上传 {20 * data.stackCount}/m
+              上传 {Math.round(20 * buildingDef.speedMultiplier * data.stackCount)}/m
             </span>
           </div>
           <div className="space-y-1.5">
@@ -1825,7 +2382,7 @@ function SelectedNodeInspector({
           value={`${(runtime?.throughputPerMin ?? 0).toFixed(1)} /m`}
           tone="teal"
         />
-        {!(data.buildingId === 'matrix_lab' && data.labMode === 'research')
+        {!(isMatrixLab && data.labMode === 'research')
           ? runtime?.inputBuffers.map((buf) => {
               const item = buf.itemId ? ITEMS_BY_ID[buf.itemId] : null;
               return (
@@ -1849,14 +2406,14 @@ function SelectedNodeInspector({
             />
           );
         })}
-        {data.buildingId === 'storage_mk1' || data.buildingId === 'fluid_tank' ? (
+        {data.buildingId === 'storage_mk1' ||
+        data.buildingId === 'storage_mk2' ||
+        data.buildingId === 'fluid_tank' ? (
           <KvRow
             label="已用格位"
             value={`${runtime?.storageUsedSlots ?? 0} / ${
               runtime?.storageSlotLimit ??
-              (data.buildingId === 'fluid_tank'
-                ? FLUID_TANK_SLOTS_PER_STACK
-                : STORAGE_SLOTS_PER_STACK) * data.stackCount
+              getStorageSlotsPerStack(data.buildingId) * data.stackCount
             } 格`}
             tone="blue"
           />

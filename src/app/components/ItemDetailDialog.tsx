@@ -286,6 +286,12 @@ export function ItemDetailDialog({
                 {item.id === 'deuteron_fuel_rod' ? (
                   <StateTag tone="blue">聚变燃料</StateTag>
                 ) : null}
+                {item.id === 'antimatter_fuel_rod' ? (
+                  <StateTag tone="red">反物质燃料</StateTag>
+                ) : null}
+                {item.id === 'critical_photon' ? (
+                  <StateTag tone="orange">戴森光子</StateTag>
+                ) : null}
               </div>
 
               {item.fuelBurnRatePerMin ? (
@@ -300,6 +306,13 @@ export function ItemDetailDialog({
                   <Zap className="h-3.5 w-3.5" />
                   <span>
                     微型聚变发电站燃料：消耗 2/m → 输出 +15.00 MW
+                  </span>
+                </div>
+              ) : item.id === 'antimatter_fuel_rod' ? (
+                <div className="inline-flex items-center gap-1 text-[12px] text-danger tabular-nums">
+                  <Zap className="h-3.5 w-3.5" />
+                  <span>
+                    高能发电用途：人造恒星燃料（1.0/min → +72.00 MW）
                   </span>
                 </div>
               ) : null}
@@ -703,6 +716,31 @@ export function ItemDetailDialog({
               </div>
             ) : null}
 
+            {item.id === 'critical_photon' ? (
+              <div className="flex items-center gap-2.5 rounded-[3px] border border-amber/50 border-l-2 border-l-amber bg-panel px-3 py-2 text-[12.5px]">
+                <GameIcon
+                  kind="building"
+                  id="ray_receiver"
+                  size={26}
+                  alt="射线接收站"
+                  fallbackCode="RAY"
+                  fallbackTone="purple"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="font-bold text-fg-primary">
+                    采集/凝聚来源：[RAY] 射线接收站（光子生成模式，戴森球轨道能量凝聚）
+                  </div>
+                  <div className="text-[12px] text-fg-secondary tabular-nums">
+                    研究 <strong className="text-teal">[T28] 引力矩阵与狄拉克逆变</strong>{' '}
+                    后，将射线接收站切换至 <strong className="text-amber">光子生成模式</strong>{' '}
+                    从戴森球轨道能量池直接凝聚临界光子：常规{' '}
+                    <strong className="text-amber">6.0/m</strong>（耗 60 MW 戴森功率），输入引力透镜催化翻倍至{' '}
+                    <strong className="text-teal">12.0/m</strong>（耗 120 MW 戴森功率）。
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
             {producedByRecipes.length > 0 ? (
               producedByRecipes.map((recipe) => {
                 const unlocked = unlockedRecipes.has(recipe.id);
@@ -832,13 +870,58 @@ export function ItemDetailDialog({
           </div>
         </ModuleBox>
 
-        {/* Section 3: Used In (Downstream Recipes, Buildings & Belts) */}
-        {usedInRecipes.length > 0 || usedInBuildings.length > 0 || usedInBelts.length > 0 ? (
+        {/* Section 3: Used In (Downstream Recipes, Buildings, Power & Belts) */}
+        {usedInRecipes.length > 0 ||
+        usedInBuildings.length > 0 ||
+        usedInBelts.length > 0 ||
+        item.id === 'antimatter_fuel_rod' ||
+        item.id === 'graviton_lens' ? (
           <ModuleBox
             title="USAGE // 下游用途与建造需求"
             status={<Layers className="h-3.5 w-3.5 text-teal" />}
           >
             <div className="space-y-2.5">
+              {item.id === 'antimatter_fuel_rod' ? (
+                <div className="flex items-center gap-2.5 rounded-[3px] border border-danger/50 border-l-2 border-l-danger bg-panel px-3 py-2 text-[12.5px] tabular-nums">
+                  <GameIcon
+                    kind="building"
+                    id="artificial_star"
+                    size={26}
+                    alt="人造恒星"
+                    fallbackCode="SUN"
+                    fallbackTone="orange"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-bold text-fg-primary">
+                      高能发电用途：[SUN] 人造恒星（1.0/min → +72.00 MW）
+                    </div>
+                    <div className="text-[12px] text-fg-secondary">
+                      送入人造恒星 [in-0] 燃料槽，以 <strong className="text-danger">1.0/min</strong> 满载湮灭燃烧，为所在星球电网稳定输出{' '}
+                      <strong className="text-teal">+72.00 MW</strong> 终极电力。
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+              {item.id === 'graviton_lens' ? (
+                <div className="flex items-center gap-2.5 rounded-[3px] border border-teal/40 border-l-2 border-l-teal bg-panel px-3 py-2 text-[12.5px] tabular-nums">
+                  <GameIcon
+                    kind="building"
+                    id="ray_receiver"
+                    size={26}
+                    alt="射线接收站"
+                    fallbackCode="RAY"
+                    fallbackTone="purple"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-bold text-fg-primary">
+                      光学催化用途：[RAY] 射线接收站（0.10/min → 2.0× 催化）
+                    </div>
+                    <div className="text-[12px] text-fg-secondary">
+                      可选送入射线接收站 [in-0] 催化槽，仅消耗 <strong className="text-teal">0.10/min</strong> 即可将并网发电（+30 MW）或临界光子产出（12/m）翻倍。
+                    </div>
+                  </div>
+                </div>
+              ) : null}
               {usedInRecipes.length > 0 ? (
                 <div className="space-y-1.5">
                   <div className="text-[11.5px] font-semibold text-fg-muted">
