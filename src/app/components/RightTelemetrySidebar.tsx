@@ -3,9 +3,12 @@ import {
   ArrowDownUp,
   ArrowRight,
   ArrowUpFromLine,
+  BatteryCharging,
   Copy,
   PackageOpen,
   Pickaxe,
+  Plane,
+  Rocket,
   RotateCw,
   Trash2,
 } from 'lucide-react';
@@ -41,10 +44,12 @@ import {
 import { BUILDINGS_BY_ID } from '@/data/buildings';
 import {
   BUILDING_MATERIAL_IDS,
+  FLUID_TANK_SLOTS_PER_STACK,
   ITEMS_BY_ID,
   ITEMS_LIST,
   SOLID_ORE_IDS,
   STORAGE_SLOTS_PER_STACK,
+  calcSlotHeadroom,
   type ItemId,
 } from '@/data/items';
 import { getNodePorts } from '@/data/ports';
@@ -55,6 +60,7 @@ import {
   getMaxStackCount,
   getUnlockedRecipes,
 } from '@/data/techTree';
+import { engineClient } from '@/services/engineClient';
 import {
   demolishEdgeWithRefund,
   demolishNodeWithRefund,
@@ -73,7 +79,15 @@ import {
   useRuntimeStore,
 } from '@/stores';
 import { getCanvasPalette } from '@/styles/canvasPalette';
-import type { EngineeringEdgeData, FactoryNodeData, SplitterMode } from '@/types';
+import type {
+  EngineeringEdgeData,
+  ExchangerMode,
+  FactoryNodeData,
+  LogisticsMode,
+  LogisticsSlotConfig,
+  SemanticTone,
+  SplitterMode,
+} from '@/types';
 
 const SPLITTER_MODE_OPTIONS: AppSelectOption[] = [
   { value: 'even', label: '双口均分 (EVEN)', code: '1:1' },
@@ -88,14 +102,83 @@ const STORAGE_LIMIT_PRESETS: Array<{ ratio: number; label: string }> = [
   { ratio: 1, label: '100%' },
 ];
 
+const LOGISTICS_MODE_OPTIONS: Array<{
+  mode: LogisticsMode;
+  localLabel: string;
+  remoteLabel: string;
+}> = [
+  { mode: 'supply', localLabel: '本地供应', remoteLabel: '星际供应' },
+  { mode: 'demand', localLabel: '本地需求', remoteLabel: '星际需求' },
+  { mode: 'storage', localLabel: '本地仓储', remoteLabel: '星际仓储' },
+];
+
+const PLS_QUOTA_PRESETS = [1000, 2500, 5000] as const;
+const ILS_QUOTA_PRESETS = [1000, 2500, 5000, 10000] as const;
+
+const EXCHANGER_MODE_OPTIONS: Array<{
+  mode: ExchangerMode;
+  label: string;
+  powerLabel: string;
+}> = [
+  { mode: 'charge', label: '充电', powerLabel: '-45MW' },
+  { mode: 'standby', label: '待机', powerLabel: '0MW' },
+  { mode: 'discharge', label: '放电', powerLabel: '+45MW' },
+];
+
+const RESEARCH_MATRIX_PORTS: Array<{
+  handleId: string;
+  itemId: ItemId;
+  shortLabel: string;
+  tone: SemanticTone;
+}> = [
+  { handleId: 'in-0', itemId: 'em_matrix', shortLabel: '蓝糖', tone: 'blue' },
+  { handleId: 'in-1', itemId: 'energy_matrix', shortLabel: '红糖', tone: 'red' },
+  { handleId: 'in-2', itemId: 'structure_matrix', shortLabel: '黄糖', tone: 'orange' },
+  { handleId: 'in-3', itemId: 'information_matrix', shortLabel: '紫糖', tone: 'purple' },
+];
+
+const MAX_STATION_DRONES = 50;
+const MAX_STATION_VESSELS = 10;
+const ACCUMULATOR_UNIT_CAPACITY_KJ = 90_000;
+const ORBITAL_POOL_CAP = 5000;
+
 function formatPower(kw: number): string {
   const sign = kw > 0 ? '+' : '';
   if (Math.abs(kw) >= 1000) return `${sign}${(kw / 1000).toFixed(2)} MW`;
   return `${sign}${Math.round(kw)} kW`;
 }
 
+function projectShellPoint(
+  lat: number,
+  lon: number,
+  radius: number,
+  rotY: number,
+  tiltX: number,
+  cx: number,
+  cy: number,
+): { x: number; y: number; z: number } {
+  const cosLat = Math.cos(lat);
+  const sinLat = Math.sin(lat);
+  const cosLon = Math.cos(lon + rotY);
+  const sinLon = Math.sin(lon + rotY);
+
+  const x0 = radius * cosLat * cosLon;
+  const y0 = radius * sinLat;
+  const z0 = radius * cosLat * sinLon;
+
+  const cosTilt = Math.cos(tiltX);
+  const sinTilt = Math.sin(tiltX);
+  const y1 = y0 * cosTilt - z0 * sinTilt;
+  const z1 = y0 * sinTilt + z0 * cosTilt;
+
+  return { x: cx + x0, y: cy + y1, z: z1 };
+}
+
 /**
- * CAD Wireframe Dyson Swarm Telemetry Canvas driven by real in-orbit solarSails count.
+ * CAD Wireframe Dyson Shell & Swarm Telemetry Canvas:
+ * Renders central star wireframe, permanent polyhedral/honeycomb Dyson Shell mesh
+ * with translucent cyan-violet energy panels when dysonStructurePoints > 0,
+ * plus outer orbiting orange solar sail particle rings.
  */
 function DysonSphereCanvas() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -113,6 +196,26 @@ function DysonSphereCanvas() {
     canvas.style.width = `${size}px`;
     canvas.style.height = `${size}px`;
 
+    // Precompute equatorial-first panel build order (5 lat bands × 10 lon sectors = 50 panels)
+    const latBands = 5;
+    const lonBands = 10;
+    const panelSpecs: Array<{
+      latIdx: number;
+      lonIdx: number;
+      orderRank: number;
+    }> = [];
+    for (let li = 0; li < latBands; li++) {
+      const distFromEquator = Math.abs(li - (latBands - 1) / 2);
+      for (let lj = 0; lj < lonBands; lj++) {
+        panelSpecs.push({
+          latIdx: li,
+          lonIdx: lj,
+          orderRank: distFromEquator * 100 + ((lj * 3 + li * 2) % lonBands),
+        });
+      }
+    }
+    panelSpecs.sort((a, b) => a.orderRank - b.orderRank);
+
     let rafId = 0;
     let angle = 0;
     let last = performance.now();
@@ -129,49 +232,134 @@ function DysonSphereCanvas() {
       const theme = usePreferencesStore.getState().resolvedTheme;
       const palette = getCanvasPalette(theme);
       const sails = runtime.global.dysonSolarSails;
+      const structurePoints = runtime.global.dysonStructurePoints ?? 0;
+      const cellSails = runtime.global.dysonCellSails ?? 0;
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, size, size);
 
       const cx = size / 2;
       const cy = size / 2;
-      const r = 36;
+      const hasShell = structurePoints > 0;
+      const starR = hasShell ? 24 : 35;
 
-      // CAD Crosshair & outer orbital reference
+      // CAD Crosshair & inner star boundary
       ctx.strokeStyle = palette.tealSoft;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.moveTo(8, cy);
-      ctx.lineTo(size - 8, cy);
-      ctx.moveTo(cx, 8);
-      ctx.lineTo(cx, size - 8);
+      ctx.arc(cx, cy, starR, 0, Math.PI * 2);
+      ctx.moveTo(6, cy);
+      ctx.lineTo(size - 6, cy);
+      ctx.moveTo(cx, 6);
+      ctx.lineTo(cx, size - 6);
       ctx.stroke();
 
       // Rotating wireframe star meridians
-      for (let i = 0; i < 5; i++) {
-        const rx = Math.abs(Math.cos(angle + i * 0.62)) * r;
+      for (let i = 0; i < 4; i++) {
+        const rx = Math.abs(Math.cos(angle + i * 0.78)) * starR;
         ctx.beginPath();
-        ctx.ellipse(cx, cy, Math.max(2, rx), r, 0, 0, Math.PI * 2);
+        ctx.ellipse(cx, cy, Math.max(2, rx), starR, 0, 0, Math.PI * 2);
         ctx.stroke();
+      }
+
+      // Permanent Polyhedral / Honeycomb Dyson Shell Mesh when dysonStructurePoints > 0
+      if (hasShell) {
+        const shellR = 39;
+        const rotY = angle * 0.72;
+        const tiltX = 0.34;
+        const latMin = -Math.PI * 0.42;
+        const latMax = Math.PI * 0.42;
+        const latStep = (latMax - latMin) / latBands;
+        const lonStep = (Math.PI * 2) / lonBands;
+
+        const totalPanels = panelSpecs.length;
+        const frameCoverage = Math.min(
+          1,
+          Math.max(0.24, Math.sqrt(structurePoints) / 12),
+        );
+        const builtCount = Math.max(8, Math.round(totalPanels * frameCoverage));
+        const shellCap = Math.max(1, structurePoints * 20);
+        const cellFillRatio = Math.min(1, cellSails / shellCap);
+        const filledCount =
+          cellSails > 0
+            ? Math.max(2, Math.round(builtCount * cellFillRatio))
+            : 0;
+
+        // Subtle outer shell silhouette ring
+        ctx.strokeStyle = palette.purpleSoft;
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.arc(cx, cy, shellR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        for (let idx = 0; idx < builtCount; idx++) {
+          const spec = panelSpecs[idx];
+          const lat0 = latMin + spec.latIdx * latStep;
+          const lat1 = lat0 + latStep;
+          const lonOffset = (spec.latIdx % 2) * (lonStep * 0.5);
+          const lon0 = spec.lonIdx * lonStep + lonOffset;
+          const lon1 = lon0 + lonStep;
+
+          const p00 = projectShellPoint(lat0, lon0, shellR, rotY, tiltX, cx, cy);
+          const p10 = projectShellPoint(lat0, lon1, shellR, rotY, tiltX, cx, cy);
+          const p11 = projectShellPoint(lat1, lon1, shellR, rotY, tiltX, cx, cy);
+          const p01 = projectShellPoint(lat1, lon0, shellR, rotY, tiltX, cx, cy);
+
+          const avgZ = (p00.z + p10.z + p11.z + p01.z) * 0.25;
+          const isFront = avgZ >= -4;
+
+          ctx.beginPath();
+          ctx.moveTo(p00.x, p00.y);
+          ctx.lineTo(p10.x, p10.y);
+          ctx.lineTo(p11.x, p11.y);
+          ctx.lineTo(p01.x, p01.y);
+          ctx.closePath();
+
+          if (isFront && idx < filledCount) {
+            const depthFactor = Math.max(0.25, Math.min(1, (avgZ + shellR * 0.25) / shellR));
+            ctx.globalAlpha = (0.28 + cellFillRatio * 0.42) * depthFactor;
+            ctx.fillStyle =
+              (spec.latIdx + spec.lonIdx) % 2 === 0
+                ? palette.purpleSoft
+                : palette.tealSoft;
+            ctx.fill();
+          }
+
+          ctx.globalAlpha = isFront ? 0.88 : 0.2;
+          ctx.strokeStyle =
+            spec.latIdx === Math.floor(latBands / 2)
+              ? palette.teal
+              : palette.purple;
+          ctx.lineWidth = isFront ? 0.95 : 0.6;
+          ctx.stroke();
+
+          if (isFront) {
+            ctx.globalAlpha = 0.92;
+            ctx.fillStyle = idx < filledCount ? palette.teal : palette.purple;
+            ctx.fillRect(p00.x - 1, p00.y - 1, 2, 2);
+          }
+        }
+        ctx.globalAlpha = 1;
       }
 
       // Dynamic Dyson Swarm solar sail particle rings proportional to real sail count
       if (sails > 0) {
         const visualDots = Math.min(60, Math.max(4, Math.ceil(Math.sqrt(sails) * 1.4)));
+        const orbitRx = hasShell ? 49 : 46;
+        const orbitRy = hasShell ? 15 : 14;
         ctx.fillStyle = palette.orange;
         for (let i = 0; i < visualDots; i++) {
           const ring = i % 2;
           const a =
             angle * (ring === 0 ? 1.5 : -1.1) + (i * Math.PI * 2) / visualDots;
           const tilt = ring === 0 ? 0.25 : -0.35;
-          const ox = Math.cos(a) * 46;
-          const oy = Math.sin(a) * 14;
+          const ox = Math.cos(a) * orbitRx;
+          const oy = Math.sin(a) * orbitRy;
           const px = cx + ox * Math.cos(tilt) - oy * Math.sin(tilt);
           const py = cy + ox * Math.sin(tilt) + oy * Math.cos(tilt);
           ctx.fillRect(px - 1.3, py - 1.3, 2.6, 2.6);
         }
-      } else {
+      } else if (!hasShell) {
         // Subtle idle orbit ring indicator
         ctx.strokeStyle = palette.borderStrong;
         ctx.setLineDash([2, 3]);
@@ -191,7 +379,7 @@ function DysonSphereCanvas() {
   return (
     <canvas
       ref={canvasRef}
-      aria-label="戴森云实时轨道遥测图"
+      aria-label="戴森球壳与戴森云实时轨道遥测图"
       className="h-[112px] w-[112px] shrink-0"
     />
   );
@@ -303,6 +491,8 @@ function SelectedNodeInspector({
 }) {
   const runtime = useNodeRuntime(nodeId);
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
+  const warehouse = useRuntimeStore((s) => s.global.warehouse);
+  const backpackSlotLimit = useRuntimeStore((s) => s.global.backpackSlotLimit);
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
   const updateNodeData = useGraphStore((s) => s.updateNodeData);
   const unpackBlueprintNode = useGraphStore((s) => s.unpackBlueprintNode);
@@ -322,6 +512,39 @@ function SelectedNodeInspector({
     () => getUnlockedRecipes(unlockedTechIds),
     [unlockedTechIds],
   );
+
+  const isPls = data.buildingId === 'planetary_logistics_station';
+  const isIls = data.buildingId === 'interstellar_logistics_station';
+  const isStation = isPls || isIls;
+  const stationSlotCount = isIls ? 5 : 3;
+  const stationOutputCount = isIls ? 6 : 4;
+  const stationMaxQuota = isIls ? 10000 : 5000;
+  const stationQuotaPresets = isIls ? ILS_QUOTA_PRESETS : PLS_QUOTA_PRESETS;
+
+  const normalizedStationSlots = useMemo<LogisticsSlotConfig[]>(() => {
+    if (!isStation) return [];
+    const raw = Array.isArray(data.logisticsSlots) ? data.logisticsSlots : [];
+    return Array.from({ length: stationSlotCount }, (_, idx) => {
+      const existing = raw[idx];
+      if (!existing) {
+        return {
+          itemId: null,
+          localMode: 'storage' as const,
+          ...(isIls ? { remoteMode: 'storage' as const } : {}),
+          maxQuota: stationMaxQuota,
+        };
+      }
+      return {
+        itemId: existing.itemId ?? null,
+        localMode: existing.localMode ?? 'storage',
+        ...(isIls ? { remoteMode: existing.remoteMode ?? 'storage' } : {}),
+        maxQuota: Math.min(
+          stationMaxQuota,
+          Math.max(100, Number(existing.maxQuota) || stationMaxQuota),
+        ),
+      };
+    });
+  }, [data.logisticsSlots, isIls, isStation, stationMaxQuota, stationSlotCount]);
 
   const filterItemOptions = useMemo<AppSelectOption[]>(
     () => [
@@ -361,6 +584,157 @@ function SelectedNodeInspector({
       })),
     ];
   }, [data.buildingId, runtime?.storageSummary]);
+
+  // Fluid tank output filter options: fluid items only, pinning stored fluids to top
+  const fluidFilterOptions = useMemo<AppSelectOption[]>(() => {
+    if (data.buildingId !== 'fluid_tank') return [];
+    const fluidItems = ITEMS_LIST.filter((it) => it.state === 'fluid');
+    const inStockMap = new Map<ItemId, number>();
+    for (const entry of runtime?.storageSummary ?? []) {
+      if (entry.amount > 0) {
+        inStockMap.set(entry.itemId, Math.floor(entry.amount));
+      }
+    }
+    const inStock = fluidItems.filter((it) => inStockMap.has(it.id));
+    const others = fluidItems.filter((it) => !inStockMap.has(it.id));
+
+    return [
+      { value: '__none__', label: '不限制 (自动匹配)' },
+      ...inStock.map((item) => ({
+        value: item.id,
+        label: `${item.name} [罐内 ${inStockMap.get(item.id)}]`,
+        code: item.shortCode,
+      })),
+      ...others.map((item) => ({
+        value: item.id,
+        label: item.name,
+        code: item.shortCode,
+      })),
+    ];
+  }, [data.buildingId, runtime?.storageSummary]);
+
+  // PLS / ILS output filter options: pin configured slot items to top
+  const stationPortFilterOptions = useMemo<AppSelectOption[]>(() => {
+    if (!isStation) return [];
+    const configuredIds = new Set<ItemId>();
+    for (const slot of normalizedStationSlots) {
+      if (slot.itemId) configuredIds.add(slot.itemId);
+    }
+    const storageMap = runtime?.logisticsStorage ?? {};
+    const pinnedItems = ITEMS_LIST.filter((it) => configuredIds.has(it.id));
+    const otherItems = ITEMS_LIST.filter((it) => !configuredIds.has(it.id));
+
+    return [
+      { value: '__none__', label: '不限制 / 自动匹配' },
+      ...pinnedItems.map((item) => ({
+        value: item.id,
+        label: `${item.name} [槽位 · 存 ${Math.floor(storageMap[item.id] ?? 0)}]`,
+        code: item.shortCode,
+      })),
+      ...otherItems.map((item) => ({
+        value: item.id,
+        label: item.name,
+        code: item.shortCode,
+      })),
+    ];
+  }, [isStation, normalizedStationSlots, runtime?.logisticsStorage]);
+
+  const currentDrones = runtime?.droneCount ?? data.droneCount ?? 0;
+  const currentVessels = runtime?.vesselCount ?? data.vesselCount ?? 0;
+  const backpackDrones = Math.floor(warehouse.logistics_drone ?? 0);
+  const backpackVessels = Math.floor(warehouse.logistics_vessel ?? 0);
+
+  const handleAdjustVehicles = (kind: 'drone' | 'vessel', requestedDelta: number) => {
+    if (isVisitor || requestedDelta === 0) return;
+    const itemId: ItemId =
+      kind === 'drone' ? 'logistics_drone' : 'logistics_vessel';
+    const maxCap = kind === 'drone' ? MAX_STATION_DRONES : MAX_STATION_VESSELS;
+    const current = kind === 'drone' ? currentDrones : currentVessels;
+    const itemName = ITEMS_BY_ID[itemId].name;
+
+    if (requestedDelta > 0) {
+      const space = Math.max(0, maxCap - current);
+      if (space <= 0) {
+        toast.info(`${itemName}机库已满 (${maxCap}/${maxCap})`);
+        return;
+      }
+      const inBackpack = Math.floor(warehouse[itemId] ?? 0);
+      if (inBackpack <= 0) {
+        toast.warning(`背包中暂无可用的${itemName}`);
+        return;
+      }
+      const added = Math.min(Math.floor(requestedDelta), space, inBackpack);
+      if (added <= 0) return;
+
+      engineClient.send({
+        type: 'SET_LOGISTICS_VEHICLES',
+        nodeId,
+        kind,
+        delta: added,
+      });
+      useRuntimeStore.getState().applyOptimisticWarehouseDelta({
+        [itemId]: -added,
+      });
+      updateNodeData(
+        nodeId,
+        kind === 'drone'
+          ? { droneCount: current + added }
+          : { vesselCount: current + added },
+      );
+      return;
+    }
+
+    if (current <= 0) {
+      toast.info(`机库中已无${itemName}可取回`);
+      return;
+    }
+    const headroom = Math.floor(
+      calcSlotHeadroom(warehouse, itemId, backpackSlotLimit),
+    );
+    if (headroom <= 0) {
+      toast.warning('背包格位已满，无法取回载具');
+      return;
+    }
+    const removed = Math.min(Math.floor(-requestedDelta), current, headroom);
+    if (removed <= 0) return;
+
+    engineClient.send({
+      type: 'SET_LOGISTICS_VEHICLES',
+      nodeId,
+      kind,
+      delta: -removed,
+    });
+    useRuntimeStore.getState().applyOptimisticWarehouseDelta({
+      [itemId]: removed,
+    });
+    updateNodeData(
+      nodeId,
+      kind === 'drone'
+        ? { droneCount: current - removed }
+        : { vesselCount: current - removed },
+    );
+  };
+
+  const handleUpdateStationSlot = (
+    slotIdx: number,
+    patch: Partial<LogisticsSlotConfig>,
+  ) => {
+    if (isVisitor) return;
+    const nextSlots = normalizedStationSlots.map((slot, idx) =>
+      idx === slotIdx ? { ...slot, ...patch } : slot,
+    );
+    updateNodeData(nodeId, { logisticsSlots: nextSlots });
+  };
+
+  const handlePortOutFilterChange = (handleId: string, val: string) => {
+    if (isVisitor) return;
+    const nextFilter: ItemId | null = val === '__none__' ? null : (val as ItemId);
+    const nextMap: Record<string, ItemId | null> = {
+      ...(data.portOutFilters ?? {}),
+      [handleId]: nextFilter,
+    };
+    updateNodeData(nodeId, { portOutFilters: nextMap });
+  };
 
   const handleStorageOutFilterChange = (val: string) => {
     const nextFilter: ItemId | null = val === '__none__' ? null : (val as ItemId);
@@ -724,6 +1098,683 @@ function SelectedNodeInspector({
         </div>
       ) : null}
 
+      {/* Fluid Tank Controls: Transfer + Independent Fluid Output Filters + Slot Limit */}
+      {data.buildingId === 'fluid_tank' ? (
+        <div className="space-y-2 border-t border-subtle pt-2">
+          <AppButton
+            size="sm"
+            variant="primary"
+            disabled={isVisitor}
+            onClick={() => setTransferOpen(true)}
+            className="w-full"
+          >
+            <ArrowUpFromLine className="h-3.5 w-3.5" />
+            <span>取出到背包 / 存入储液罐</span>
+          </AppButton>
+
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-semibold text-fg-muted">
+              独立出液口过滤（仅流体）
+            </div>
+            {(['out-0', 'out-1'] as const).map((handleId, idx) => {
+              const selectedFluid = data.portOutFilters?.[handleId] ?? null;
+              return (
+                <div key={handleId} className="space-y-1">
+                  <div className="flex items-center justify-between text-[10.5px]">
+                    <span className="text-fg-secondary">
+                      流体出口 #{idx + 1} [{handleId}]
+                    </span>
+                    {selectedFluid ? (
+                      <StateTag tone="blue">
+                        {ITEMS_BY_ID[selectedFluid]?.name ?? selectedFluid}
+                      </StateTag>
+                    ) : (
+                      <span className="text-[10px] text-fg-muted">自动匹配</span>
+                    )}
+                  </div>
+                  <AppSelect
+                    value={selectedFluid ?? '__none__'}
+                    options={fluidFilterOptions}
+                    disabled={isVisitor}
+                    onValueChange={(val) =>
+                      handlePortOutFilterChange(handleId, val)
+                    }
+                    ariaLabel={`储液罐 ${handleId} 出液过滤`}
+                    className="h-7 text-[11.5px]"
+                  />
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px] tabular-nums">
+              <span className="text-fg-muted">自动入罐上限（锁格）</span>
+              <span className="font-semibold text-sky">
+                {runtime?.storageAutoLimitSlots ??
+                  Math.round(
+                    FLUID_TANK_SLOTS_PER_STACK *
+                      data.stackCount *
+                      (data.storageLimitRatio ?? 1),
+                  )}{' '}
+                / {runtime?.storageSlotLimit ?? FLUID_TANK_SLOTS_PER_STACK * data.stackCount}{' '}
+                格
+              </span>
+            </div>
+            <div className="grid grid-cols-4 gap-1">
+              {STORAGE_LIMIT_PRESETS.map((preset) => (
+                <AppButton
+                  key={preset.ratio}
+                  size="xs"
+                  active={(data.storageLimitRatio ?? 1) === preset.ratio}
+                  disabled={isVisitor}
+                  onClick={() =>
+                    updateNodeData(nodeId, { storageLimitRatio: preset.ratio })
+                  }
+                >
+                  {preset.label}
+                </AppButton>
+              ))}
+            </div>
+          </div>
+
+          <StorageTransferDialog
+            open={transferOpen}
+            onOpenChange={setTransferOpen}
+            nodeId={nodeId}
+            nodeLabel={data.label}
+          />
+        </div>
+      ) : null}
+
+      {/* PLS / ILS Logistics Station Inspector: Hangar + Supply/Demand Slots + Port Filters */}
+      {isStation ? (
+        <div className="space-y-2.5 border-t border-subtle pt-2">
+          {/* 1. Vehicle Hangar */}
+          <div className="space-y-1.5 rounded-[3px] border border-subtle bg-panel p-2">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-fg-primary">
+              <span className="inline-flex items-center gap-1">
+                <Plane className="h-3 w-3 text-teal" />
+                <span>载具机库</span>
+              </span>
+              <StateTag tone={isIls ? 'purple' : 'teal'}>
+                {isIls ? 'ILS' : 'PLS'}
+              </StateTag>
+            </div>
+
+            {/* Drones */}
+            <div className="space-y-1 rounded-[2px] border border-subtle bg-header p-1.5 tabular-nums">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="inline-flex items-center gap-1 text-fg-primary font-semibold">
+                  <GameIcon
+                    kind="item"
+                    id="logistics_drone"
+                    size={14}
+                    fallbackCode="DRN"
+                    fallbackTone="teal"
+                  />
+                  <span>运输机</span>
+                  <span className="text-teal">
+                    {currentDrones}/{MAX_STATION_DRONES}
+                  </span>
+                </span>
+                <span className="text-[10px] text-fg-muted">
+                  活跃 {runtime?.activeDrones ?? 0} · 背包 {backpackDrones}
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                <AppButton
+                  size="xs"
+                  disabled={
+                    isVisitor ||
+                    currentDrones >= MAX_STATION_DRONES ||
+                    backpackDrones <= 0
+                  }
+                  onClick={() => handleAdjustVehicles('drone', 1)}
+                >
+                  +1
+                </AppButton>
+                <AppButton
+                  size="xs"
+                  disabled={
+                    isVisitor ||
+                    currentDrones >= MAX_STATION_DRONES ||
+                    backpackDrones <= 0
+                  }
+                  onClick={() => handleAdjustVehicles('drone', 10)}
+                >
+                  +10
+                </AppButton>
+                <AppButton
+                  size="xs"
+                  variant="primary"
+                  disabled={
+                    isVisitor ||
+                    currentDrones >= MAX_STATION_DRONES ||
+                    backpackDrones <= 0
+                  }
+                  onClick={() =>
+                    handleAdjustVehicles(
+                      'drone',
+                      MAX_STATION_DRONES - currentDrones,
+                    )
+                  }
+                >
+                  装满
+                </AppButton>
+                <AppButton
+                  size="xs"
+                  disabled={isVisitor || currentDrones <= 0}
+                  onClick={() => handleAdjustVehicles('drone', -1)}
+                >
+                  -1
+                </AppButton>
+              </div>
+            </div>
+
+            {/* Vessels (ILS only) */}
+            {isIls ? (
+              <div className="space-y-1 rounded-[2px] border border-subtle bg-header p-1.5 tabular-nums">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="inline-flex items-center gap-1 text-fg-primary font-semibold">
+                    <GameIcon
+                      kind="item"
+                      id="logistics_vessel"
+                      size={14}
+                      fallbackCode="VSL"
+                      fallbackTone="purple"
+                    />
+                    <span>星际船</span>
+                    <span className="text-quantum">
+                      {currentVessels}/{MAX_STATION_VESSELS}
+                    </span>
+                  </span>
+                  <span className="text-[10px] text-fg-muted">
+                    活跃 {runtime?.activeVessels ?? 0} · 背包 {backpackVessels}
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 gap-1">
+                  <AppButton
+                    size="xs"
+                    disabled={
+                      isVisitor ||
+                      currentVessels >= MAX_STATION_VESSELS ||
+                      backpackVessels <= 0
+                    }
+                    onClick={() => handleAdjustVehicles('vessel', 1)}
+                  >
+                    +1
+                  </AppButton>
+                  <AppButton
+                    size="xs"
+                    disabled={
+                      isVisitor ||
+                      currentVessels >= MAX_STATION_VESSELS ||
+                      backpackVessels <= 0
+                    }
+                    onClick={() => handleAdjustVehicles('vessel', 10)}
+                  >
+                    +10
+                  </AppButton>
+                  <AppButton
+                    size="xs"
+                    variant="primary"
+                    disabled={
+                      isVisitor ||
+                      currentVessels >= MAX_STATION_VESSELS ||
+                      backpackVessels <= 0
+                    }
+                    onClick={() =>
+                      handleAdjustVehicles(
+                        'vessel',
+                        MAX_STATION_VESSELS - currentVessels,
+                      )
+                    }
+                  >
+                    装满
+                  </AppButton>
+                  <AppButton
+                    size="xs"
+                    disabled={isVisitor || currentVessels <= 0}
+                    onClick={() => handleAdjustVehicles('vessel', -1)}
+                  >
+                    -1
+                  </AppButton>
+                </div>
+              </div>
+            ) : null}
+          </div>
+
+          {/* 2. Supply / Demand Slots */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-fg-muted">
+              <span>物料供需槽 ({stationSlotCount} 槽)</span>
+              <span className="text-[10px] tabular-nums">
+                上限 {stationMaxQuota}/槽
+              </span>
+            </div>
+
+            <div className="space-y-1.5">
+              {normalizedStationSlots.map((slot, idx) => {
+                const usedByOther = new Set<ItemId>(
+                  normalizedStationSlots
+                    .filter((s, sIdx) => sIdx !== idx && s.itemId !== null)
+                    .map((s) => s.itemId as ItemId),
+                );
+                const slotItemOptions: AppSelectOption[] = [
+                  { value: '__empty__', label: `槽位 #${idx + 1} · 未配置 (空)` },
+                  ...ITEMS_LIST.map((item) => {
+                    const qty = Math.floor(
+                      runtime?.logisticsStorage?.[item.id] ?? 0,
+                    );
+                    return {
+                      value: item.id,
+                      label: qty > 0 ? `${item.name} [存 ${qty}]` : item.name,
+                      code: item.shortCode,
+                      disabled: usedByOther.has(item.id),
+                    };
+                  }),
+                ];
+                const storedAmt = slot.itemId
+                  ? Math.floor(runtime?.logisticsStorage?.[slot.itemId] ?? 0)
+                  : 0;
+                const fillRatio =
+                  slot.maxQuota > 0 ? Math.min(1, storedAmt / slot.maxQuota) : 0;
+
+                return (
+                  <div
+                    key={idx}
+                    className="space-y-1.5 rounded-[3px] border border-subtle bg-panel p-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-1.5 text-[10.5px] tabular-nums">
+                      <span className="font-semibold text-fg-muted">
+                        SLOT 0{idx + 1}
+                      </span>
+                      {slot.itemId ? (
+                        <span className="font-semibold text-teal">
+                          存量 {storedAmt} / {slot.maxQuota}
+                        </span>
+                      ) : (
+                        <span className="text-fg-muted">空槽</span>
+                      )}
+                    </div>
+
+                    <AppSelect
+                      value={slot.itemId ?? '__empty__'}
+                      options={slotItemOptions}
+                      disabled={isVisitor}
+                      onValueChange={(val) =>
+                        handleUpdateStationSlot(idx, {
+                          itemId: val === '__empty__' ? null : (val as ItemId),
+                        })
+                      }
+                      ariaLabel={`物流槽位 ${idx + 1} 物料`}
+                      className="h-7 text-[11.5px]"
+                    />
+
+                    {slot.itemId ? (
+                      <>
+                        <SegmentedBar
+                          value={fillRatio}
+                          tone={
+                            slot.localMode === 'supply'
+                              ? 'teal'
+                              : slot.localMode === 'demand'
+                                ? 'blue'
+                                : 'muted'
+                          }
+                        />
+
+                        {/* Local Mode */}
+                        <div className="grid grid-cols-3 gap-1">
+                          {LOGISTICS_MODE_OPTIONS.map((opt) => (
+                            <AppButton
+                              key={opt.mode}
+                              size="xs"
+                              active={slot.localMode === opt.mode}
+                              disabled={isVisitor}
+                              onClick={() =>
+                                handleUpdateStationSlot(idx, {
+                                  localMode: opt.mode,
+                                })
+                              }
+                              className="px-1 text-[10px]"
+                            >
+                              {opt.localLabel}
+                            </AppButton>
+                          ))}
+                        </div>
+
+                        {/* Remote Mode (ILS only) */}
+                        {isIls ? (
+                          <div className="grid grid-cols-3 gap-1">
+                            {LOGISTICS_MODE_OPTIONS.map((opt) => (
+                              <AppButton
+                                key={opt.mode}
+                                size="xs"
+                                active={(slot.remoteMode ?? 'storage') === opt.mode}
+                                disabled={isVisitor}
+                                onClick={() =>
+                                  handleUpdateStationSlot(idx, {
+                                    remoteMode: opt.mode,
+                                  })
+                                }
+                                className="px-1 text-[10px]"
+                              >
+                                {opt.remoteLabel}
+                              </AppButton>
+                            ))}
+                          </div>
+                        ) : null}
+
+                        {/* Max Quota Presets */}
+                        <div className="flex items-center gap-1">
+                          <span className="shrink-0 text-[10px] text-fg-muted">
+                            上限
+                          </span>
+                          <div
+                            className={
+                              isIls
+                                ? 'grid flex-1 grid-cols-4 gap-1'
+                                : 'grid flex-1 grid-cols-3 gap-1'
+                            }
+                          >
+                            {stationQuotaPresets.map((quota) => (
+                              <AppButton
+                                key={quota}
+                                size="xs"
+                                active={slot.maxQuota === quota}
+                                disabled={isVisitor}
+                                onClick={() =>
+                                  handleUpdateStationSlot(idx, {
+                                    maxQuota: quota,
+                                  })
+                                }
+                                className="px-1 text-[10px] tabular-nums"
+                              >
+                                {quota >= 1000 ? `${quota / 1000}k` : quota}
+                              </AppButton>
+                            ))}
+                          </div>
+                        </div>
+                      </>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 3. Independent Output Port Filters */}
+          <div className="space-y-1.5 border-t border-subtle pt-2">
+            <div className="text-[11px] font-semibold text-fg-muted">
+              出口独立物品过滤 ({stationOutputCount} 口)
+            </div>
+            <div className="space-y-1">
+              {Array.from({ length: stationOutputCount }, (_, idx) => {
+                const handleId = `out-${idx}`;
+                const selectedItem = data.portOutFilters?.[handleId] ?? null;
+                return (
+                  <div
+                    key={handleId}
+                    className="flex items-center gap-1.5"
+                  >
+                    <span className="w-[46px] shrink-0 text-[10.5px] font-semibold text-fg-secondary tabular-nums">
+                      {handleId}
+                    </span>
+                    <AppSelect
+                      value={selectedItem ?? '__none__'}
+                      options={stationPortFilterOptions}
+                      disabled={isVisitor}
+                      onValueChange={(val) =>
+                        handlePortOutFilterChange(handleId, val)
+                      }
+                      ariaLabel={`物流站 ${handleId} 出口过滤`}
+                      className="h-7 flex-1 text-[11px]"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Energy Exchanger Mode Controls */}
+      {data.buildingId === 'energy_exchanger' ? (
+        <div className="space-y-1.5 border-t border-subtle pt-2">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="font-semibold text-fg-muted">能量枢纽工作模式</span>
+            <StateTag
+              tone={
+                data.exchangerMode === 'charge'
+                  ? 'blue'
+                  : data.exchangerMode === 'discharge'
+                    ? 'orange'
+                    : 'muted'
+              }
+            >
+              {data.exchangerMode === 'charge'
+                ? 'CHARGE'
+                : data.exchangerMode === 'discharge'
+                  ? 'DISCHARGE'
+                  : 'STANDBY'}
+            </StateTag>
+          </div>
+          <div className="grid grid-cols-3 gap-1">
+            {EXCHANGER_MODE_OPTIONS.map((opt) => (
+              <AppButton
+                key={opt.mode}
+                size="xs"
+                active={(data.exchangerMode ?? 'standby') === opt.mode}
+                disabled={isVisitor}
+                onClick={() =>
+                  updateNodeData(nodeId, { exchangerMode: opt.mode })
+                }
+                className="h-auto flex-col gap-0 py-1 text-[10.5px] tabular-nums"
+              >
+                <span className="font-bold">{opt.label}</span>
+                <span className="text-[9.5px] text-fg-muted">{opt.powerLabel}</span>
+              </AppButton>
+            ))}
+          </div>
+          <p className="rounded-[2px] border border-subtle bg-panel px-2 py-1 text-[10.5px] leading-snug text-fg-secondary">
+            {data.exchangerMode === 'charge'
+              ? '充电模式：输入空蓄电器 (-45 MW，2s/颗) → 输出满蓄电器。'
+              : data.exchangerMode === 'discharge'
+                ? '放电模式：输入满蓄电器 (+45 MW，2s/颗) → 输出空蓄电器。'
+                : '待机模式：停止电池充放与电网功率交换 (0 MW)。'}
+          </p>
+        </div>
+      ) : null}
+
+      {/* Accumulator Node Dedicated Energy Telemetry */}
+      {data.buildingId === 'accumulator_node' ? (
+        <div className="space-y-1.5 rounded-[3px] border border-subtle bg-panel p-2">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-fg-primary">
+            <span className="inline-flex items-center gap-1">
+              <BatteryCharging className="h-3.5 w-3.5 text-teal" />
+              <span>蓄电阵列储能</span>
+            </span>
+            <span className="text-teal tabular-nums">
+              {((runtime?.accumulatorEnergyKj ?? 0) / 1000).toFixed(1)} /{' '}
+              {(
+                (runtime?.accumulatorCapacityKj ??
+                  ACCUMULATOR_UNIT_CAPACITY_KJ * data.stackCount) / 1000
+              ).toFixed(1)}{' '}
+              MJ
+            </span>
+          </div>
+          <SegmentedBar
+            value={
+              (runtime?.accumulatorCapacityKj ??
+                ACCUMULATOR_UNIT_CAPACITY_KJ * data.stackCount) > 0
+                ? (runtime?.accumulatorEnergyKj ?? 0) /
+                  (runtime?.accumulatorCapacityKj ??
+                    ACCUMULATOR_UNIT_CAPACITY_KJ * data.stackCount)
+                : 0
+            }
+            tone={(runtime?.powerKw ?? 0) > 1 ? 'orange' : 'teal'}
+          />
+          <KvRow
+            label="当前充放状态"
+            value={
+              (runtime?.powerKw ?? 0) < -1
+                ? `充电中 ${formatPower(runtime?.powerKw ?? 0)}`
+                : (runtime?.powerKw ?? 0) > 1
+                  ? `放电补网 ${formatPower(runtime?.powerKw ?? 0)}`
+                  : '待机浮充 (0 kW)'
+            }
+            tone={
+              (runtime?.powerKw ?? 0) < -1
+                ? 'blue'
+                : (runtime?.powerKw ?? 0) > 1
+                  ? 'orange'
+                  : 'muted'
+            }
+          />
+        </div>
+      ) : null}
+
+      {/* Orbital Collector Dedicated Telemetry */}
+      {data.buildingId === 'orbital_collector' ? (
+        <div className="space-y-1.5 rounded-[3px] border border-quantum/40 bg-panel p-2">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-quantum">
+            <span>气巨赤道轨道采集 · 星际直供</span>
+            <StateTag tone="purple">0 kW</StateTag>
+          </div>
+          <KvRow label="额定采集速率" value="氢 240/m · 重氢 40/m" tone="teal" />
+          <div className="space-y-1 border-t border-subtle pt-1">
+            <KvRow
+              label="星际氢供应池"
+              value={`${Math.floor(runtime?.logisticsStorage?.hydrogen ?? 0)} / ${ORBITAL_POOL_CAP}`}
+              tone="blue"
+            />
+            <SegmentedBar
+              value={(runtime?.logisticsStorage?.hydrogen ?? 0) / ORBITAL_POOL_CAP}
+              tone="blue"
+            />
+            <KvRow
+              label="星际重氢供应池"
+              value={`${Math.floor(runtime?.logisticsStorage?.deuterium ?? 0)} / ${ORBITAL_POOL_CAP}`}
+              tone="purple"
+            />
+            <SegmentedBar
+              value={(runtime?.logisticsStorage?.deuterium ?? 0) / ORBITAL_POOL_CAP}
+              tone="purple"
+            />
+          </div>
+        </div>
+      ) : null}
+
+      {/* Fractionator Dedicated Telemetry */}
+      {data.buildingId === 'fractionator' ? (
+        <div className="space-y-1 rounded-[3px] border border-subtle bg-panel p-2">
+          <div className="text-[11px] font-semibold text-quantum">
+            同位素分馏遥测
+          </div>
+          <KvRow
+            label="单次过氢转化率"
+            value={`${data.stackCount}% (×${data.stackCount} 并联)`}
+            tone="purple"
+          />
+          <KvRow
+            label="重氢实时产出"
+            value={`${(runtime?.throughputPerMin ?? 0).toFixed(1)} /m`}
+            tone="teal"
+          />
+        </div>
+      ) : null}
+
+      {/* Mini Fusion Plant Dedicated Telemetry */}
+      {data.buildingId === 'mini_fusion_plant' ? (
+        <div className="space-y-1 rounded-[3px] border border-subtle bg-panel p-2">
+          <div className="text-[11px] font-semibold text-sky">
+            微型聚变反应堆遥测
+          </div>
+          <KvRow
+            label="实时并网出力"
+            value={formatPower(runtime?.powerKw ?? 0)}
+            tone={(runtime?.powerKw ?? 0) > 1 ? 'teal' : 'orange'}
+          />
+          <KvRow
+            label="燃料消耗上限"
+            value="2.0 /m 氘核燃料棒"
+            tone="blue"
+          />
+        </div>
+      ) : null}
+
+      {/* Vertical Launching Silo Dedicated Telemetry */}
+      {data.buildingId === 'vertical_launching_silo' ? (
+        <div className="space-y-1 rounded-[3px] border border-amber/40 bg-panel p-2">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-amber">
+            <span className="inline-flex items-center gap-1">
+              <Rocket className="h-3 w-3" />
+              <span>戴森壳火箭发射井</span>
+            </span>
+            <StateTag tone="orange">5 枚/m</StateTag>
+          </div>
+          <KvRow
+            label="实时发射速率"
+            value={`${(runtime?.throughputPerMin ?? 0).toFixed(1)} 枚/m`}
+            tone="orange"
+          />
+          <KvRow
+            label="单箭壳体收益"
+            value="+96 kW · +20 壳帆容量"
+            tone="purple"
+          />
+        </div>
+      ) : null}
+
+      {/* Matrix Lab Research Mode: 4-Color Matrix Buffer Slots */}
+      {data.buildingId === 'matrix_lab' && data.labMode === 'research' ? (
+        <div className="space-y-1.5 rounded-[3px] border border-sky/40 bg-panel p-2">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-sky">
+            <span>四色矩阵科研缓冲槽</span>
+            <span className="text-[10px] tabular-nums text-fg-muted">
+              上传 {20 * data.stackCount}/m
+            </span>
+          </div>
+          <div className="space-y-1.5">
+            {RESEARCH_MATRIX_PORTS.map((port) => {
+              const buf = runtime?.inputBuffers.find(
+                (b) => b.handleId === port.handleId,
+              );
+              const amount = buf?.amount ?? 0;
+              const capacity = buf?.capacity ?? 20;
+              const item = ITEMS_BY_ID[port.itemId];
+              return (
+                <div key={port.handleId} className="space-y-0.5 tabular-nums">
+                  <div className="flex items-center justify-between text-[10.5px]">
+                    <span className="inline-flex items-center gap-1 text-fg-primary">
+                      <GameIcon
+                        kind="item"
+                        id={port.itemId}
+                        size={13}
+                        fallbackCode={item.shortCode}
+                        fallbackTone={item.tone}
+                      />
+                      <span>
+                        [{port.handleId}] {port.shortLabel}
+                      </span>
+                    </span>
+                    <span className="font-semibold text-fg-secondary">
+                      {amount}/{capacity}
+                    </span>
+                  </div>
+                  <SegmentedBar
+                    value={capacity > 0 ? amount / capacity : 0}
+                    tone={port.tone}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
       {/* Underground Tunnel Pair Controls */}
       {data.buildingId === 'underground_tunnel' && data.tunnelPairId ? (
         <div className="space-y-1.5 rounded-[3px] border border-sky/40 bg-sky-soft/40 p-2">
@@ -774,17 +1825,19 @@ function SelectedNodeInspector({
           value={`${(runtime?.throughputPerMin ?? 0).toFixed(1)} /m`}
           tone="teal"
         />
-        {runtime?.inputBuffers.map((buf) => {
-          const item = buf.itemId ? ITEMS_BY_ID[buf.itemId] : null;
-          return (
-            <KvRow
-              key={buf.handleId}
-              label={`入 [${buf.handleId}] ${item?.name ?? '空'}`}
-              value={`${buf.amount}/${buf.capacity}`}
-              tone={buf.amount <= 0.1 ? 'orange' : 'blue'}
-            />
-          );
-        })}
+        {!(data.buildingId === 'matrix_lab' && data.labMode === 'research')
+          ? runtime?.inputBuffers.map((buf) => {
+              const item = buf.itemId ? ITEMS_BY_ID[buf.itemId] : null;
+              return (
+                <KvRow
+                  key={buf.handleId}
+                  label={`入 [${buf.handleId}] ${item?.name ?? '空'}`}
+                  value={`${buf.amount}/${buf.capacity}`}
+                  tone={buf.amount <= 0.1 ? 'orange' : 'blue'}
+                />
+              );
+            })
+          : null}
         {runtime?.outputBuffers.map((buf) => {
           const item = buf.itemId ? ITEMS_BY_ID[buf.itemId] : null;
           return (
@@ -796,14 +1849,22 @@ function SelectedNodeInspector({
             />
           );
         })}
-        {data.buildingId === 'storage_mk1' ? (
+        {data.buildingId === 'storage_mk1' || data.buildingId === 'fluid_tank' ? (
           <KvRow
             label="已用格位"
-            value={`${runtime?.storageUsedSlots ?? 0} / ${runtime?.storageSlotLimit ?? STORAGE_SLOTS_PER_STACK * data.stackCount} 格`}
+            value={`${runtime?.storageUsedSlots ?? 0} / ${
+              runtime?.storageSlotLimit ??
+              (data.buildingId === 'fluid_tank'
+                ? FLUID_TANK_SLOTS_PER_STACK
+                : STORAGE_SLOTS_PER_STACK) * data.stackCount
+            } 格`}
             tone="blue"
           />
         ) : null}
-        {runtime?.storageSummary && runtime.storageSummary.length > 0 ? (
+        {!isStation &&
+        data.buildingId !== 'orbital_collector' &&
+        runtime?.storageSummary &&
+        runtime.storageSummary.length > 0 ? (
           <div className="space-y-0.5 border-t border-subtle pt-1">
             {runtime.storageSummary.map((entry) => (
               <KvRow
@@ -1068,6 +2129,7 @@ export function RightTelemetrySidebar() {
   const selectedNodeId = useGraphStore((s) => s.selectedNodeId);
   const selectedEdgeId = useGraphStore((s) => s.selectedEdgeId);
   const setSelectedNodeId = useGraphStore((s) => s.setSelectedNodeId);
+  const activeBoardId = useGraphStore((s) => s.activeBoardId);
   const activeBoard = useGraphStore((s) =>
     s.boards.find((b) => b.id === s.activeBoardId),
   );
@@ -1091,15 +2153,36 @@ export function RightTelemetrySidebar() {
   }, [activeGraph, nodesById]);
 
   const satPct = Math.round(global.powerSatisfaction * 100);
+  const boardPower = global.boardsPower?.[activeBoardId];
+  const solarPct = Math.round((activeBoard?.solarMultiplier ?? 1) * 100);
+  const dysonStructurePoints = Math.floor(global.dysonStructurePoints ?? 0);
+  const dysonCellSails = Math.floor(global.dysonCellSails ?? 0);
+  const dysonSolarSails = Math.floor(global.dysonSolarSails ?? 0);
 
   return (
     <aside className="flex h-full w-[306px] shrink-0 flex-col gap-3 overflow-y-auto border-l border-subtle bg-panel p-3">
-      {/* Module 1: Dyson Swarm Telemetry */}
+      {/* Module 1: Dyson Shell & Swarm Telemetry */}
       <ModuleBox
         title="DYSON SHELL // 戴森球遥测"
         status={
-          <StateTag tone={global.dysonSolarSails > 0 ? 'orange' : workerConnected ? 'teal' : 'red'}>
-            {global.dysonSolarSails > 0 ? 'SWARM' : workerConnected ? 'ONLINE' : 'INIT'}
+          <StateTag
+            tone={
+              dysonStructurePoints > 0
+                ? 'purple'
+                : dysonSolarSails > 0
+                  ? 'orange'
+                  : workerConnected
+                    ? 'teal'
+                    : 'red'
+            }
+          >
+            {dysonStructurePoints > 0
+              ? 'SHELL'
+              : dysonSolarSails > 0
+                ? 'SWARM'
+                : workerConnected
+                  ? 'ONLINE'
+                  : 'INIT'}
           </StateTag>
         }
       >
@@ -1107,30 +2190,30 @@ export function RightTelemetrySidebar() {
           <DysonSphereCanvas />
           <div className="min-w-0 flex-1 space-y-1.5">
             <KvRow
+              label="永久结构/壳帆"
+              value={`${dysonStructurePoints} / ${dysonCellSails}`}
+              tone="purple"
+            />
+            <KvRow
               label="在轨太阳帆"
-              value={global.dysonSolarSails.toLocaleString()}
+              value={dysonSolarSails.toLocaleString()}
               tone="orange"
             />
             <KvRow
-              label="轨道总功率"
+              label="戴森总功率"
               value={`${(global.dysonOrbitPowerKw / 1000).toFixed(2)} MW`}
               tone="teal"
             />
             <KvRow
-              label="射线接收"
+              label="本星并网功率"
               value={`${(global.rayReceivedKw / 1000).toFixed(2)} MW`}
-              tone="purple"
-            />
-            <KvRow
-              label="蓝 / 红糖"
-              value={`${global.blueRatePerMin.toFixed(0)} / ${global.redRatePerMin.toFixed(0)}`}
               tone="blue"
             />
           </div>
         </div>
       </ModuleBox>
 
-      {/* Module 2: Power Grid Waveform */}
+      {/* Module 2: Power Grid Waveform & Planet Accumulator Status */}
       <ModuleBox
         title="POWER GRID // 电网实时波形"
         status={
@@ -1147,6 +2230,14 @@ export function RightTelemetrySidebar() {
           </span>
         }
       >
+        <div className="mb-1.5 flex items-center justify-between gap-2 text-[10.5px] tabular-nums">
+          <span className="truncate font-semibold text-fg-secondary">
+            {activeBoard ? `[${activeBoard.code}] ${activeBoard.name}` : '当前星球'}
+          </span>
+          <StateTag tone={solarPct >= 120 ? 'orange' : solarPct < 90 ? 'blue' : 'teal'}>
+            光照 {solarPct}%
+          </StateTag>
+        </div>
         <PowerWaveformCanvas />
         <div className="mt-1.5 space-y-1 border-t border-subtle pt-1.5">
           <KvRow
@@ -1159,6 +2250,39 @@ export function RightTelemetrySidebar() {
             value={`${(global.powerReqKw / 1000).toFixed(2)} MW`}
             tone={global.powerReqKw > global.powerGenKw ? 'red' : 'blue'}
           />
+          {boardPower && boardPower.accumulatorCapacityKj > 0 ? (
+            <div className="space-y-1 border-t border-subtle pt-1.5">
+              <KvRow
+                label="本星蓄电储能"
+                value={`${(boardPower.accumulatorStoredKj / 1000).toFixed(1)} / ${(boardPower.accumulatorCapacityKj / 1000).toFixed(1)} MJ`}
+                tone="teal"
+              />
+              <KvRow
+                label="蓄电充放状态"
+                value={
+                  boardPower.accumulatorNetKw < -1
+                    ? `充电 ${formatPower(boardPower.accumulatorNetKw)}`
+                    : boardPower.accumulatorNetKw > 1
+                      ? `放电 ${formatPower(boardPower.accumulatorNetKw)}`
+                      : '待机浮充 (0 kW)'
+                }
+                tone={
+                  boardPower.accumulatorNetKw < -1
+                    ? 'blue'
+                    : boardPower.accumulatorNetKw > 1
+                      ? 'orange'
+                      : 'muted'
+                }
+              />
+              <SegmentedBar
+                value={
+                  boardPower.accumulatorStoredKj /
+                  boardPower.accumulatorCapacityKj
+                }
+                tone={boardPower.accumulatorNetKw > 1 ? 'orange' : 'teal'}
+              />
+            </div>
+          ) : null}
         </div>
       </ModuleBox>
 

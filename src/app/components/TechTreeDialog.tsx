@@ -1,4 +1,4 @@
-import { Check, FlaskConical, Lock, Play } from 'lucide-react';
+import { Backpack, Check, FlaskConical, Globe, Lock, Play } from 'lucide-react';
 import {
   AppButton,
   AppDialog,
@@ -11,12 +11,15 @@ import { BELT_SPECS } from '@/data/belts';
 import { BUILDINGS_BY_ID } from '@/data/buildings';
 import { ITEMS_BY_ID } from '@/data/items';
 import { RECIPES_BY_ID } from '@/data/recipes';
+import { getSolarSystemPlanetTemplate } from '@/data/starterPlanet';
 import {
   TECH_BY_ID,
   TECH_TREE_LIST,
   canResearchTech,
   type TechDef,
+  type TechTier,
 } from '@/data/techTree';
+import type { TechProgressEntry } from '@/engine/protocol';
 import { cn } from '@/lib/cn';
 import { selectActiveTech } from '@/services/factoryActions';
 import { useAuthStore, useRuntimeStore } from '@/stores';
@@ -26,24 +29,35 @@ export interface TechTreeDialogProps {
   onOpenChange: (open: boolean) => void;
 }
 
-const TIER_TITLES: Record<1 | 2 | 3 | 4, string> = {
+const TIER_ORDER: readonly TechTier[] = [1, 2, 3, 4, 5, 6, 7];
+
+const TIER_TITLES: Record<TechTier, string> = {
   1: 'TIER 01 // 基础工业与热电起步',
   2: 'TIER 02 // 石油精炼与能量矩阵',
   3: 'TIER 03 // 化工材料与高速垂直物流',
-  4: 'TIER 04 // 戴森云太阳帆与无线输电终局',
+  4: 'TIER 04 // 戴森云太阳帆与无线输电',
+  5: 'TIER 05 // 钢材半导体与行星际探索',
+  6: 'TIER 06 // 结构矩阵、星际物流与核聚变',
+  7: 'TIER 07 // 信息矩阵、气巨开采与永久戴森壳',
 };
 
 function computeTechProgressRatio(
   tech: TechDef,
   unlocked: boolean,
-  progress?: { em_matrix: number; energy_matrix: number },
+  progress?: TechProgressEntry,
 ): number {
   if (unlocked) return 1;
-  const totalCost = tech.cost.em_matrix + tech.cost.energy_matrix;
+  const emCost = tech.cost.em_matrix ?? 0;
+  const enCost = tech.cost.energy_matrix ?? 0;
+  const stCost = tech.cost.structure_matrix ?? 0;
+  const infCost = tech.cost.information_matrix ?? 0;
+  const totalCost = emCost + enCost + stCost + infCost;
   if (totalCost <= 0) return 1;
   const done =
-    Math.min(tech.cost.em_matrix, progress?.em_matrix ?? 0) +
-    Math.min(tech.cost.energy_matrix, progress?.energy_matrix ?? 0);
+    Math.min(emCost, progress?.em_matrix ?? 0) +
+    Math.min(enCost, progress?.energy_matrix ?? 0) +
+    Math.min(stCost, progress?.structure_matrix ?? 0) +
+    Math.min(infCost, progress?.information_matrix ?? 0);
   return Math.max(0, Math.min(1, done / totalCost));
 }
 
@@ -53,6 +67,8 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
   const techProgress = useRuntimeStore((s) => s.global.techProgress);
   const blueRate = useRuntimeStore((s) => s.global.blueRatePerMin);
   const redRate = useRuntimeStore((s) => s.global.redRatePerMin);
+  const yellowRate = useRuntimeStore((s) => s.global.yellowRatePerMin ?? 0);
+  const purpleRate = useRuntimeStore((s) => s.global.purpleRatePerMin ?? 0);
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
 
   const unlockedSet = new Set(unlockedTechIds);
@@ -64,7 +80,7 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
     }
     selectActiveTech(tech.id);
     toast.success(`已切换当前研究：${tech.name}`, {
-      description: '矩阵研究站（科研模式）将自动消耗对应矩阵推进进度。',
+      description: '矩阵研究站（科研模式）将自动消耗对应四色矩阵推进进度。',
     });
   };
 
@@ -74,12 +90,12 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
       onOpenChange={onOpenChange}
       title="TECH TREE"
       subtitle={`星际科技树 (${unlockedTechIds.length}/${TECH_TREE_LIST.length})`}
-      description="在画布中建造矩阵研究站并切换至「科研模式」，输入蓝糖 / 红糖即可推进当前选定科技。"
+      description="在画布中建造矩阵研究站并切换至「科研模式」，输入蓝 / 红 / 黄 / 紫四色矩阵即可推进当前选定科技。"
       size="xl"
       footer={
-        <div className="flex w-full items-center justify-between gap-2">
-          <div className="flex items-center gap-3 text-[11px] text-fg-secondary tabular-nums">
-            <span className="inline-flex items-center gap-1">
+        <div className="flex w-full flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-fg-secondary tabular-nums">
+            <span className="inline-flex items-center gap-1 text-sky">
               <GameIcon
                 kind="item"
                 id="em_matrix"
@@ -89,7 +105,7 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
               />
               <span>蓝糖 {blueRate.toFixed(1)}/m</span>
             </span>
-            <span className="inline-flex items-center gap-1">
+            <span className="inline-flex items-center gap-1 text-danger">
               <GameIcon
                 kind="item"
                 id="energy_matrix"
@@ -99,6 +115,26 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
               />
               <span>红糖 {redRate.toFixed(1)}/m</span>
             </span>
+            <span className="inline-flex items-center gap-1 text-amber">
+              <GameIcon
+                kind="item"
+                id="structure_matrix"
+                size={14}
+                fallbackCode="YLW"
+                fallbackTone="orange"
+              />
+              <span>黄糖 {yellowRate.toFixed(1)}/m</span>
+            </span>
+            <span className="inline-flex items-center gap-1 text-quantum">
+              <GameIcon
+                kind="item"
+                id="information_matrix"
+                size={14}
+                fallbackCode="PRP"
+                fallbackTone="purple"
+              />
+              <span>紫糖 {purpleRate.toFixed(1)}/m</span>
+            </span>
           </div>
           <AppButton size="sm" onClick={() => onOpenChange(false)}>
             关闭
@@ -107,7 +143,56 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
       }
     >
       <div className="space-y-4">
-        {([1, 2, 3, 4] as const).map((tier) => {
+        {/* Top 4-Color Matrix Live Telemetry Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-subtle bg-header px-3 py-2 text-[11.5px] tabular-nums">
+          <span className="text-[10.5px] font-semibold tracking-wider text-fg-muted">
+            MATRIX TELEMETRY // 四色矩阵实时产速
+          </span>
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1 font-semibold text-sky">
+              <GameIcon
+                kind="item"
+                id="em_matrix"
+                size={14}
+                fallbackCode="BLU"
+                fallbackTone="blue"
+              />
+              <span>蓝糖 {blueRate.toFixed(1)}/m</span>
+            </span>
+            <span className="inline-flex items-center gap-1 font-semibold text-danger">
+              <GameIcon
+                kind="item"
+                id="energy_matrix"
+                size={14}
+                fallbackCode="RED"
+                fallbackTone="red"
+              />
+              <span>红糖 {redRate.toFixed(1)}/m</span>
+            </span>
+            <span className="inline-flex items-center gap-1 font-semibold text-amber">
+              <GameIcon
+                kind="item"
+                id="structure_matrix"
+                size={14}
+                fallbackCode="YLW"
+                fallbackTone="orange"
+              />
+              <span>黄糖 {yellowRate.toFixed(1)}/m</span>
+            </span>
+            <span className="inline-flex items-center gap-1 font-semibold text-quantum">
+              <GameIcon
+                kind="item"
+                id="information_matrix"
+                size={14}
+                fallbackCode="PRP"
+                fallbackTone="purple"
+              />
+              <span>紫糖 {purpleRate.toFixed(1)}/m</span>
+            </span>
+          </div>
+        </div>
+
+        {TIER_ORDER.map((tier) => {
           const techs = TECH_TREE_LIST.filter((t) => t.tier === tier);
           return (
             <section key={tier} className="space-y-2">
@@ -126,6 +211,15 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
                   const canStart = canResearchTech(tech.id, unlockedTechIds);
                   const prog = techProgress[tech.id];
                   const ratio = computeTechProgressRatio(tech, isUnlocked, prog);
+                  const planetReward = tech.unlockPlanetSlot
+                    ? getSolarSystemPlanetTemplate(tech.unlockPlanetSlot)
+                    : null;
+
+                  const emCost = tech.cost.em_matrix ?? 0;
+                  const enCost = tech.cost.energy_matrix ?? 0;
+                  const stCost = tech.cost.structure_matrix ?? 0;
+                  const infCost = tech.cost.information_matrix ?? 0;
+                  const isFree = emCost + enCost + stCost + infCost === 0;
 
                   return (
                     <div
@@ -192,8 +286,22 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
                           </div>
                         ) : null}
 
-                        {/* Unlocked items/buildings preview */}
+                        {/* Unlocked rewards preview */}
                         <div className="flex flex-wrap gap-1 pt-0.5">
+                          {planetReward ? (
+                            <span className="inline-flex items-center gap-1 rounded-[2px] border border-sky/50 bg-sky-soft px-1.5 py-[1px] text-[10px] font-semibold text-sky">
+                              <Globe className="h-3 w-3 shrink-0" />
+                              <span>
+                                解锁新行星航线：[{planetReward.code}] {planetReward.name}
+                              </span>
+                            </span>
+                          ) : null}
+                          {tech.backpackSlotCap ? (
+                            <span className="inline-flex items-center gap-1 rounded-[2px] border border-quantum/50 bg-quantum-soft px-1.5 py-[1px] text-[10px] font-semibold text-quantum">
+                              <Backpack className="h-3 w-3 shrink-0" />
+                              <span>背包扩容至 {tech.backpackSlotCap} 格</span>
+                            </span>
+                          ) : null}
                           {tech.unlockBuildings.map((bId) => {
                             const b = BUILDINGS_BY_ID[bId];
                             return (
@@ -237,19 +345,31 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
                               {BELT_SPECS[tech.unlockBeltTier].ratePerMin}/m)
                             </span>
                           ) : null}
-                          {tech.miningBonusMultiplier ? (
+                          {tech.processorStackCap && tech.processorStackCap > 1 ? (
+                            <span className="inline-flex items-center rounded-[2px] border border-teal/40 bg-teal-soft px-1.5 py-[1px] text-[10px] font-semibold text-teal">
+                              加工阵列 ×{tech.processorStackCap}
+                            </span>
+                          ) : null}
+                          {tech.verticalStackCap && tech.verticalStackCap > 2 ? (
+                            <span className="inline-flex items-center rounded-[2px] border border-teal/40 bg-teal-soft px-1.5 py-[1px] text-[10px] font-semibold text-teal">
+                              垂直堆叠 {tech.verticalStackCap} 层
+                            </span>
+                          ) : null}
+                          {tech.miningBonusMultiplier &&
+                          tech.miningBonusMultiplier > 1 ? (
                             <span className="inline-flex items-center rounded-[2px] border border-sky/40 bg-sky-soft px-1.5 py-[1px] text-[10px] font-semibold text-sky">
-                              矿机采集 +25%
+                              矿机采集 +
+                              {Math.round((tech.miningBonusMultiplier - 1) * 100)}%
                             </span>
                           ) : null}
                         </div>
                       </div>
 
-                      {/* Footer: Cost, progress & action */}
+                      {/* Footer: 4-Color Cost, progress & action */}
                       <div className="space-y-1.5 border-t border-subtle pt-2">
-                        <div className="flex items-center justify-between gap-2 text-[10.5px] tabular-nums">
-                          <div className="flex items-center gap-2">
-                            {tech.cost.em_matrix > 0 ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] tabular-nums">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            {emCost > 0 ? (
                               <span className="inline-flex items-center gap-1 text-sky">
                                 <GameIcon
                                   kind="item"
@@ -260,15 +380,13 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
                                 />
                                 <span>
                                   {Math.floor(
-                                    isUnlocked
-                                      ? tech.cost.em_matrix
-                                      : (prog?.em_matrix ?? 0),
+                                    isUnlocked ? emCost : (prog?.em_matrix ?? 0),
                                   )}
-                                  /{tech.cost.em_matrix}
+                                  /{emCost}
                                 </span>
                               </span>
                             ) : null}
-                            {tech.cost.energy_matrix > 0 ? (
+                            {enCost > 0 ? (
                               <span className="inline-flex items-center gap-1 text-danger">
                                 <GameIcon
                                   kind="item"
@@ -279,16 +397,51 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
                                 />
                                 <span>
                                   {Math.floor(
-                                    isUnlocked
-                                      ? tech.cost.energy_matrix
-                                      : (prog?.energy_matrix ?? 0),
+                                    isUnlocked ? enCost : (prog?.energy_matrix ?? 0),
                                   )}
-                                  /{tech.cost.energy_matrix}
+                                  /{enCost}
                                 </span>
                               </span>
                             ) : null}
-                            {tech.cost.em_matrix === 0 &&
-                            tech.cost.energy_matrix === 0 ? (
+                            {stCost > 0 ? (
+                              <span className="inline-flex items-center gap-1 text-amber">
+                                <GameIcon
+                                  kind="item"
+                                  id="structure_matrix"
+                                  size={13}
+                                  fallbackCode="YLW"
+                                  fallbackTone="orange"
+                                />
+                                <span>
+                                  {Math.floor(
+                                    isUnlocked
+                                      ? stCost
+                                      : (prog?.structure_matrix ?? 0),
+                                  )}
+                                  /{stCost}
+                                </span>
+                              </span>
+                            ) : null}
+                            {infCost > 0 ? (
+                              <span className="inline-flex items-center gap-1 text-quantum">
+                                <GameIcon
+                                  kind="item"
+                                  id="information_matrix"
+                                  size={13}
+                                  fallbackCode="PRP"
+                                  fallbackTone="purple"
+                                />
+                                <span>
+                                  {Math.floor(
+                                    isUnlocked
+                                      ? infCost
+                                      : (prog?.information_matrix ?? 0),
+                                  )}
+                                  /{infCost}
+                                </span>
+                              </span>
+                            ) : null}
+                            {isFree ? (
                               <span className="text-teal">初始自动解锁</span>
                             ) : null}
                           </div>
