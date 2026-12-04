@@ -16,11 +16,14 @@ export type BuildingId =
   | 'assembler_mk3'
   | 'oil_refinery'
   | 'chemical_plant'
+  | 'chemical_plant_mk2'
+  | 'particle_collider'
   | 'fractionator'
   | 'splitter'
   | 'belt_junction'
   | 'underground_tunnel'
   | 'storage_mk1'
+  | 'storage_mk2'
   | 'fluid_tank'
   | 'planetary_logistics_station'
   | 'interstellar_logistics_station'
@@ -30,7 +33,9 @@ export type BuildingId =
   | 'accumulator_node'
   | 'energy_exchanger'
   | 'mini_fusion_plant'
+  | 'artificial_star'
   | 'matrix_lab'
+  | 'matrix_lab_mk2'
   | 'em_rail_ejector'
   | 'ray_receiver'
   | 'vertical_launching_silo'
@@ -137,7 +142,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'none',
     accent: 'blue',
     buildCost: { iron_ingot: 6, stone_brick: 4, circuit_board: 2 },
-    description: '左口仅连海岸水源点，右口持续抽取水 50/min。',
+    description: '左口仅连海岸水源点，右口持续抽取水 50/min（随采矿科技乘算）。',
   },
   {
     id: 'oil_extractor',
@@ -151,7 +156,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'none',
     accent: 'orange',
     buildCost: { iron_ingot: 10, stone_brick: 8, circuit_board: 4, gear: 4 },
-    description: '左口仅连原油渗出点，按油井丰度产出原油 120~180/min。',
+    description: '左口仅连原油渗出点，按油井丰度产出原油 120~180/min（随采矿科技乘算）。',
   },
   {
     id: 'orbital_collector',
@@ -283,6 +288,45 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     description: '合成硫酸、石墨烯、塑料、有机晶体与碳纳米管的精密化工反应器。',
   },
   {
+    id: 'chemical_plant_mk2',
+    name: '量子化工厂',
+    code: 'CH2',
+    group: '02',
+    placeable: true,
+    destructible: true,
+    powerKw: -2160,
+    speedMultiplier: 2,
+    stackKind: 'processor',
+    accent: 'purple',
+    buildCost: {
+      titanium_alloy: 8,
+      titanium_glass: 8,
+      super_magnetic_ring: 6,
+      processor: 6,
+    },
+    description: '高阶量子化工反应器，共享化工厂全部化工配方，200%（2.00x）极速合成。',
+  },
+  {
+    id: 'particle_collider',
+    name: '微型粒子对撞机',
+    code: 'COL',
+    group: '02',
+    placeable: true,
+    destructible: true,
+    powerKw: -12000,
+    speedMultiplier: 1,
+    stackKind: 'processor',
+    accent: 'purple',
+    buildCost: {
+      titanium_alloy: 20,
+      frame_material: 16,
+      super_magnetic_ring: 20,
+      graphene: 10,
+      processor: 8,
+    },
+    description: '高能粒子对撞设施：执行制重氢、奇异物质合成及临界光子裂解反物质+氢双产物（任一出口满仓触发背压 BLOCKED）。',
+  },
+  {
     id: 'fractionator',
     name: '分馏塔',
     code: 'FRC',
@@ -353,6 +397,20 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     accent: 'blue',
     buildCost: { iron_ingot: 4, stone_brick: 4 },
     description: '1 进 1 出基础仓储（20 格/层，支持垂直堆叠与锁格限流），右键可将存货取出到背包或存入背包物料。',
+  },
+  {
+    id: 'storage_mk2',
+    name: '大型储物仓',
+    code: 'ST2',
+    group: '03',
+    placeable: true,
+    destructible: true,
+    powerKw: 0,
+    speedMultiplier: 1,
+    stackKind: 'vertical',
+    accent: 'blue',
+    buildCost: { steel: 8, stone_brick: 8 },
+    description: '2 进 2 出大容量仓储（60 格/层，支持双口独立显式过滤、垂直堆叠与锁格限流），右键可与背包自由存取。',
   },
   {
     id: 'fluid_tank',
@@ -503,6 +561,25 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     description: '紧凑高能核聚变电站：消耗氘核燃料棒 2.0/min，稳定输出 +15.0 MW 清洁电力。',
   },
   {
+    id: 'artificial_star',
+    name: '人造恒星',
+    code: 'SUN',
+    group: '04',
+    placeable: true,
+    destructible: true,
+    powerKw: 72000,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'orange',
+    buildCost: {
+      titanium_alloy: 24,
+      frame_material: 20,
+      strange_matter: 8,
+      quantum_chip: 8,
+    },
+    description: '终极反物质湮灭电站：满载消耗反物质燃料棒 1.0/min，稳定爆发 +72.00 MW 巨量电力。',
+  },
+  {
     id: 'matrix_lab',
     name: '矩阵研究站',
     code: 'LAB',
@@ -514,7 +591,26 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'vertical',
     accent: 'blue',
     buildCost: { iron_ingot: 6, copper_ingot: 4, circuit_board: 4, magnetic_coil: 4 },
-    description: '支持垂直堆叠；可切换四色矩阵合成（蓝/红/黄/紫）或科技研究上传模式（20/m/层）。',
+    description: '支持垂直堆叠；可切换六色矩阵合成（蓝/红/黄/紫/绿/白）或科技研究上传模式（20/m/层）。',
+  },
+  {
+    id: 'matrix_lab_mk2',
+    name: '自演化研究站',
+    code: 'LB2',
+    group: '04',
+    placeable: true,
+    destructible: true,
+    powerKw: -1440,
+    speedMultiplier: 2.5,
+    stackKind: 'vertical',
+    accent: 'purple',
+    buildCost: {
+      titanium_alloy: 12,
+      titanium_glass: 12,
+      quantum_chip: 4,
+      strange_matter: 2,
+    },
+    description: '高阶自演化矩阵设施，支持垂直堆叠；六色矩阵合成速度 2.50x，科技研究上传速率 50/m/层。',
   },
   {
     id: 'em_rail_ejector',
@@ -542,7 +638,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'none',
     accent: 'purple',
     buildCost: { iron_ingot: 16, copper_ingot: 12, circuit_board: 10, magnetic_coil: 10 },
-    description: '从在轨戴森云与永久戴森壳按 80% 效率接收高能射线并网，单台最高 +15.0 MW。',
+    description: '支持并网发电 (+15 MW) 与光子生成 (6 临界光子/m) 双模式；可选输入引力透镜 (0.10/m) 翻倍输出。',
   },
   {
     id: 'vertical_launching_silo',
@@ -592,3 +688,69 @@ export const PALETTE_GROUP_LABELS: Record<'01' | '02' | '03' | '04' | '05', stri
   '04': '04 // 能源与科研终局',
   '05': '05 // 封装子模块',
 };
+
+/**
+ * Same-family in-place upgrade/downgrade chains.
+ * STRICT RULE: planetary_logistics_station & interstellar_logistics_station stay strictly independent.
+ */
+export const BUILDING_UPGRADE_CHAINS: readonly (readonly BuildingId[])[] = [
+  ['miner_mk1', 'miner_mk2'],
+  ['arc_smelter', 'plane_smelter'],
+  ['assembler_mk1', 'assembler_mk2', 'assembler_mk3'],
+  ['chemical_plant', 'chemical_plant_mk2'],
+  ['storage_mk1', 'storage_mk2'],
+  ['matrix_lab', 'matrix_lab_mk2'],
+];
+
+export function getBuildingUpgradeChain(
+  buildingId: BuildingId,
+): readonly BuildingId[] | null {
+  for (const chain of BUILDING_UPGRADE_CHAINS) {
+    if (chain.includes(buildingId)) {
+      return chain;
+    }
+  }
+  return null;
+}
+
+export function getNextBuildingTier(buildingId: BuildingId): BuildingId | null {
+  const chain = getBuildingUpgradeChain(buildingId);
+  if (!chain) return null;
+  const idx = chain.indexOf(buildingId);
+  if (idx < 0 || idx >= chain.length - 1) return null;
+  return chain[idx + 1] ?? null;
+}
+
+export function getPrevBuildingTier(buildingId: BuildingId): BuildingId | null {
+  const chain = getBuildingUpgradeChain(buildingId);
+  if (!chain) return null;
+  const idx = chain.indexOf(buildingId);
+  if (idx <= 0) return null;
+  return chain[idx - 1] ?? null;
+}
+
+export function computeBuildingTransitionDelta(
+  fromId: BuildingId,
+  toId: BuildingId,
+  stackCount = 1,
+): { spend: MaterialCost; refund: MaterialCost } {
+  const spend: MaterialCost = {};
+  const refund: MaterialCost = {};
+  if (fromId === toId) return { spend, refund };
+
+  const count = Math.max(1, Math.floor(stackCount || 1));
+  const fromCost = BUILDINGS_BY_ID[fromId]?.buildCost ?? {};
+  const toCost = BUILDINGS_BY_ID[toId]?.buildCost ?? {};
+
+  const keys = new Set<ItemId>([
+    ...(Object.keys(fromCost) as ItemId[]),
+    ...(Object.keys(toCost) as ItemId[]),
+  ]);
+
+  for (const key of keys) {
+    const diff = ((toCost[key] ?? 0) - (fromCost[key] ?? 0)) * count;
+    if (diff > 0) spend[key] = diff;
+    else if (diff < 0) refund[key] = Math.abs(diff);
+  }
+  return { spend, refund };
+}

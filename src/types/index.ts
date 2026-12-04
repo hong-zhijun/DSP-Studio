@@ -16,6 +16,7 @@ export type NodeRotation = 0 | 90 | 180 | 270;
 export type TunnelRole = 'entry' | 'exit';
 export type LogisticsMode = 'supply' | 'demand' | 'storage';
 export type ExchangerMode = 'charge' | 'discharge' | 'standby';
+export type ReceiverMode = 'power' | 'photon';
 export type PlanetKind = 'terrestrial' | 'gas_giant';
 
 export interface LogisticsSlotConfig {
@@ -79,13 +80,13 @@ export interface FactoryNodeData extends Record<string, unknown> {
   /** For splitter */
   splitterMode?: SplitterMode;
   splitterFilterItem?: ItemId | null;
-  /** For storage_mk1 */
+  /** For storage_mk1 / storage_mk2 */
   storageSyncMaterials?: boolean;
-  /** Automated intake slot cap ratio for storage_mk1 (0.25 | 0.5 | 0.75 | 1) */
+  /** Automated intake slot cap ratio for storage_mk1 / storage_mk2 (0.25 | 0.5 | 0.75 | 1) */
   storageLimitRatio?: number;
   /** Explicit output item filter for storage_mk1 (null/undefined = auto match) */
   storageOutFilter?: ItemId | null;
-  /** Per-output-handle explicit item filters for PLS, ILS, and fluid_tank */
+  /** Per-output-handle explicit item filters for PLS, ILS, fluid_tank, and storage_mk2 */
   portOutFilters?: Record<string, ItemId | null>;
   /** Configured logistics slots for PLS (3 slots) and ILS (5 slots) */
   logisticsSlots?: LogisticsSlotConfig[];
@@ -95,6 +96,8 @@ export interface FactoryNodeData extends Record<string, unknown> {
   vesselCount?: number;
   /** Operating mode for energy_exchanger */
   exchangerMode?: ExchangerMode;
+  /** Operating mode for ray_receiver ('power' | 'photon') */
+  receiverMode?: ReceiverMode;
   /** For underground_tunnel */
   tunnelRole?: TunnelRole;
   tunnelPairId?: string;
@@ -140,6 +143,8 @@ export interface SaveSummary {
   redRate: number;
   yellowRate?: number;
   purpleRate?: number;
+  greenRate?: number;
+  whiteRate?: number;
   techUnlocked: number;
   nodeCount: number;
   boardCount: number;

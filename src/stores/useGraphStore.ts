@@ -188,6 +188,8 @@ export function computeSaveSummary(
     redRate: Number(global.redRatePerMin.toFixed(1)),
     yellowRate: Number((global.yellowRatePerMin ?? 0).toFixed(1)),
     purpleRate: Number((global.purpleRatePerMin ?? 0).toFixed(1)),
+    greenRate: Number((global.greenRatePerMin ?? 0).toFixed(1)),
+    whiteRate: Number((global.whiteRatePerMin ?? 0).toFixed(1)),
     techUnlocked: global.unlockedTechIds.length,
     nodeCount,
     boardCount: boards.length,
@@ -775,12 +777,13 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         ? matchedTgtPort.itemId
         : null;
 
-    // V2 Smart auto-bind: when an unfiltered PLS, ILS, or fluid_tank output handle
+    // V2/V3 Smart auto-bind: when an unfiltered PLS, ILS, fluid_tank, or storage_mk2 output handle
     // connects directly to a concrete single-item downstream port, lock portOutFilters[srcHandle].
     const isMultiPortFilterSource =
       sourceNode?.data.buildingId === 'planetary_logistics_station' ||
       sourceNode?.data.buildingId === 'interstellar_logistics_station' ||
-      sourceNode?.data.buildingId === 'fluid_tank';
+      sourceNode?.data.buildingId === 'fluid_tank' ||
+      sourceNode?.data.buildingId === 'storage_mk2';
     const autoBindPortFilterItem =
       isMultiPortFilterSource &&
       !sourceNode.data.portOutFilters?.[srcHandle] &&
@@ -2424,6 +2427,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           droneCount: n.data.droneCount,
           vesselCount: n.data.vesselCount,
           exchangerMode: n.data.exchangerMode,
+          receiverMode: n.data.receiverMode,
           tunnelRole: n.data.tunnelRole,
           blueprint: n.data.blueprint,
         });

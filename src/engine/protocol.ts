@@ -14,6 +14,7 @@ import type {
   LabMode,
   LogisticsSlotConfig,
   PlanetKind,
+  ReceiverMode,
   SemanticTone,
   SplitterMode,
   TunnelRole,
@@ -56,6 +57,7 @@ export interface EngineNodeDescriptor {
   droneCount?: number;
   vesselCount?: number;
   exchangerMode?: ExchangerMode;
+  receiverMode?: ReceiverMode;
   tunnelRole?: TunnelRole;
   blueprint?: BlueprintModuleSpec;
 }
@@ -153,6 +155,8 @@ export interface TechProgressEntry {
   energy_matrix: number;
   structure_matrix?: number;
   information_matrix?: number;
+  gravity_matrix?: number;
+  universe_matrix?: number;
 }
 
 export interface ManualCraftJob {
@@ -181,6 +185,8 @@ export interface GlobalTelemetryMetrics {
   redRatePerMin: number;
   yellowRatePerMin: number;
   purpleRatePerMin: number;
+  greenRatePerMin: number;
+  whiteRatePerMin: number;
   logisticsFlights: LogisticsFlightTelemetry[];
   itemRates: Partial<Record<ItemId, ItemRateEntry>>;
   boardItemRates: Partial<Record<ItemId, ItemRateEntry>>;

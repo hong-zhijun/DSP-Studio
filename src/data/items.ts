@@ -1,4 +1,5 @@
 import type { SemanticTone } from '@/types';
+import type { BuildingId } from './buildings';
 
 export type ItemId =
   | 'iron_ore'
@@ -56,7 +57,19 @@ export type ItemId =
   | 'solar_sail'
   | 'deuteron_fuel_rod'
   | 'dyson_component'
-  | 'small_carrier_rocket';
+  | 'small_carrier_rocket'
+  | 'titanium_glass'
+  | 'casimir_crystal'
+  | 'plane_filter'
+  | 'quantum_chip'
+  | 'particle_container'
+  | 'strange_matter'
+  | 'graviton_lens'
+  | 'gravity_matrix'
+  | 'critical_photon'
+  | 'antimatter'
+  | 'antimatter_fuel_rod'
+  | 'universe_matrix';
 
 export type ItemCategory =
   | 'raw'
@@ -85,7 +98,14 @@ export interface ItemDef {
 
 export const BACKPACK_SLOT_LIMIT = 20;
 export const STORAGE_SLOTS_PER_STACK = 20;
+export const STORAGE_MK2_SLOTS_PER_STACK = 60;
 export const FLUID_TANK_SLOTS_PER_STACK = 50;
+
+export function getStorageSlotsPerStack(buildingId: BuildingId): number {
+  if (buildingId === 'storage_mk2') return STORAGE_MK2_SLOTS_PER_STACK;
+  if (buildingId === 'fluid_tank') return FLUID_TANK_SLOTS_PER_STACK;
+  return STORAGE_SLOTS_PER_STACK;
+}
 
 export const ITEMS_LIST: ItemDef[] = [
   // Raw resources
@@ -620,6 +640,121 @@ export const ITEMS_LIST: ItemDef[] = [
     tone: 'orange',
     stackSize: 50,
   },
+
+  // V3 Quantum & High-tier Components (7)
+  {
+    id: 'titanium_glass',
+    name: '钛化玻璃',
+    shortCode: 'TGL',
+    category: 'component',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 100,
+    isBuildingMaterial: true,
+  },
+  {
+    id: 'casimir_crystal',
+    name: '卡西米尔晶体',
+    shortCode: 'CAS',
+    category: 'component',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 100,
+  },
+  {
+    id: 'plane_filter',
+    name: '位面过滤器',
+    shortCode: 'PFL',
+    category: 'component',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 100,
+  },
+  {
+    id: 'quantum_chip',
+    name: '量子芯片',
+    shortCode: 'QCP',
+    category: 'component',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 200,
+    isBuildingMaterial: true,
+  },
+  {
+    id: 'particle_container',
+    name: '粒子容器',
+    shortCode: 'PCT',
+    category: 'component',
+    state: 'solid',
+    tone: 'orange',
+    stackSize: 100,
+  },
+  {
+    id: 'strange_matter',
+    name: '奇异物质',
+    shortCode: 'STRM',
+    category: 'component',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 100,
+    isBuildingMaterial: true,
+  },
+  {
+    id: 'graviton_lens',
+    name: '引力透镜',
+    shortCode: 'LEN',
+    category: 'component',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 100,
+  },
+
+  // V3 High-energy Mass-energy & Six-color Endgame (5)
+  {
+    id: 'gravity_matrix',
+    name: '引力矩阵',
+    shortCode: 'GRN',
+    category: 'endgame',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 200,
+  },
+  {
+    id: 'critical_photon',
+    name: '临界光子',
+    shortCode: 'CPH',
+    category: 'endgame',
+    state: 'solid',
+    tone: 'orange',
+    stackSize: 100,
+  },
+  {
+    id: 'antimatter',
+    name: '反物质',
+    shortCode: 'ANT',
+    category: 'endgame',
+    state: 'solid',
+    tone: 'red',
+    stackSize: 100,
+  },
+  {
+    id: 'antimatter_fuel_rod',
+    name: '反物质燃料棒',
+    shortCode: 'AFR',
+    category: 'endgame',
+    state: 'solid',
+    tone: 'red',
+    stackSize: 50,
+  },
+  {
+    id: 'universe_matrix',
+    name: '宇宙矩阵',
+    shortCode: 'WHT',
+    category: 'endgame',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 200,
+  },
 ];
 
 export const ITEMS_BY_ID: Record<ItemId, ItemDef> = Object.fromEntries(
@@ -640,6 +775,9 @@ export const BUILDING_MATERIAL_IDS = [
   'processor',
   'super_magnetic_ring',
   'accumulator',
+  'titanium_glass',
+  'quantum_chip',
+  'strange_matter',
 ] as const;
 
 export type BuildingMaterialId = (typeof BUILDING_MATERIAL_IDS)[number];
@@ -660,6 +798,9 @@ export const STARTER_MATERIALS: MaterialPool = {
   processor: 0,
   super_magnetic_ring: 0,
   accumulator: 0,
+  titanium_glass: 0,
+  quantum_chip: 0,
+  strange_matter: 0,
 };
 
 export const THERMAL_FUEL_IDS: ItemId[] = [

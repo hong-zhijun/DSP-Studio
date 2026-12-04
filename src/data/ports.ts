@@ -139,7 +139,9 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
     case 'assembler_mk2':
     case 'assembler_mk3':
     case 'oil_refinery':
-    case 'chemical_plant': {
+    case 'chemical_plant':
+    case 'chemical_plant_mk2':
+    case 'particle_collider': {
       const recipe = data.recipeId ? RECIPES_BY_ID[data.recipeId] : undefined;
       if (!recipe) {
         return { inputs: [], outputs: [] };
@@ -173,7 +175,8 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
         ],
       };
 
-    case 'matrix_lab': {
+    case 'matrix_lab':
+    case 'matrix_lab_mk2': {
       if (data.labMode === 'research') {
         return {
           inputs: [
@@ -204,6 +207,20 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
               label: '信息矩阵 (紫糖)',
               kind: 'item',
               itemId: 'information_matrix',
+            },
+            {
+              id: 'in-4',
+              direction: 'in',
+              label: '引力矩阵 (绿糖)',
+              kind: 'item',
+              itemId: 'gravity_matrix',
+            },
+            {
+              id: 'in-5',
+              direction: 'in',
+              label: '宇宙矩阵 (白糖)',
+              kind: 'item',
+              itemId: 'universe_matrix',
             },
           ],
           outputs: [],
@@ -295,6 +312,29 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
             ...(outFilter ? { itemId: outFilter } : {}),
           },
         ],
+      };
+    }
+
+    case 'storage_mk2': {
+      const filters = data.portOutFilters ?? {};
+      return {
+        inputs: [
+          { id: 'in-0', direction: 'in', label: '入仓入口 #1', kind: 'any' },
+          { id: 'in-1', direction: 'in', label: '入仓入口 #2', kind: 'any' },
+        ],
+        outputs: [0, 1].map((idx) => {
+          const handleId = `out-${idx}`;
+          const f = filters[handleId] ?? null;
+          return {
+            id: handleId,
+            direction: 'out' as const,
+            label: f
+              ? `出仓 (${ITEMS_BY_ID[f]?.name ?? f})`
+              : `出仓出口 #${idx + 1}`,
+            kind: 'any' as const,
+            ...(f ? { itemId: f } : {}),
+          };
+        }),
       };
     }
 
@@ -437,6 +477,45 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
         outputs: [],
       };
 
+    case 'artificial_star':
+      return {
+        inputs: [
+          {
+            id: 'in-0',
+            direction: 'in',
+            label: '反物质燃料棒',
+            kind: 'item',
+            itemId: 'antimatter_fuel_rod',
+          },
+        ],
+        outputs: [],
+      };
+
+    case 'ray_receiver':
+      return {
+        inputs: [
+          {
+            id: 'in-0',
+            direction: 'in',
+            label: '引力透镜 (可选翻倍)',
+            kind: 'item',
+            itemId: 'graviton_lens',
+          },
+        ],
+        outputs:
+          data.receiverMode === 'photon'
+            ? [
+                {
+                  id: 'out-0',
+                  direction: 'out',
+                  label: '临界光子输出',
+                  kind: 'item',
+                  itemId: 'critical_photon',
+                },
+              ]
+            : [],
+      };
+
     case 'thermal_power_plant':
       return {
         inputs: [{ id: 'in-0', direction: 'in', label: '燃料输入', kind: 'fuel' }],
@@ -495,7 +574,6 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
     case 'wind_turbine':
     case 'solar_panel':
     case 'accumulator_node':
-    case 'ray_receiver':
     default:
       return { inputs: [], outputs: [] };
   }

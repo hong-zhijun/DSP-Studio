@@ -62,6 +62,8 @@ const INITIAL_GLOBAL: GlobalTelemetryMetrics = {
   redRatePerMin: 0,
   yellowRatePerMin: 0,
   purpleRatePerMin: 0,
+  greenRatePerMin: 0,
+  whiteRatePerMin: 0,
   logisticsFlights: [],
   itemRates: {},
   boardItemRates: {},

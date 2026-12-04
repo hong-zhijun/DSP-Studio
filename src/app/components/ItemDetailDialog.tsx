@@ -62,9 +62,11 @@ function getFacilityBuildingIds(facility: RecipeFacility): BuildingId[] {
     case 'oil_refinery':
       return ['oil_refinery'];
     case 'chemical_plant':
-      return ['chemical_plant'];
+      return ['chemical_plant', 'chemical_plant_mk2'];
+    case 'particle_collider':
+      return ['particle_collider'];
     case 'matrix_lab':
-      return ['matrix_lab'];
+      return ['matrix_lab', 'matrix_lab_mk2'];
   }
 }
 

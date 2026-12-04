@@ -7,7 +7,8 @@ import {
   type WorkspaceSavePayload,
 } from './schema';
 
-const INDEXED_DB_STORAGE_KEY = 'dsp-studio:workspace:primary';
+const LEGACY_INDEXED_DB_STORAGE_KEY = 'dsp-studio:workspace:primary';
+const INDEXED_DB_STORAGE_KEY = 'dsp-studio:workspace:v3';
 
 export async function saveWorkspaceToIndexedDB(
   payload: WorkspaceSavePayload,
@@ -21,13 +22,18 @@ export async function saveWorkspaceToIndexedDB(
 export async function loadWorkspaceFromIndexedDB(): Promise<ParseEnvelopeResult | null> {
   const raw = await get<unknown>(INDEXED_DB_STORAGE_KEY);
   if (raw === undefined || raw === null) {
+    // Clean up legacy V1/V2 local cache so stale data never overwrites fresh V3 saves
+    await del(LEGACY_INDEXED_DB_STORAGE_KEY).catch(() => undefined);
     return null;
   }
   return migrateAndValidateEnvelope(raw);
 }
 
 export async function clearWorkspaceFromIndexedDB(): Promise<void> {
-  await del(INDEXED_DB_STORAGE_KEY);
+  await Promise.all([
+    del(INDEXED_DB_STORAGE_KEY),
+    del(LEGACY_INDEXED_DB_STORAGE_KEY),
+  ]);
 }
 
 export function serializeSaveEnvelope(

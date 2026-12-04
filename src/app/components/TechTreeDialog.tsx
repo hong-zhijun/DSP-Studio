@@ -39,6 +39,8 @@ const TIER_TITLES: Record<TechTier, string> = {
   5: 'TIER 05 // 钢材半导体与行星际探索',
   6: 'TIER 06 // 结构矩阵、星际物流与核聚变',
   7: 'TIER 07 // 信息矩阵、气巨开采与永久戴森壳',
+  8: 'TIER 08 // 量子芯片、粒子对撞与引力矩阵',
+  9: 'TIER 09 // 反物质人造恒星与宇宙探索终局',
 };
 
 function computeTechProgressRatio(

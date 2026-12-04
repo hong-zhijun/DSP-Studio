@@ -7,14 +7,14 @@ import { BELT_SPECS } from '@/data/belts';
 import { BUILDINGS_BY_ID } from '@/data/buildings';
 import {
   BUILDING_MATERIAL_IDS,
-  FLUID_TANK_SLOTS_PER_STACK,
   ITEMS_BY_ID,
   ITEMS_LIST,
   SOLID_ORE_IDS,
   STARTER_MATERIALS,
-  STORAGE_SLOTS_PER_STACK,
   calcInventoryUsedSlots,
   calcSlotHeadroom,
+  getStorageSlotsPerStack,
+  isBuildingMaterial,
   isFluidItem,
   isThermalFuel,
   type ItemId,
@@ -30,8 +30,10 @@ import {
   TECH_BY_ID,
   canResearchTech,
   getBackpackSlotLimit,
+  getLogisticsBonusMultiplier,
   getMiningBonusMultiplier,
   getUnlockedRecipes,
+  isReceiverPhotonUnlocked,
   type TechId,
 } from '@/data/techTree';
 import type { LogisticsSlotConfig } from '@/types';
@@ -117,10 +119,15 @@ const DYSON_SAIL_HALF_LIFE_SEC = 3600;
 const RAY_RECEIVER_MAX_OUT_KW = 15000;
 const RAY_RECEIVER_EFFICIENCY = 0.8;
 const RAY_RECEIVER_MAX_DRAW_KW = RAY_RECEIVER_MAX_OUT_KW / RAY_RECEIVER_EFFICIENCY;
+const RAY_RECEIVER_PHOTON_DRAW_KW = 60_000;
+const RAY_RECEIVER_PHOTON_RATE_PER_MIN = 6.0;
+const RAY_RECEIVER_LENS_BURN_PER_MIN = 0.1;
 const LANDING_POD_POWER_KW = 2000;
 const THERMAL_PLANT_POWER_KW = 2160;
 const MINI_FUSION_POWER_KW = 15000;
 const MINI_FUSION_BURN_PER_MIN = 2.0;
+const ARTIFICIAL_STAR_POWER_KW = 72_000;
+const ARTIFICIAL_STAR_BURN_PER_MIN = 1.0;
 const ACCUMULATOR_CAPACITY_KJ = 90_000;
 const ACCUMULATOR_MAX_POWER_KW = 1500;
 const ENERGY_EXCHANGER_POWER_KW = 45_000;
@@ -160,6 +167,8 @@ const MATRIX_RESEARCH_CHANNELS = [
   { handleId: 'in-1', itemId: 'energy_matrix' as const },
   { handleId: 'in-2', itemId: 'structure_matrix' as const },
   { handleId: 'in-3', itemId: 'information_matrix' as const },
+  { handleId: 'in-4', itemId: 'gravity_matrix' as const },
+  { handleId: 'in-5', itemId: 'universe_matrix' as const },
 ] as const;
 
 function cloneStarterWarehouse(): Partial<Record<ItemId, number>> {
@@ -180,7 +189,7 @@ function clampInt(val: number, min: number, max: number): number {
 }
 
 function computeRecipeKey(node: InternalSimNode): string {
-  return `${node.buildingId}|${node.recipeId ?? ''}|${node.labMode ?? ''}|${node.veinResource ?? ''}|${node.tunnelRole ?? ''}|${node.exchangerMode ?? ''}|${node.stackCount}`;
+  return `${node.buildingId}|${node.recipeId ?? ''}|${node.labMode ?? ''}|${node.veinResource ?? ''}|${node.tunnelRole ?? ''}|${node.exchangerMode ?? ''}|${node.receiverMode ?? 'power'}|${node.stackCount}`;
 }
 
 function getEffectiveLogisticsSlots(node: InternalSimNode): LogisticsSlotConfig[] {
@@ -270,7 +279,9 @@ function buildInitialNodeState(
     case 'assembler_mk2':
     case 'assembler_mk3':
     case 'oil_refinery':
-    case 'chemical_plant': {
+    case 'chemical_plant':
+    case 'chemical_plant_mk2':
+    case 'particle_collider': {
       const def = BUILDINGS_BY_ID[node.buildingId];
       const speedScale = Math.max(1, def?.speedMultiplier ?? 1);
       const recipe = node.recipeId ? RECIPES_BY_ID[node.recipeId] : undefined;
@@ -321,9 +332,12 @@ function buildInitialNodeState(
       break;
     }
 
-    case 'matrix_lab': {
+    case 'matrix_lab':
+    case 'matrix_lab_mk2': {
+      const def = BUILDINGS_BY_ID[node.buildingId];
+      const speedScale = Math.max(1, def?.speedMultiplier ?? 1);
       if (node.labMode === 'research') {
-        const cap = 20 * stack;
+        const cap = Math.ceil(20 * stack * speedScale);
         for (const ch of MATRIX_RESEARCH_CHANNELS) {
           const p = prev?.inputs[ch.handleId];
           inputs[ch.handleId] = makeSlot(
@@ -337,7 +351,7 @@ function buildInitialNodeState(
           ? RECIPES_BY_ID[node.recipeId]
           : RECIPES_BY_ID.matrix_blue;
         recipe.inputs.forEach((slot, idx) => {
-          const cap = Math.max(12, slot.amount * 8 * stack);
+          const cap = Math.max(12, Math.ceil(slot.amount * 8 * stack * speedScale));
           const prevSlot = prev?.inputs[`in-${idx}`];
           const carry =
             prevSlot && prevSlot.itemId === slot.itemId
@@ -346,7 +360,7 @@ function buildInitialNodeState(
           inputs[`in-${idx}`] = makeSlot(slot.itemId, cap, carry);
         });
         recipe.outputs.forEach((slot, idx) => {
-          const cap = Math.max(12, slot.amount * 8 * stack);
+          const cap = Math.max(12, Math.ceil(slot.amount * 8 * stack * speedScale));
           const prevSlot = prev?.outputs[`out-${idx}`];
           const carry =
             prevSlot && prevSlot.itemId === slot.itemId
@@ -408,6 +422,36 @@ function buildInitialNodeState(
         20,
         prevRod?.itemId === 'deuteron_fuel_rod' ? Math.min(prevRod.amount, 20) : 0,
       );
+      break;
+    }
+
+    case 'artificial_star': {
+      const prevRod = prev?.inputs['in-0'];
+      inputs['in-0'] = makeSlot(
+        'antimatter_fuel_rod',
+        20,
+        prevRod?.itemId === 'antimatter_fuel_rod' ? Math.min(prevRod.amount, 20) : 0,
+      );
+      break;
+    }
+
+    case 'ray_receiver': {
+      const prevLens = prev?.inputs['in-0'];
+      inputs['in-0'] = makeSlot(
+        'graviton_lens',
+        10,
+        prevLens?.itemId === 'graviton_lens' ? Math.min(prevLens.amount, 10) : 0,
+      );
+      if (node.receiverMode === 'photon') {
+        const prevPhoton = prev?.outputs['out-0'];
+        outputs['out-0'] = makeSlot(
+          'critical_photon',
+          20,
+          prevPhoton?.itemId === 'critical_photon'
+            ? Math.min(prevPhoton.amount, 20)
+            : 0,
+        );
+      }
       break;
     }
 
@@ -579,6 +623,8 @@ export class FixedTimestepEngine {
   private smoothedRedRate = 0;
   private smoothedYellowRate = 0;
   private smoothedPurpleRate = 0;
+  private smoothedGreenRate = 0;
+  private smoothedWhiteRate = 0;
 
   // Live logistics flights (EMA-smoothed)
   private activeFlights = new Map<string, LogisticsFlightTelemetry>();
@@ -704,6 +750,12 @@ export class FixedTimestepEngine {
                 : {}),
               ...(typeof entry.information_matrix === 'number'
                 ? { information_matrix: Math.max(0, entry.information_matrix) }
+                : {}),
+              ...(typeof entry.gravity_matrix === 'number'
+                ? { gravity_matrix: Math.max(0, entry.gravity_matrix) }
+                : {}),
+              ...(typeof entry.universe_matrix === 'number'
+                ? { universe_matrix: Math.max(0, entry.universe_matrix) }
                 : {}),
             };
           }
@@ -856,6 +908,7 @@ export class FixedTimestepEngine {
             droneCount: inner.data.droneCount,
             vesselCount: inner.data.vesselCount,
             exchangerMode: inner.data.exchangerMode,
+            receiverMode: inner.data.receiverMode,
             tunnelRole: inner.data.tunnelRole,
             parentBlueprintId: node.id,
           };
@@ -981,11 +1034,7 @@ export class FixedTimestepEngine {
   }
 
   private getStorageTotalSlots(node: InternalSimNode): number {
-    const perStack =
-      node.buildingId === 'fluid_tank'
-        ? FLUID_TANK_SLOTS_PER_STACK
-        : STORAGE_SLOTS_PER_STACK;
-    return perStack * Math.max(1, node.stackCount);
+    return getStorageSlotsPerStack(node.buildingId) * Math.max(1, node.stackCount);
   }
 
   private getStorageAutoLimitSlots(node: InternalSimNode): number {
@@ -1207,6 +1256,7 @@ export class FixedTimestepEngine {
     if (!node || !state) return 0;
     const isTransferable =
       node.buildingId === 'storage_mk1' ||
+      node.buildingId === 'storage_mk2' ||
       node.buildingId === 'fluid_tank' ||
       node.buildingId === 'planetary_logistics_station' ||
       node.buildingId === 'interstellar_logistics_station' ||
@@ -1244,7 +1294,11 @@ export class FixedTimestepEngine {
     if (inBackpack <= 0) return 0;
 
     let headroom = 0;
-    if (node.buildingId === 'storage_mk1' || node.buildingId === 'fluid_tank') {
+    if (
+      node.buildingId === 'storage_mk1' ||
+      node.buildingId === 'storage_mk2' ||
+      node.buildingId === 'fluid_tank'
+    ) {
       headroom = Math.floor(this.getStorageHeadroom(node, state, itemId, true));
     } else if (
       node.buildingId === 'planetary_logistics_station' ||
@@ -1613,6 +1667,33 @@ export class FixedTimestepEngine {
           }
           break;
         }
+        case 'artificial_star': {
+          const rodBuf = state.inputs['in-0'];
+          if (
+            rodBuf &&
+            rodBuf.itemId === 'antimatter_fuel_rod' &&
+            rodBuf.amount > 0.00001
+          ) {
+            const need = (ARTIFICIAL_STAR_BURN_PER_MIN / 60) * dtSec;
+            const taken = Math.min(rodBuf.amount, need);
+            rodBuf.amount -= taken;
+            if (rodBuf.amount <= 0.00001) rodBuf.amount = 0;
+            recordCons(node.boardId, 'antimatter_fuel_rod', taken);
+            const frac = need > 0 ? taken / need : 0;
+            const gen = ARTIFICIAL_STAR_POWER_KW * frac;
+            state.powerKw = gen;
+            state.status = 'RUN';
+            state.activeItemId = 'antimatter_fuel_rod';
+            state.smoothedOutputPerMin +=
+              ((taken / dtSec) * 60 - state.smoothedOutputPerMin) * emaAlpha;
+            bAcc.genKw += gen;
+          } else {
+            state.powerKw = 0;
+            state.status = 'STARVED';
+            state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
+          }
+          break;
+        }
         case 'ray_receiver': {
           enabledReceivers.push(node);
           break;
@@ -1703,20 +1784,103 @@ export class FixedTimestepEngine {
       }
     }
 
-    // Allocate Dyson Swarm/Shell power to enabled Ray Receivers (credited to each receiver's own planet)
+    // Allocate Dyson Swarm/Shell power to enabled Ray Receivers (power + photon generation + graviton lens 2x boost)
     let rayReceivedKw = 0;
     if (enabledReceivers.length > 0) {
-      const totalMaxDraw = enabledReceivers.length * RAY_RECEIVER_MAX_DRAW_KW;
-      const ratio =
-        totalMaxDraw > 0 ? Math.min(1, this.dysonOrbitPowerKw / totalMaxDraw) : 0;
-      const perReceiverKw = RAY_RECEIVER_MAX_OUT_KW * ratio;
+      const photonUnlocked = isReceiverPhotonUnlocked(this.unlockedTechIds);
+      interface ActiveReceiverEntry {
+        node: InternalSimNode;
+        state: NodeSimState;
+        isPhoton: boolean;
+        lensBoost: number;
+      }
+      const activeEntries: ActiveReceiverEntry[] = [];
+      let totalMaxDraw = 0;
+
       for (const rec of enabledReceivers) {
         const state = this.nodeStates.get(rec.id);
         if (!state) continue;
-        state.powerKw = perReceiverKw;
-        state.status = perReceiverKw > 1 ? 'RUN' : 'IDLE';
-        rayReceivedKw += perReceiverKw;
-        ensureBoardAcc(rec.boardId).genKw += perReceiverKw;
+        const isPhoton = rec.receiverMode === 'photon' && photonUnlocked;
+
+        if (isPhoton) {
+          const outSlot = state.outputs['out-0'];
+          if (!outSlot || outSlot.capacity - outSlot.amount <= 0.001) {
+            state.powerKw = 0;
+            state.status = 'BLOCKED';
+            state.activeItemId = 'critical_photon';
+            state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
+            continue;
+          }
+          const lensSlot = state.inputs['in-0'];
+          const hasLens = Boolean(
+            lensSlot &&
+              lensSlot.itemId === 'graviton_lens' &&
+              lensSlot.amount > 0.0001,
+          );
+          const lensBoost = hasLens ? 2 : 1;
+          totalMaxDraw += RAY_RECEIVER_PHOTON_DRAW_KW * lensBoost;
+          activeEntries.push({ node: rec, state, isPhoton: true, lensBoost });
+        } else {
+          const lensSlot = state.inputs['in-0'];
+          const hasLens = Boolean(
+            lensSlot &&
+              lensSlot.itemId === 'graviton_lens' &&
+              lensSlot.amount > 0.0001,
+          );
+          const lensBoost = hasLens ? 2 : 1;
+          totalMaxDraw += RAY_RECEIVER_MAX_DRAW_KW * lensBoost;
+          activeEntries.push({ node: rec, state, isPhoton: false, lensBoost });
+        }
+      }
+
+      const ratio =
+        totalMaxDraw > 0 ? Math.min(1, this.dysonOrbitPowerKw / totalMaxDraw) : 0;
+
+      for (const entry of activeEntries) {
+        const { node: rec, state, isPhoton, lensBoost } = entry;
+        if (ratio > 0.001 && lensBoost === 2) {
+          const lensSlot = state.inputs['in-0'];
+          if (lensSlot && lensSlot.amount > 0) {
+            const lensTake = Math.min(
+              lensSlot.amount,
+              (RAY_RECEIVER_LENS_BURN_PER_MIN / 60) * dtSec,
+            );
+            lensSlot.amount = Math.max(0, lensSlot.amount - lensTake);
+            if (lensSlot.amount <= 0.00001) lensSlot.amount = 0;
+            recordCons(rec.boardId, 'graviton_lens', lensTake);
+          }
+        }
+
+        if (isPhoton) {
+          state.powerKw = 0;
+          state.activeItemId = 'critical_photon';
+          const outSlot = state.outputs['out-0'];
+          if (this.dysonOrbitPowerKw <= 0.1 || !outSlot) {
+            state.status = 'IDLE';
+            state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
+          } else {
+            const rawProd =
+              ((RAY_RECEIVER_PHOTON_RATE_PER_MIN * lensBoost * ratio) / 60) * dtSec;
+            const room = Math.max(0, outSlot.capacity - outSlot.amount);
+            const produced = Math.min(rawProd, room);
+            outSlot.itemId = 'critical_photon';
+            outSlot.amount = Math.min(outSlot.capacity, outSlot.amount + produced);
+            if (produced > 0) {
+              recordProd(rec.boardId, 'critical_photon', produced);
+            }
+            state.status = ratio > 0.01 ? 'RUN' : 'IDLE';
+            state.smoothedOutputPerMin +=
+              ((produced / dtSec) * 60 - state.smoothedOutputPerMin) * emaAlpha;
+          }
+        } else {
+          const genKw = RAY_RECEIVER_MAX_OUT_KW * lensBoost * ratio;
+          state.powerKw = genKw;
+          state.status =
+            this.dysonOrbitPowerKw > 0.1 && genKw > 1 ? 'RUN' : 'IDLE';
+          state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
+          rayReceivedKw += genKw;
+          ensureBoardAcc(rec.boardId).genKw += genKw;
+        }
       }
     }
     this.rayReceivedKw = rayReceivedKw;
@@ -1940,7 +2104,7 @@ export class FixedTimestepEngine {
             }
           }
         }
-      } else if (src.buildingId === 'fluid_tank') {
+      } else if (src.buildingId === 'storage_mk2' || src.buildingId === 'fluid_tank') {
         sourceUsesStorage = true;
         const filterItem = src.portOutFilters?.[srcHandle] ?? null;
         if (filterItem) {
@@ -2066,6 +2230,8 @@ export class FixedTimestepEngine {
     let redProducedTick = 0;
     let yellowProducedTick = 0;
     let purpleProducedTick = 0;
+    let greenProducedTick = 0;
+    let whiteProducedTick = 0;
 
     for (const node of this.simNodes.values()) {
       if (!node.enabled) continue;
@@ -2114,7 +2280,9 @@ export class FixedTimestepEngine {
         case 'assembler_mk2':
         case 'assembler_mk3':
         case 'oil_refinery':
-        case 'chemical_plant': {
+        case 'chemical_plant':
+        case 'chemical_plant_mk2':
+        case 'particle_collider': {
           this.stepProcessor(
             node,
             state,
@@ -2141,7 +2309,8 @@ export class FixedTimestepEngine {
           break;
         }
 
-        case 'matrix_lab': {
+        case 'matrix_lab':
+        case 'matrix_lab_mk2': {
           if (node.labMode === 'research') {
             this.stepResearchLab(node, state, dtSec, eta, emaAlpha, recordCons);
           } else {
@@ -2159,6 +2328,8 @@ export class FixedTimestepEngine {
             if (produced.energy_matrix) redProducedTick += produced.energy_matrix;
             if (produced.structure_matrix) yellowProducedTick += produced.structure_matrix;
             if (produced.information_matrix) purpleProducedTick += produced.information_matrix;
+            if (produced.gravity_matrix) greenProducedTick += produced.gravity_matrix;
+            if (produced.universe_matrix) whiteProducedTick += produced.universe_matrix;
           }
           break;
         }
@@ -2204,6 +2375,7 @@ export class FixedTimestepEngine {
         }
 
         case 'storage_mk1':
+        case 'storage_mk2':
         case 'fluid_tank': {
           const total = getStorageTotal(state.storage);
           state.status = total > 0 ? 'RUN' : 'IDLE';
@@ -2219,10 +2391,14 @@ export class FixedTimestepEngine {
     const instRedRate = (redProducedTick / dtSec) * 60;
     const instYellowRate = (yellowProducedTick / dtSec) * 60;
     const instPurpleRate = (purpleProducedTick / dtSec) * 60;
+    const instGreenRate = (greenProducedTick / dtSec) * 60;
+    const instWhiteRate = (whiteProducedTick / dtSec) * 60;
     this.smoothedBlueRate += (instBlueRate - this.smoothedBlueRate) * emaAlpha;
     this.smoothedRedRate += (instRedRate - this.smoothedRedRate) * emaAlpha;
     this.smoothedYellowRate += (instYellowRate - this.smoothedYellowRate) * emaAlpha;
     this.smoothedPurpleRate += (instPurpleRate - this.smoothedPurpleRate) * emaAlpha;
+    this.smoothedGreenRate += (instGreenRate - this.smoothedGreenRate) * emaAlpha;
+    this.smoothedWhiteRate += (instWhiteRate - this.smoothedWhiteRate) * emaAlpha;
 
     // Update smoothed per-item rates (global and per-board)
     this.updateSmoothedRateMap(
@@ -2299,6 +2475,7 @@ export class FixedTimestepEngine {
     const stationsById = new Map<string, StationEntry>();
     const stationsByBoard = new Map<string, StationEntry[]>();
     const orbitalCollectors: Array<{ node: InternalSimNode; state: NodeSimState }> = [];
+    const logisticsBonus = getLogisticsBonusMultiplier(this.unlockedTechIds);
 
     for (const node of this.simNodes.values()) {
       if (!node.enabled) continue;
@@ -2311,10 +2488,10 @@ export class FixedTimestepEngine {
       ) {
         const eta = this.boardEta.get(node.boardId) ?? 1;
         const maxDroneCap =
-          state.droneCount * (DRONE_RATE_PER_MIN / 60) * dtSec * eta;
+          state.droneCount * ((DRONE_RATE_PER_MIN * logisticsBonus) / 60) * dtSec * eta;
         const maxVesselCap =
           node.buildingId === 'interstellar_logistics_station'
-            ? state.vesselCount * (VESSEL_RATE_PER_MIN / 60) * dtSec * eta
+            ? state.vesselCount * ((VESSEL_RATE_PER_MIN * logisticsBonus) / 60) * dtSec * eta
             : 0;
         const entry: StationEntry = {
           node,
@@ -3156,9 +3333,13 @@ export class FixedTimestepEngine {
         energy_matrix: 0,
         structure_matrix: 0,
         information_matrix: 0,
+        gravity_matrix: 0,
+        universe_matrix: 0,
       });
 
-    const maxRate = RESEARCH_RATE_PER_LAYER_PER_SEC * node.stackCount * eta * dtSec;
+    const speedMult = BUILDINGS_BY_ID[node.buildingId]?.speedMultiplier ?? 1;
+    const maxRate =
+      RESEARCH_RATE_PER_LAYER_PER_SEC * speedMult * node.stackCount * eta * dtSec;
     let consumed = 0;
 
     for (const ch of MATRIX_RESEARCH_CHANNELS) {
@@ -3199,16 +3380,22 @@ export class FixedTimestepEngine {
 
     const costYellow = tech.cost.structure_matrix ?? 0;
     const costPurple = tech.cost.information_matrix ?? 0;
+    const costGreen = tech.cost.gravity_matrix ?? 0;
+    const costWhite = tech.cost.universe_matrix ?? 0;
     if (
       progress.em_matrix >= tech.cost.em_matrix - 1e-4 &&
       progress.energy_matrix >= tech.cost.energy_matrix - 1e-4 &&
       (progress.structure_matrix ?? 0) >= costYellow - 1e-4 &&
-      (progress.information_matrix ?? 0) >= costPurple - 1e-4
+      (progress.information_matrix ?? 0) >= costPurple - 1e-4 &&
+      (progress.gravity_matrix ?? 0) >= costGreen - 1e-4 &&
+      (progress.universe_matrix ?? 0) >= costWhite - 1e-4
     ) {
       progress.em_matrix = tech.cost.em_matrix;
       progress.energy_matrix = tech.cost.energy_matrix;
       if (costYellow > 0) progress.structure_matrix = costYellow;
       if (costPurple > 0) progress.information_matrix = costPurple;
+      if (costGreen > 0) progress.gravity_matrix = costGreen;
+      if (costWhite > 0) progress.universe_matrix = costWhite;
       if (!this.unlockedTechIds.includes(techId)) {
         this.unlockedTechIds.push(techId);
         this.pendingTechUnlocks.push({ techId, techName: tech.name });
@@ -3219,7 +3406,13 @@ export class FixedTimestepEngine {
 
   private pullMatrixFromStorages(
     boardId: string,
-    itemId: 'em_matrix' | 'energy_matrix' | 'structure_matrix' | 'information_matrix',
+    itemId:
+      | 'em_matrix'
+      | 'energy_matrix'
+      | 'structure_matrix'
+      | 'information_matrix'
+      | 'gravity_matrix'
+      | 'universe_matrix',
     maxTake: number,
   ): number {
     let remaining = maxTake;
@@ -3228,7 +3421,8 @@ export class FixedTimestepEngine {
       if (remaining <= 0.00001) break;
       if (
         candidate.boardId !== boardId ||
-        candidate.buildingId !== 'storage_mk1' ||
+        (candidate.buildingId !== 'storage_mk1' &&
+          candidate.buildingId !== 'storage_mk2') ||
         !candidate.enabled
       ) {
         continue;
@@ -3270,7 +3464,16 @@ export class FixedTimestepEngine {
       case 'landing_pod':
         return this.getBackpackHeadroom(itemId) > 0.001;
       case 'storage_mk1':
+      case 'storage_mk2': {
+        if (tgt.storageSyncMaterials === true && isBuildingMaterial(itemId)) {
+          return (
+            this.getBackpackHeadroom(itemId) +
+              this.getStorageHeadroom(tgt, tgtState, itemId, false) >
+            0.001
+          );
+        }
         return this.getStorageHeadroom(tgt, tgtState, itemId, false) > 0.001;
+      }
       case 'fluid_tank':
         return isFluidItem(itemId) && this.getStorageHeadroom(tgt, tgtState, itemId, false) > 0.001;
       case 'planetary_logistics_station':
@@ -3291,6 +3494,16 @@ export class FixedTimestepEngine {
       }
       case 'mini_fusion_plant': {
         if (itemId !== 'deuteron_fuel_rod') return false;
+        const slot = tgtState.inputs['in-0'];
+        return Boolean(slot && slot.amount < slot.capacity - 0.001);
+      }
+      case 'artificial_star': {
+        if (itemId !== 'antimatter_fuel_rod') return false;
+        const slot = tgtState.inputs['in-0'];
+        return Boolean(slot && slot.amount < slot.capacity - 0.001);
+      }
+      case 'ray_receiver': {
+        if (itemId !== 'graviton_lens') return false;
         const slot = tgtState.inputs['in-0'];
         return Boolean(slot && slot.amount < slot.capacity - 0.001);
       }
@@ -3330,7 +3543,15 @@ export class FixedTimestepEngine {
       case 'landing_pod':
         return this.getBackpackHeadroom(itemId);
       case 'storage_mk1':
+      case 'storage_mk2': {
+        if (tgt.storageSyncMaterials === true && isBuildingMaterial(itemId)) {
+          return (
+            this.getBackpackHeadroom(itemId) +
+            this.getStorageHeadroom(tgt, tgtState, itemId, false)
+          );
+        }
         return this.getStorageHeadroom(tgt, tgtState, itemId, false);
+      }
       case 'fluid_tank':
         if (!isFluidItem(itemId)) return 0;
         return this.getStorageHeadroom(tgt, tgtState, itemId, false);
@@ -3354,6 +3575,16 @@ export class FixedTimestepEngine {
       }
       case 'mini_fusion_plant': {
         if (itemId !== 'deuteron_fuel_rod') return 0;
+        const slot = tgtState.inputs['in-0'];
+        return slot ? Math.max(0, slot.capacity - slot.amount) : 0;
+      }
+      case 'artificial_star': {
+        if (itemId !== 'antimatter_fuel_rod') return 0;
+        const slot = tgtState.inputs['in-0'];
+        return slot ? Math.max(0, slot.capacity - slot.amount) : 0;
+      }
+      case 'ray_receiver': {
+        if (itemId !== 'graviton_lens') return 0;
         const slot = tgtState.inputs['in-0'];
         return slot ? Math.max(0, slot.capacity - slot.amount) : 0;
       }
@@ -3396,10 +3627,27 @@ export class FixedTimestepEngine {
     }
     if (
       tgt.buildingId === 'storage_mk1' ||
+      tgt.buildingId === 'storage_mk2' ||
       tgt.buildingId === 'fluid_tank' ||
       tgt.buildingId === 'planetary_logistics_station' ||
       tgt.buildingId === 'interstellar_logistics_station'
     ) {
+      if (
+        (tgt.buildingId === 'storage_mk1' || tgt.buildingId === 'storage_mk2') &&
+        tgt.storageSyncMaterials === true &&
+        isBuildingMaterial(itemId)
+      ) {
+        const bpHeadroom = this.getBackpackHeadroom(itemId);
+        const toBackpack = Math.min(amount, bpHeadroom);
+        if (toBackpack > 0) {
+          this.warehouse[itemId] = (this.warehouse[itemId] ?? 0) + toBackpack;
+        }
+        const remainder = amount - toBackpack;
+        if (remainder > 0.00001) {
+          tgtState.storage[itemId] = (tgtState.storage[itemId] ?? 0) + remainder;
+        }
+        return;
+      }
       tgtState.storage[itemId] = (tgtState.storage[itemId] ?? 0) + amount;
       return;
     }
@@ -3411,7 +3659,11 @@ export class FixedTimestepEngine {
   }
 
   private computeBufferRatio(node: InternalSimNode, state: NodeSimState): number {
-    if (node.buildingId === 'storage_mk1' || node.buildingId === 'fluid_tank') {
+    if (
+      node.buildingId === 'storage_mk1' ||
+      node.buildingId === 'storage_mk2' ||
+      node.buildingId === 'fluid_tank'
+    ) {
       const totalSlots = this.getStorageTotalSlots(node);
       const usedSlots = calcInventoryUsedSlots(state.storage);
       return Math.min(1, usedSlots / Math.max(1, totalSlots));
@@ -3448,6 +3700,12 @@ export class FixedTimestepEngine {
       return node.enabled ? 1 : 0;
     }
     if (node.buildingId === 'ray_receiver') {
+      if (node.receiverMode === 'photon') {
+        const outSlot = state.outputs['out-0'];
+        return outSlot
+          ? Math.min(1, Math.max(0, outSlot.amount / Math.max(1, outSlot.capacity)))
+          : 0;
+      }
       return Math.min(1, Math.max(0, state.powerKw / RAY_RECEIVER_MAX_OUT_KW));
     }
     const outSlots = Object.values(state.outputs);
@@ -3578,6 +3836,7 @@ export class FixedTimestepEngine {
       const bufferRatio = this.computeBufferRatio(simNode, state);
       const hasStorage =
         node.buildingId === 'storage_mk1' ||
+        node.buildingId === 'storage_mk2' ||
         node.buildingId === 'fluid_tank' ||
         node.buildingId === 'planetary_logistics_station' ||
         node.buildingId === 'interstellar_logistics_station' ||
@@ -3593,7 +3852,9 @@ export class FixedTimestepEngine {
         : undefined;
 
       const isSlotStorage =
-        node.buildingId === 'storage_mk1' || node.buildingId === 'fluid_tank';
+        node.buildingId === 'storage_mk1' ||
+        node.buildingId === 'storage_mk2' ||
+        node.buildingId === 'fluid_tank';
       const storageUsedSlots = isSlotStorage
         ? calcInventoryUsedSlots(state.storage)
         : undefined;
@@ -3712,6 +3973,12 @@ export class FixedTimestepEngine {
         ...(typeof v.information_matrix === 'number'
           ? { information_matrix: Number(v.information_matrix.toFixed(1)) }
           : {}),
+        ...(typeof v.gravity_matrix === 'number'
+          ? { gravity_matrix: Number(v.gravity_matrix.toFixed(1)) }
+          : {}),
+        ...(typeof v.universe_matrix === 'number'
+          ? { universe_matrix: Number(v.universe_matrix.toFixed(1)) }
+          : {}),
       };
     }
 
@@ -3748,6 +4015,8 @@ export class FixedTimestepEngine {
         redRatePerMin: Number(this.smoothedRedRate.toFixed(1)),
         yellowRatePerMin: Number(this.smoothedYellowRate.toFixed(1)),
         purpleRatePerMin: Number(this.smoothedPurpleRate.toFixed(1)),
+        greenRatePerMin: Number(this.smoothedGreenRate.toFixed(1)),
+        whiteRatePerMin: Number(this.smoothedWhiteRate.toFixed(1)),
         logisticsFlights,
         itemRates: this.toItemRatesRecord(this.smoothedGlobalItemRates),
         boardItemRates: this.toItemRatesRecord(
@@ -3830,6 +4099,12 @@ export class FixedTimestepEngine {
           : {}),
         ...(typeof v.information_matrix === 'number' && v.information_matrix > 0
           ? { information_matrix: Number(v.information_matrix.toFixed(3)) }
+          : {}),
+        ...(typeof v.gravity_matrix === 'number' && v.gravity_matrix > 0
+          ? { gravity_matrix: Number(v.gravity_matrix.toFixed(3)) }
+          : {}),
+        ...(typeof v.universe_matrix === 'number' && v.universe_matrix > 0
+          ? { universe_matrix: Number(v.universe_matrix.toFixed(3)) }
           : {}),
       };
     }

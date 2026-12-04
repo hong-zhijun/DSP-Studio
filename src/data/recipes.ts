@@ -37,6 +37,13 @@ export type RecipeId =
   | 'craft_deuteron_fuel_rod'
   | 'craft_dyson_component'
   | 'craft_small_carrier_rocket'
+  | 'craft_titanium_glass'
+  | 'craft_casimir_crystal'
+  | 'craft_plane_filter'
+  | 'craft_quantum_chip'
+  | 'craft_particle_container'
+  | 'craft_graviton_lens'
+  | 'craft_antimatter_fuel_rod'
   | 'refine_plasma'
   | 'refine_xray'
   | 'chem_sulfuric_acid'
@@ -45,10 +52,15 @@ export type RecipeId =
   | 'chem_plastic'
   | 'chem_organic_crystal'
   | 'chem_carbon_nanotube'
+  | 'collider_deuterium'
+  | 'collider_strange_matter'
+  | 'collider_antimatter'
   | 'matrix_blue'
   | 'matrix_red'
   | 'matrix_yellow'
-  | 'matrix_purple';
+  | 'matrix_purple'
+  | 'matrix_green'
+  | 'matrix_white';
 
 export interface RecipeSlot {
   itemId: ItemId;
@@ -60,6 +72,7 @@ export type RecipeFacility =
   | 'assembler'
   | 'oil_refinery'
   | 'chemical_plant'
+  | 'particle_collider'
   | 'matrix_lab';
 
 export interface RecipeDef {
@@ -463,6 +476,95 @@ export const RECIPES_LIST: RecipeDef[] = [
     outputs: [{ itemId: 'small_carrier_rocket', amount: 1 }],
     handCraftable: true,
   },
+  // V3 Assembler recipes (7)
+  {
+    id: 'craft_titanium_glass',
+    name: '钛化玻璃',
+    facility: 'assembler',
+    durationSec: 5.0,
+    inputs: [
+      { itemId: 'glass', amount: 2 },
+      { itemId: 'titanium_ingot', amount: 2 },
+      { itemId: 'water', amount: 2 },
+    ],
+    outputs: [{ itemId: 'titanium_glass', amount: 2 }],
+    handCraftable: true,
+  },
+  {
+    id: 'craft_casimir_crystal',
+    name: '卡西米尔晶体',
+    facility: 'assembler',
+    durationSec: 4.0,
+    inputs: [
+      { itemId: 'organic_crystal', amount: 1 },
+      { itemId: 'graphene', amount: 2 },
+      { itemId: 'hydrogen', amount: 12 },
+    ],
+    outputs: [{ itemId: 'casimir_crystal', amount: 1 }],
+    handCraftable: true,
+  },
+  {
+    id: 'craft_plane_filter',
+    name: '位面过滤器',
+    facility: 'assembler',
+    durationSec: 12.0,
+    inputs: [
+      { itemId: 'casimir_crystal', amount: 1 },
+      { itemId: 'titanium_glass', amount: 2 },
+    ],
+    outputs: [{ itemId: 'plane_filter', amount: 1 }],
+    handCraftable: true,
+  },
+  {
+    id: 'craft_quantum_chip',
+    name: '量子芯片',
+    facility: 'assembler',
+    durationSec: 6.0,
+    inputs: [
+      { itemId: 'processor', amount: 2 },
+      { itemId: 'plane_filter', amount: 2 },
+    ],
+    outputs: [{ itemId: 'quantum_chip', amount: 1 }],
+    handCraftable: true,
+  },
+  {
+    id: 'craft_particle_container',
+    name: '粒子容器',
+    facility: 'assembler',
+    durationSec: 4.0,
+    inputs: [
+      { itemId: 'electromagnetic_turbine', amount: 2 },
+      { itemId: 'copper_ingot', amount: 2 },
+      { itemId: 'graphene', amount: 2 },
+    ],
+    outputs: [{ itemId: 'particle_container', amount: 1 }],
+    handCraftable: true,
+  },
+  {
+    id: 'craft_graviton_lens',
+    name: '引力透镜',
+    facility: 'assembler',
+    durationSec: 6.0,
+    inputs: [
+      { itemId: 'diamond', amount: 4 },
+      { itemId: 'strange_matter', amount: 1 },
+    ],
+    outputs: [{ itemId: 'graviton_lens', amount: 1 }],
+    handCraftable: true,
+  },
+  {
+    id: 'craft_antimatter_fuel_rod',
+    name: '反物质燃料棒',
+    facility: 'assembler',
+    durationSec: 12.0,
+    inputs: [
+      { itemId: 'antimatter', amount: 10 },
+      { itemId: 'particle_container', amount: 1 },
+      { itemId: 'titanium_alloy', amount: 1 },
+    ],
+    outputs: [{ itemId: 'antimatter_fuel_rod', amount: 2 }],
+    handCraftable: false,
+  },
 
   // 3. Oil Refinery (2)
   {
@@ -565,7 +667,43 @@ export const RECIPES_LIST: RecipeDef[] = [
     handCraftable: false,
   },
 
-  // 5. Matrix Lab (4)
+  // 4b. Miniature Particle Collider (3) — all non-hand-craftable
+  {
+    id: 'collider_deuterium',
+    name: '粒子对撞制重氢',
+    facility: 'particle_collider',
+    durationSec: 2.5,
+    inputs: [{ itemId: 'hydrogen', amount: 2 }],
+    outputs: [{ itemId: 'deuterium', amount: 1 }],
+    handCraftable: false,
+  },
+  {
+    id: 'collider_strange_matter',
+    name: '奇异物质合成',
+    facility: 'particle_collider',
+    durationSec: 8.0,
+    inputs: [
+      { itemId: 'particle_container', amount: 2 },
+      { itemId: 'iron_ingot', amount: 2 },
+      { itemId: 'deuterium', amount: 10 },
+    ],
+    outputs: [{ itemId: 'strange_matter', amount: 1 }],
+    handCraftable: false,
+  },
+  {
+    id: 'collider_antimatter',
+    name: '质能裂解 (反物质)',
+    facility: 'particle_collider',
+    durationSec: 2.0,
+    inputs: [{ itemId: 'critical_photon', amount: 2 }],
+    outputs: [
+      { itemId: 'antimatter', amount: 2 },
+      { itemId: 'hydrogen', amount: 2 },
+    ],
+    handCraftable: false,
+  },
+
+  // 5. Matrix Lab (6)
   {
     id: 'matrix_blue',
     name: '电磁矩阵 (蓝糖)',
@@ -610,6 +748,34 @@ export const RECIPES_LIST: RecipeDef[] = [
     ],
     outputs: [{ itemId: 'information_matrix', amount: 1 }],
   },
+  {
+    id: 'matrix_green',
+    name: '引力矩阵 (绿糖)',
+    facility: 'matrix_lab',
+    durationSec: 24.0,
+    inputs: [
+      { itemId: 'graviton_lens', amount: 1 },
+      { itemId: 'quantum_chip', amount: 1 },
+    ],
+    outputs: [{ itemId: 'gravity_matrix', amount: 2 }],
+    handCraftable: false,
+  },
+  {
+    id: 'matrix_white',
+    name: '宇宙矩阵 (白糖)',
+    facility: 'matrix_lab',
+    durationSec: 15.0,
+    inputs: [
+      { itemId: 'em_matrix', amount: 1 },
+      { itemId: 'energy_matrix', amount: 1 },
+      { itemId: 'structure_matrix', amount: 1 },
+      { itemId: 'information_matrix', amount: 1 },
+      { itemId: 'gravity_matrix', amount: 1 },
+      { itemId: 'antimatter', amount: 1 },
+    ],
+    outputs: [{ itemId: 'universe_matrix', amount: 1 }],
+    handCraftable: false,
+  },
 ];
 
 export const RECIPES_BY_ID: Record<RecipeId, RecipeDef> = Object.fromEntries(
@@ -628,8 +794,12 @@ export function getFacilityForBuilding(buildingId: BuildingId): RecipeFacility |
     case 'oil_refinery':
       return 'oil_refinery';
     case 'chemical_plant':
+    case 'chemical_plant_mk2':
       return 'chemical_plant';
+    case 'particle_collider':
+      return 'particle_collider';
     case 'matrix_lab':
+    case 'matrix_lab_mk2':
       return 'matrix_lab';
     default:
       return null;

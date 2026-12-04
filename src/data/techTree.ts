@@ -28,15 +28,25 @@ export type TechId =
   | 'information_matrix_tech'
   | 'gas_giant_harvest'
   | 'plane_hyper_industry'
-  | 'dyson_shell_rocket';
+  | 'dyson_shell_rocket'
+  | 'titanium_glass_casimir'
+  | 'quantum_chemical_chip'
+  | 'particle_collider_strange'
+  | 'gravity_matrix_photon'
+  | 'self_evolving_lab_tech'
+  | 'antimatter_artificial_star'
+  | 'universe_matrix_tech'
+  | 'mission_accomplished';
 
-export type TechTier = 1 | 2 | 3 | 4 | 5 | 6 | 7;
+export type TechTier = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 
 export interface TechCost {
   em_matrix: number;
   energy_matrix: number;
   structure_matrix?: number;
   information_matrix?: number;
+  gravity_matrix?: number;
+  universe_matrix?: number;
 }
 
 export interface TechDef {
@@ -56,6 +66,9 @@ export interface TechDef {
   processorStackCap?: number;
   verticalStackCap?: number;
   miningBonusMultiplier?: number;
+  logisticsBonusMultiplier?: number;
+  unlockReceiverPhoton?: boolean;
+  isVictoryTech?: boolean;
 }
 
 export const TECH_TREE_LIST: TechDef[] = [
@@ -222,7 +235,7 @@ export const TECH_TREE_LIST: TechDef[] = [
     tier: 4,
     name: '极速物流与集装阵列 II',
     code: 'T12',
-    description: '解锁蓝带 Mk.III (1800/m) 及「超级磁场环」；堆叠升至 10 层，加工阵列升至 ×6，矿机采集 +25%。',
+    description: '解锁蓝带 Mk.III (1800/m) 及「超级磁场环」；堆叠升至 10 层，加工阵列升至 ×6，采矿机、抽水站、原油萃取站与轨道采集器产出效率 +25%。',
     prerequisites: ['vertical_logistics_1', 'graphene_mk2'],
     cost: { em_matrix: 1600, energy_matrix: 1200 },
     unlockBuildings: [],
@@ -239,10 +252,10 @@ export const TECH_TREE_LIST: TechDef[] = [
     tier: 5,
     name: '高强度钢材与推进器',
     code: 'T13',
-    description: '解锁钢材冶炼与推进器装配，奠定重型物流塔与无人机工业基础。',
+    description: '解锁钢材冶炼、推进器装配与大型储物仓（60 格/层，2 进 2 出独立过滤），奠定重型仓储与物流工业基础。',
     prerequisites: ['energy_matrix_tech'],
     cost: { em_matrix: 600, energy_matrix: 400 },
-    unlockBuildings: [],
+    unlockBuildings: ['storage_mk2'],
     unlockRecipes: ['smelt_steel', 'craft_thruster'],
   },
   {
@@ -396,7 +409,7 @@ export const TECH_TREE_LIST: TechDef[] = [
     tier: 7,
     name: '位面超工业与极速集装 III',
     code: 'T23',
-    description: '解锁大型采矿机、位面熔炉 (2.0x) 与制造台 Mk.III (1.5x)；背包升至 48 格，加工阵列 ×12，堆叠 15 层，采矿 1.5x。',
+    description: '解锁大型采矿机、位面熔炉 (2.0x) 与制造台 Mk.III (1.5x)；背包升至 48 格，加工阵列 ×12，堆叠 15 层，采矿机、抽水站、原油萃取站与轨道采集器产出 1.5x。',
     prerequisites: ['information_matrix_tech', 'hyper_logistics_2'],
     cost: {
       em_matrix: 2600,
@@ -435,6 +448,162 @@ export const TECH_TREE_LIST: TechDef[] = [
       'craft_dyson_component',
       'craft_small_carrier_rocket',
     ],
+  },
+  // V3 Endgame Techs (T25 ~ T32, Tier 8 ~ 9)
+  {
+    id: 'titanium_glass_casimir',
+    order: 25,
+    tier: 8,
+    name: '钛化玻璃与卡西米尔晶体',
+    code: 'T25',
+    description: '解锁钛化玻璃与卡西米尔晶体配方，开启量子光学与高阶材料加工链路。',
+    prerequisites: ['titanium_alloy_fluid', 'information_matrix_tech'],
+    cost: {
+      em_matrix: 2800,
+      energy_matrix: 2200,
+      structure_matrix: 2000,
+      information_matrix: 1400,
+    },
+    unlockBuildings: [],
+    unlockRecipes: ['craft_titanium_glass', 'craft_casimir_crystal'],
+  },
+  {
+    id: 'quantum_chemical_chip',
+    order: 26,
+    tier: 8,
+    name: '位面过滤、量子芯片与量子化工',
+    code: 'T26',
+    description: '解锁量子化工厂 (2.0x) 及位面过滤器、量子芯片核心量子计算组件配方。',
+    prerequisites: ['titanium_glass_casimir', 'plane_hyper_industry'],
+    cost: {
+      em_matrix: 3200,
+      energy_matrix: 2600,
+      structure_matrix: 2400,
+      information_matrix: 1800,
+    },
+    unlockBuildings: ['chemical_plant_mk2'],
+    unlockRecipes: ['craft_plane_filter', 'craft_quantum_chip'],
+  },
+  {
+    id: 'particle_collider_strange',
+    order: 27,
+    tier: 8,
+    name: '高能粒子对撞与奇异物质',
+    code: 'T27',
+    description: '解锁微型粒子对撞机及粒子容器、对撞制重氢、奇异物质合成配方。',
+    prerequisites: ['deuterium_fusion', 'information_matrix_tech'],
+    cost: {
+      em_matrix: 3600,
+      energy_matrix: 3000,
+      structure_matrix: 2800,
+      information_matrix: 2200,
+    },
+    unlockBuildings: ['particle_collider'],
+    unlockRecipes: [
+      'craft_particle_container',
+      'collider_deuterium',
+      'collider_strange_matter',
+    ],
+  },
+  {
+    id: 'gravity_matrix_photon',
+    order: 28,
+    tier: 8,
+    name: '引力矩阵与狄拉克逆变',
+    code: 'T28',
+    description: '解锁引力透镜、引力矩阵（绿糖）并开放射线接收站临界光子生成模式与透镜翻倍催化。',
+    prerequisites: [
+      'quantum_chemical_chip',
+      'particle_collider_strange',
+      'dyson_shell_rocket',
+    ],
+    cost: {
+      em_matrix: 4000,
+      energy_matrix: 3400,
+      structure_matrix: 3000,
+      information_matrix: 2600,
+    },
+    unlockBuildings: [],
+    unlockRecipes: ['craft_graviton_lens', 'matrix_green'],
+    unlockReceiverPhoton: true,
+  },
+  {
+    id: 'self_evolving_lab_tech',
+    order: 29,
+    tier: 9,
+    name: '自演化算力矩阵与超限集装',
+    code: 'T29',
+    description: '解锁自演化研究站 (2.5x)；背包扩容至 64 格，加工阵列 ×16，垂直堆叠 20 层，采集效率 2.0x。',
+    prerequisites: ['gravity_matrix_photon'],
+    cost: {
+      em_matrix: 3600,
+      energy_matrix: 3000,
+      structure_matrix: 2800,
+      information_matrix: 2400,
+      gravity_matrix: 1200,
+    },
+    unlockBuildings: ['matrix_lab_mk2'],
+    unlockRecipes: [],
+    backpackSlotCap: 64,
+    processorStackCap: 16,
+    verticalStackCap: 20,
+    miningBonusMultiplier: 2.0,
+  },
+  {
+    id: 'antimatter_artificial_star',
+    order: 30,
+    tier: 9,
+    name: '质能对撞与人造恒星',
+    code: 'T30',
+    description: '解锁人造恒星 (+72 MW) 及临界光子裂解反物质、反物质燃料棒终极能源产线。',
+    prerequisites: ['gravity_matrix_photon'],
+    cost: {
+      em_matrix: 4200,
+      energy_matrix: 3600,
+      structure_matrix: 3200,
+      information_matrix: 2800,
+      gravity_matrix: 1800,
+    },
+    unlockBuildings: ['artificial_star'],
+    unlockRecipes: ['collider_antimatter', 'craft_antimatter_fuel_rod'],
+  },
+  {
+    id: 'universe_matrix_tech',
+    order: 31,
+    tier: 9,
+    name: '宇宙矩阵 (白糖)',
+    code: 'T31',
+    description: '解锁终极宇宙矩阵（白糖）六合一大成配方；行星无人机与星际运输船运力提升至 1.5x。',
+    prerequisites: ['self_evolving_lab_tech', 'antimatter_artificial_star'],
+    cost: {
+      em_matrix: 5000,
+      energy_matrix: 4200,
+      structure_matrix: 3800,
+      information_matrix: 3400,
+      gravity_matrix: 2400,
+    },
+    unlockBuildings: [],
+    unlockRecipes: ['matrix_white'],
+    logisticsBonusMultiplier: 1.5,
+  },
+  {
+    id: 'mission_accomplished',
+    order: 32,
+    tier: 9,
+    name: '宇宙探索 · 任务完成！',
+    code: 'T32',
+    description: '上传 4000 枚宇宙矩阵点亮主脑终极任务通关！全局采集效率升至 2.5x，无人机与运输船运力升至 2.0x。',
+    prerequisites: ['universe_matrix_tech'],
+    cost: {
+      em_matrix: 0,
+      energy_matrix: 0,
+      universe_matrix: 4000,
+    },
+    unlockBuildings: [],
+    unlockRecipes: [],
+    miningBonusMultiplier: 2.5,
+    logisticsBonusMultiplier: 2.0,
+    isVictoryTech: true,
   },
 ];
 
@@ -525,6 +694,31 @@ export function getMiningBonusMultiplier(unlockedTechIds: readonly TechId[]): nu
     }
   }
   return bonus;
+}
+
+export function getLogisticsBonusMultiplier(
+  unlockedTechIds: readonly TechId[],
+): number {
+  let bonus = 1;
+  for (const techId of unlockedTechIds) {
+    const m = TECH_BY_ID[techId]?.logisticsBonusMultiplier;
+    if (m && m > bonus) {
+      bonus = m;
+    }
+  }
+  return bonus;
+}
+
+export function isReceiverPhotonUnlocked(
+  unlockedTechIds: readonly TechId[],
+): boolean {
+  return unlockedTechIds.some((id) => TECH_BY_ID[id]?.unlockReceiverPhoton === true);
+}
+
+export function isVictoryUnlocked(
+  unlockedTechIds: readonly TechId[],
+): boolean {
+  return unlockedTechIds.some((id) => TECH_BY_ID[id]?.isVictoryTech === true);
 }
 
 export function getMaxUnlockedPlanetSlot(

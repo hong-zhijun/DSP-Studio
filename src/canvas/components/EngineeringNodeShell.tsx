@@ -81,6 +81,7 @@ export function getBuildingSizeTier(buildingId: BuildingId): NodeSizeTier {
     case 'ore_vein':
       return 'sm';
     case 'storage_mk1':
+    case 'storage_mk2':
     case 'fluid_tank':
     case 'miner_mk1':
     case 'miner_mk2':
@@ -89,6 +90,7 @@ export function getBuildingSizeTier(buildingId: BuildingId): NodeSizeTier {
     case 'orbital_collector':
     case 'thermal_power_plant':
     case 'mini_fusion_plant':
+    case 'artificial_star':
     case 'energy_exchanger':
     case 'em_rail_ejector':
     case 'ray_receiver':
@@ -103,9 +105,12 @@ export function getBuildingSizeTier(buildingId: BuildingId): NodeSizeTier {
     case 'assembler_mk3':
     case 'fractionator':
     case 'matrix_lab':
+    case 'matrix_lab_mk2':
       return 'lg';
     case 'oil_refinery':
     case 'chemical_plant':
+    case 'chemical_plant_mk2':
+    case 'particle_collider':
     case 'planetary_logistics_station':
     case 'interstellar_logistics_station':
     case 'blueprint_module':

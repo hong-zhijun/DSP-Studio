@@ -5,12 +5,22 @@ import {
   computeBeltSegmentsFromLength,
   computeBeltTransitionDelta,
 } from '@/data/belts';
-import { BUILDINGS_BY_ID, BUILDINGS_LIST } from '@/data/buildings';
+import {
+  BUILDING_UPGRADE_CHAINS,
+  BUILDINGS_BY_ID,
+  BUILDINGS_LIST,
+  computeBuildingTransitionDelta,
+  getBuildingUpgradeChain,
+  getNextBuildingTier,
+  getPrevBuildingTier,
+} from '@/data/buildings';
 import {
   BACKPACK_SLOT_LIMIT,
   BUILDING_MATERIAL_IDS,
   ITEMS_LIST,
   SOLID_ORE_IDS,
+  STORAGE_MK2_SLOTS_PER_STACK,
+  getStorageSlotsPerStack,
 } from '@/data/items';
 import { getNodePorts, validateConnection } from '@/data/ports';
 import { RECIPES_LIST, getFacilityForBuilding } from '@/data/recipes';
@@ -25,9 +35,14 @@ import {
   ensureUnlockedPlanetBoards,
 } from '@/data/starterPlanet';
 import {
+  TECH_BY_ID,
   TECH_TREE_LIST,
   getBackpackSlotLimit,
+  getLogisticsBonusMultiplier,
   getMaxUnlockedPlanetSlot,
+  getMiningBonusMultiplier,
+  isReceiverPhotonUnlocked,
+  isVictoryUnlocked,
   type TechId,
 } from '@/data/techTree';
 import type { BlueprintModuleSpec } from '@/types';
@@ -1005,9 +1020,9 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
 describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () => {
   const allTechs: TechId[] = TECH_TREE_LIST.map((t) => t.id);
 
-  it('defines complete V2 data tables (56 items, 12 new buildings, 26 new recipes, 24 techs, 4 planets)', () => {
-    expect(ITEMS_LIST.length).toBe(56);
-    expect(BUILDING_MATERIAL_IDS.length).toBe(13);
+  it('defines complete V2/V3 data tables (68 items, 38 buildings, 59 recipes, 32 techs, 4 planets)', () => {
+    expect(ITEMS_LIST.length).toBe(68);
+    expect(BUILDING_MATERIAL_IDS.length).toBe(16);
     expect(SOLID_ORE_IDS).toEqual(
       expect.arrayContaining([
         'silicon_ore',
@@ -1017,17 +1032,22 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
       ]),
     );
 
-    // 21 V1 buildings + 12 V2 buildings = 33
-    expect(BUILDINGS_LIST.length).toBe(33);
+    // 21 V1 buildings + 12 V2 buildings + 5 V3 buildings = 38
+    expect(BUILDINGS_LIST.length).toBe(38);
     expect(BUILDINGS_BY_ID.plane_smelter.speedMultiplier).toBe(2);
     expect(BUILDINGS_BY_ID.assembler_mk3.speedMultiplier).toBe(1.5);
+    expect(BUILDINGS_BY_ID.chemical_plant_mk2.speedMultiplier).toBe(2);
+    expect(BUILDINGS_BY_ID.matrix_lab_mk2.speedMultiplier).toBe(2.5);
     expect(getFacilityForBuilding('plane_smelter')).toBe('arc_smelter');
     expect(getFacilityForBuilding('assembler_mk3')).toBe('assembler');
+    expect(getFacilityForBuilding('chemical_plant_mk2')).toBe('chemical_plant');
+    expect(getFacilityForBuilding('particle_collider')).toBe('particle_collider');
+    expect(getFacilityForBuilding('matrix_lab_mk2')).toBe('matrix_lab');
 
-    // 21 V1 recipes + 26 V2 recipes = 47
-    expect(RECIPES_LIST.length).toBe(47);
-    // 12 V1 techs + 12 V2 techs = 24
-    expect(TECH_TREE_LIST.length).toBe(24);
+    // 21 V1 recipes + 26 V2 recipes + 12 V3 recipes = 59
+    expect(RECIPES_LIST.length).toBe(59);
+    // 12 V1 techs + 12 V2 techs + 8 V3 techs = 32
+    expect(TECH_TREE_LIST.length).toBe(32);
 
     expect(getMaxUnlockedPlanetSlot(['basic_industry'])).toBe(1);
     expect(getMaxUnlockedPlanetSlot(['basic_industry', 'planetary_exploration_1'])).toBe(2);
@@ -1109,6 +1129,8 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
       'energy_matrix',
       'structure_matrix',
       'information_matrix',
+      'gravity_matrix',
+      'universe_matrix',
     ]);
   });
 
@@ -1425,7 +1447,7 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
 
   it('unlocks 4-color Tier-7 technology, launches rockets for permanent Dyson shell, persists V2 state, and tracks itemRates + backpack discard', () => {
     const preT23Techs: TechId[] = TECH_TREE_LIST.filter(
-      (t) => t.id !== 'plane_hyper_industry',
+      (t) => t.tier <= 7 && t.id !== 'plane_hyper_industry',
     ).map((t) => t.id);
 
     const graph: EngineGraphSnapshot = {
@@ -1513,5 +1535,431 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
     const cellBefore = restored.getDysonCellSails();
     for (let i = 0; i < 3600; i++) restored.stepOnce(1 / 60);
     expect(restored.getDysonCellSails()).toBeCloseTo(cellBefore, 5);
+  });
+});
+
+describe('FixedTimestepEngine (DSP-Studio V3 Endgame & Upgrade Chains)', () => {
+  const allTechs: TechId[] = TECH_TREE_LIST.map((t) => t.id);
+
+  it('supports storage_mk2 60-slot capacity, dual portOutFilters isolation, storageSyncMaterials, and backpack transfer', () => {
+    expect(STORAGE_MK2_SLOTS_PER_STACK).toBe(60);
+    expect(getStorageSlotsPerStack('storage_mk2')).toBe(60);
+    expect(getStorageSlotsPerStack('fluid_tank')).toBe(50);
+    expect(getStorageSlotsPerStack('storage_mk1')).toBe(20);
+    expect(TECH_BY_ID.steel_thruster.unlockBuildings).toContain('storage_mk2');
+
+    const ports = getNodePorts({
+      buildingId: 'storage_mk2',
+      label: '大型储物仓',
+      enabled: true,
+      stackCount: 1,
+      portOutFilters: { 'out-0': 'iron_ingot', 'out-1': 'copper_ingot' },
+    });
+    expect(ports.inputs.map((p) => p.id)).toEqual(['in-0', 'in-1']);
+    expect(ports.outputs.map((p) => ({ id: p.id, itemId: p.itemId }))).toEqual([
+      { id: 'out-0', itemId: 'iron_ingot' },
+      { id: 'out-1', itemId: 'copper_ingot' },
+    ]);
+
+    const graph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        {
+          id: 'st2',
+          boardId: 'b1',
+          buildingId: 'storage_mk2',
+          enabled: true,
+          stackCount: 1,
+          portOutFilters: { 'out-0': 'iron_ingot', 'out-1': 'copper_ingot' },
+        },
+        { id: 'dst-fe', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+        { id: 'dst-cu', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+        {
+          id: 'src-tgl',
+          boardId: 'b1',
+          buildingId: 'storage_mk1',
+          enabled: true,
+          stackCount: 1,
+          storageOutFilter: 'titanium_glass',
+        },
+        {
+          id: 'st2-sync',
+          boardId: 'b1',
+          buildingId: 'storage_mk2',
+          enabled: true,
+          stackCount: 1,
+          storageSyncMaterials: true,
+        },
+      ],
+      edges: [
+        { id: 'e-fe', boardId: 'b1', source: 'st2', sourceHandle: 'out-0', target: 'dst-fe', targetHandle: 'in-0', beltTier: 1 },
+        { id: 'e-cu', boardId: 'b1', source: 'st2', sourceHandle: 'out-1', target: 'dst-cu', targetHandle: 'in-0', beltTier: 1 },
+        { id: 'e-sync', boardId: 'b1', source: 'src-tgl', sourceHandle: 'out-0', target: 'st2-sync', targetHandle: 'in-0', beltTier: 1 },
+      ],
+    };
+
+    const engine = new FixedTimestepEngine({ tickRateHz: 60 });
+    engine.initFromSnapshot(
+      graph,
+      makeEngineState({
+        unlockedTechIds: allTechs,
+        nodeStates: {
+          st2: { inputs: {}, outputs: {}, storage: { iron_ingot: 150, copper_ingot: 150 } },
+          'src-tgl': { inputs: {}, outputs: {}, storage: { titanium_glass: 20 } },
+        },
+      }),
+      1,
+    );
+
+    const initTel = engine.getTelemetrySnapshot();
+    expect(initTel.nodes.st2.storageSlotLimit).toBe(60);
+    expect(initTel.nodes.st2.storageUsedSlots).toBe(4); // 2 slots iron + 2 slots copper
+
+    // Run 10 seconds (600 ticks)
+    for (let i = 0; i < 600; i++) engine.stepOnce(1 / 60);
+
+    const tel = engine.getTelemetrySnapshot();
+    const feSummary = tel.nodes['dst-fe'].storageSummary ?? [];
+    const cuSummary = tel.nodes['dst-cu'].storageSummary ?? [];
+    // Dual outputs must never cross-contaminate
+    expect(feSummary.find((s) => s.itemId === 'iron_ingot')?.amount ?? 0).toBeGreaterThan(50);
+    expect(feSummary.find((s) => s.itemId === 'copper_ingot')).toBeUndefined();
+    expect(cuSummary.find((s) => s.itemId === 'copper_ingot')?.amount ?? 0).toBeGreaterThan(50);
+    expect(cuSummary.find((s) => s.itemId === 'iron_ingot')).toBeUndefined();
+
+    // storageSyncMaterials routes incoming building material (titanium_glass) into backpack/materials
+    expect(engine.getMaterials().titanium_glass).toBeGreaterThanOrEqual(19);
+
+    // Backpack <-> storage_mk2 transfers work cleanly
+    const taken = engine.transferStorageToBackpack('st2', 'iron_ingot', 25);
+    expect(taken).toBe(25);
+    const putBack = engine.transferBackpackToStorage('st2', 'iron_ingot', 10);
+    expect(putBack).toBe(10);
+  });
+
+  it('runs chemical_plant_mk2 at 2.0x speed and triggers dual-output BLOCKED backpressure on particle_collider', () => {
+    const graph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        { id: 'sun', boardId: 'b1', buildingId: 'artificial_star', enabled: true, stackCount: 1 },
+        { id: 'ch1', boardId: 'b1', buildingId: 'chemical_plant', enabled: true, stackCount: 1, recipeId: 'chem_graphene' },
+        { id: 'ch2', boardId: 'b1', buildingId: 'chemical_plant_mk2', enabled: true, stackCount: 1, recipeId: 'chem_graphene' },
+        { id: 'str-ch1', boardId: 'b1', buildingId: 'storage_mk2', enabled: true, stackCount: 1 },
+        { id: 'str-ch2', boardId: 'b1', buildingId: 'storage_mk2', enabled: true, stackCount: 1 },
+        { id: 'col', boardId: 'b1', buildingId: 'particle_collider', enabled: true, stackCount: 1, recipeId: 'collider_antimatter' },
+        { id: 'src-cph', boardId: 'b1', buildingId: 'storage_mk2', enabled: true, stackCount: 1, portOutFilters: { 'out-0': 'critical_photon' } },
+        { id: 'str-ant', boardId: 'b1', buildingId: 'storage_mk2', enabled: true, stackCount: 1 },
+      ],
+      edges: [
+        { id: 'e-ch1-out', boardId: 'b1', source: 'ch1', sourceHandle: 'out-0', target: 'str-ch1', targetHandle: 'in-0', beltTier: 2 },
+        { id: 'e-ch2-out', boardId: 'b1', source: 'ch2', sourceHandle: 'out-0', target: 'str-ch2', targetHandle: 'in-0', beltTier: 2 },
+        { id: 'e-cph-col', boardId: 'b1', source: 'src-cph', sourceHandle: 'out-0', target: 'col', targetHandle: 'in-0', beltTier: 2 },
+        { id: 'e-col-ant', boardId: 'b1', source: 'col', sourceHandle: 'out-0', target: 'str-ant', targetHandle: 'in-0', beltTier: 2 },
+      ],
+    };
+
+    const engine = new FixedTimestepEngine({ tickRateHz: 60 });
+    engine.initFromSnapshot(
+      graph,
+      makeEngineState({
+        unlockedTechIds: allTechs,
+        nodeStates: {
+          sun: { inputs: { 'in-0': { itemId: 'antimatter_fuel_rod', amount: 10 } }, outputs: {} },
+          ch1: {
+            inputs: {
+              'in-0': { itemId: 'sulfuric_acid', amount: 12 },
+              'in-1': { itemId: 'energetic_graphite', amount: 24 },
+            },
+            outputs: {},
+          },
+          ch2: {
+            inputs: {
+              'in-0': { itemId: 'sulfuric_acid', amount: 24 },
+              'in-1': { itemId: 'energetic_graphite', amount: 48 },
+            },
+            outputs: {},
+          },
+          'src-cph': { inputs: {}, outputs: {}, storage: { critical_photon: 200 } },
+        },
+      }),
+      1,
+    );
+
+    // Run 10 seconds (600 ticks): ch1 ~40/m graphene, ch2 ~80/m graphene (2.0x)
+    // collider_antimatter: 2s -> 2 antimatter + 2 hydrogen => 60/min hydrogen; out-1 cap=16 fills in ~16s -> run 22s total
+    for (let i = 0; i < 600; i++) engine.stepOnce(1 / 60);
+    const mid = engine.getTelemetrySnapshot();
+    expect(mid.nodes.ch1.status).toBe('RUN');
+    expect(mid.nodes.ch2.status).toBe('RUN');
+    expect(mid.nodes.ch2.powerKw).toBeCloseTo(-2160, 0);
+    expect(mid.nodes.ch2.throughputPerMin).toBeGreaterThan(mid.nodes.ch1.throughputPerMin * 1.8);
+    expect(mid.nodes.ch2.throughputPerMin).toBeCloseTo(80, -1);
+
+    // Run another 15 seconds (900 ticks): hydrogen out-1 on particle_collider hits capacity -> BLOCKED!
+    for (let i = 0; i < 900; i++) engine.stepOnce(1 / 60);
+    const blocked = engine.getTelemetrySnapshot();
+    expect(blocked.nodes.col.status).toBe('BLOCKED');
+
+    // Attach fluid_tank to particle_collider out-1 to drain hydrogen -> recovers to RUN!
+    engine.patchGraph(
+      'b1',
+      [
+        ...graph.nodes,
+        { id: 'tnk-h2', boardId: 'b1', buildingId: 'fluid_tank', enabled: true, stackCount: 1 },
+      ],
+      [
+        ...graph.edges,
+        { id: 'e-col-h2', boardId: 'b1', source: 'col', sourceHandle: 'out-1', target: 'tnk-h2', targetHandle: 'in-0', beltTier: 2 },
+      ],
+    );
+
+    for (let i = 0; i < 300; i++) engine.stepOnce(1 / 60);
+    const recovered = engine.getTelemetrySnapshot();
+    expect(recovered.nodes.col.status).toBe('RUN');
+    expect(recovered.nodes['tnk-h2'].storageSummary?.find((s) => s.itemId === 'hydrogen')?.amount ?? 0).toBeGreaterThan(10);
+    expect(recovered.nodes['str-ant'].storageSummary?.find((s) => s.itemId === 'antimatter')?.amount ?? 0).toBeGreaterThan(15);
+  });
+
+  it('supports ray_receiver photon mode critical_photon generation and graviton_lens 2.0x boost without starving without lenses', () => {
+    expect(isReceiverPhotonUnlocked(['basic_industry'])).toBe(false);
+    expect(isReceiverPhotonUnlocked(['basic_industry', 'gravity_matrix_photon'])).toBe(true);
+
+    // Verify ports for both modes
+    const powerPorts = getNodePorts({
+      buildingId: 'ray_receiver',
+      label: '射线接收站',
+      enabled: true,
+      stackCount: 1,
+      receiverMode: 'power',
+    });
+    expect(powerPorts.inputs[0]?.itemId).toBe('graviton_lens');
+    expect(powerPorts.outputs).toHaveLength(0);
+
+    const photonPorts = getNodePorts({
+      buildingId: 'ray_receiver',
+      label: '射线接收站',
+      enabled: true,
+      stackCount: 1,
+      receiverMode: 'photon',
+    });
+    expect(photonPorts.inputs[0]?.itemId).toBe('graviton_lens');
+    expect(photonPorts.outputs[0]?.itemId).toBe('critical_photon');
+
+    const graph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        { id: 'ray-p-base', boardId: 'b1', buildingId: 'ray_receiver', enabled: true, stackCount: 1, receiverMode: 'photon' },
+        { id: 'ray-p-lens', boardId: 'b1', buildingId: 'ray_receiver', enabled: true, stackCount: 1, receiverMode: 'photon' },
+        { id: 'ray-e-base', boardId: 'b1', buildingId: 'ray_receiver', enabled: true, stackCount: 1, receiverMode: 'power' },
+        { id: 'ray-e-lens', boardId: 'b1', buildingId: 'ray_receiver', enabled: true, stackCount: 1, receiverMode: 'power' },
+        { id: 'str-p-base', boardId: 'b1', buildingId: 'storage_mk2', enabled: true, stackCount: 1 },
+        { id: 'str-p-lens', boardId: 'b1', buildingId: 'storage_mk2', enabled: true, stackCount: 1 },
+      ],
+      edges: [
+        { id: 'e-pb', boardId: 'b1', source: 'ray-p-base', sourceHandle: 'out-0', target: 'str-p-base', targetHandle: 'in-0', beltTier: 1 },
+        { id: 'e-pl', boardId: 'b1', source: 'ray-p-lens', sourceHandle: 'out-0', target: 'str-p-lens', targetHandle: 'in-0', beltTier: 1 },
+      ],
+    };
+
+    const engine = new FixedTimestepEngine({ tickRateHz: 60 });
+    engine.initFromSnapshot(
+      graph,
+      makeEngineState({
+        unlockedTechIds: allTechs,
+        // 4000 structure points = 384 MW permanent Dyson power (ample for all 4 receivers: 60 + 120 + 18.75 + 37.5 = 236.25 MW)
+        dysonStructurePoints: 4000,
+        nodeStates: {
+          'ray-p-lens': { inputs: { 'in-0': { itemId: 'graviton_lens', amount: 2 } }, outputs: {} },
+          'ray-e-lens': { inputs: { 'in-0': { itemId: 'graviton_lens', amount: 2 } }, outputs: {} },
+        },
+      }),
+      1,
+    );
+
+    // Run 60 seconds (3600 ticks)
+    for (let i = 0; i < 3600; i++) engine.stepOnce(1 / 60);
+
+    const tel = engine.getTelemetrySnapshot();
+    // Base photon receiver works at 1x (6/min) with zero lenses and NEVER reports STARVED
+    expect(tel.nodes['ray-p-base'].status).toBe('RUN');
+    expect(tel.nodes['ray-p-base'].powerKw).toBe(0);
+    expect(tel.nodes['ray-p-base'].throughputPerMin).toBeCloseTo(6, 0);
+    const basePhotons =
+      (tel.nodes['str-p-base'].storageSummary?.find((s) => s.itemId === 'critical_photon')?.amount ?? 0) +
+      (tel.nodes['ray-p-base'].outputBuffers[0]?.amount ?? 0);
+    expect(basePhotons).toBeCloseTo(6, 0);
+
+    // Lens-boosted photon receiver produces 2.0x (12/min) and consumes ~0.10 lens/min
+    expect(tel.nodes['ray-p-lens'].status).toBe('RUN');
+    expect(tel.nodes['ray-p-lens'].powerKw).toBe(0);
+    expect(tel.nodes['ray-p-lens'].throughputPerMin).toBeCloseTo(12, 0);
+    const boostedPhotons =
+      (tel.nodes['str-p-lens'].storageSummary?.find((s) => s.itemId === 'critical_photon')?.amount ?? 0) +
+      (tel.nodes['ray-p-lens'].outputBuffers[0]?.amount ?? 0);
+    expect(boostedPhotons).toBeCloseTo(12, 0);
+    expect(tel.nodes['ray-p-lens'].inputBuffers[0]?.amount ?? 2).toBeCloseTo(1.9, 1);
+
+    // Power mode: base +15 MW, lens-boosted +30 MW
+    expect(tel.nodes['ray-e-base'].status).toBe('RUN');
+    expect(tel.nodes['ray-e-base'].powerKw).toBeCloseTo(15000, 0);
+    expect(tel.nodes['ray-e-lens'].status).toBe('RUN');
+    expect(tel.nodes['ray-e-lens'].powerKw).toBeCloseTo(30000, 0);
+    expect(tel.global.rayReceivedKw).toBeCloseTo(45000, 0);
+  });
+
+  it('generates +72.0 MW cleanly in artificial_star while burning 1.0/min antimatter_fuel_rod', () => {
+    const graph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        { id: 'sun', boardId: 'b1', buildingId: 'artificial_star', enabled: true, stackCount: 1 },
+        // 6 particle colliders = 6 * 12 MW = 72 MW exact load
+        { id: 'col1', boardId: 'b1', buildingId: 'particle_collider', enabled: true, stackCount: 6, recipeId: 'collider_deuterium' },
+      ],
+      edges: [],
+    };
+
+    const engine = new FixedTimestepEngine({ tickRateHz: 60 });
+    engine.initFromSnapshot(
+      graph,
+      makeEngineState({
+        unlockedTechIds: allTechs,
+        nodeStates: {
+          sun: { inputs: { 'in-0': { itemId: 'antimatter_fuel_rod', amount: 2 } }, outputs: {} },
+        },
+      }),
+      1,
+    );
+
+    // Run 60 seconds (3600 ticks): consumes 1.0 rod, outputs +72000 kW, satisfaction = 1.0
+    for (let i = 0; i < 3600; i++) engine.stepOnce(1 / 60);
+    const mid = engine.getTelemetrySnapshot();
+    expect(mid.nodes.sun.status).toBe('RUN');
+    expect(mid.nodes.sun.powerKw).toBeCloseTo(72000, 0);
+    expect(mid.global.powerGenKw).toBeCloseTo(72000, 0);
+    expect(mid.global.powerSatisfaction).toBe(1);
+    expect(mid.nodes.sun.inputBuffers[0]?.amount).toBeCloseTo(1, 1);
+    expect(mid.global.itemRates.antimatter_fuel_rod?.consPerMin).toBeCloseTo(1.0, 1);
+
+    // Run another 70 seconds: fuel depletes -> STARVED and 0 kW
+    for (let i = 0; i < 4200; i++) engine.stepOnce(1 / 60);
+    const depleted = engine.getTelemetrySnapshot();
+    expect(depleted.nodes.sun.status).toBe('STARVED');
+    expect(depleted.nodes.sun.powerKw).toBe(0);
+  });
+
+  it('crafts green/white matrices in matrix_lab_mk2 (2.5x) and unlocks T32 mission_accomplished victory tech', () => {
+    const preVictoryTechs: TechId[] = TECH_TREE_LIST.filter(
+      (t) => t.id !== 'mission_accomplished',
+    ).map((t) => t.id);
+
+    expect(isVictoryUnlocked(preVictoryTechs)).toBe(false);
+    expect(getLogisticsBonusMultiplier(preVictoryTechs)).toBe(1.5);
+    expect(getMiningBonusMultiplier(preVictoryTechs)).toBe(2.0);
+    expect(getBackpackSlotLimit(preVictoryTechs)).toBe(64);
+
+    const graph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        { id: 'sun', boardId: 'b1', buildingId: 'artificial_star', enabled: true, stackCount: 1 },
+        { id: 'lab-grn', boardId: 'b1', buildingId: 'matrix_lab_mk2', enabled: true, stackCount: 1, labMode: 'craft', recipeId: 'matrix_green' },
+        { id: 'lab-wht', boardId: 'b1', buildingId: 'matrix_lab_mk2', enabled: true, stackCount: 1, labMode: 'craft', recipeId: 'matrix_white' },
+        { id: 'lab-res', boardId: 'b1', buildingId: 'matrix_lab_mk2', enabled: true, stackCount: 4, labMode: 'research' },
+        { id: 'st2-wht', boardId: 'b1', buildingId: 'storage_mk2', enabled: true, stackCount: 1 },
+      ],
+      edges: [],
+    };
+
+    const engine = new FixedTimestepEngine({ tickRateHz: 60 });
+    engine.initFromSnapshot(
+      graph,
+      makeEngineState({
+        unlockedTechIds: preVictoryTechs,
+        activeTechId: 'mission_accomplished',
+        techProgress: {
+          mission_accomplished: {
+            em_matrix: 0,
+            energy_matrix: 0,
+            universe_matrix: 3975,
+          },
+        },
+        nodeStates: {
+          sun: { inputs: { 'in-0': { itemId: 'antimatter_fuel_rod', amount: 10 } }, outputs: {} },
+          'lab-grn': {
+            inputs: {
+              'in-0': { itemId: 'graviton_lens', amount: 15 },
+              'in-1': { itemId: 'quantum_chip', amount: 15 },
+            },
+            outputs: {},
+          },
+          'lab-wht': {
+            inputs: {
+              'in-0': { itemId: 'em_matrix', amount: 15 },
+              'in-1': { itemId: 'energy_matrix', amount: 15 },
+              'in-2': { itemId: 'structure_matrix', amount: 15 },
+              'in-3': { itemId: 'information_matrix', amount: 15 },
+              'in-4': { itemId: 'gravity_matrix', amount: 15 },
+              'in-5': { itemId: 'antimatter', amount: 15 },
+            },
+            outputs: {},
+          },
+          'st2-wht': { inputs: {}, outputs: {}, storage: { universe_matrix: 40 } },
+        },
+      }),
+      1,
+    );
+
+    // 4-layer matrix_lab_mk2 researches at 4 * 20 * 2.5 = 200/min -> 25 white matrices takes 7.5s (450 ticks)
+    for (let i = 0; i < 600; i++) engine.stepOnce(1 / 60);
+
+    const notices = engine.drainTechUnlockNotices();
+    expect(notices.some((n) => n.techId === 'mission_accomplished')).toBe(true);
+    expect(isVictoryUnlocked(engine.getUnlockedTechIds())).toBe(true);
+    expect(getMiningBonusMultiplier(engine.getUnlockedTechIds())).toBe(2.5);
+    expect(getLogisticsBonusMultiplier(engine.getUnlockedTechIds())).toBe(2.0);
+
+    const tel = engine.getTelemetrySnapshot();
+    // matrix_green: 24s -> 2 green * 2.5x = 12.5/min
+    expect(tel.global.greenRatePerMin).toBeCloseTo(12.5, 0);
+    // matrix_white: 15s -> 1 white * 2.5x = 10.0/min
+    expect(tel.global.whiteRatePerMin).toBeCloseTo(10.0, 0);
+  });
+
+  it('enforces BUILDING_UPGRADE_CHAINS (strictly excludes PLS & ILS) and computes exact material deltas', () => {
+    expect(BUILDING_UPGRADE_CHAINS).toHaveLength(6);
+
+    // PLS and ILS must NEVER be part of any upgrade chain
+    expect(getBuildingUpgradeChain('planetary_logistics_station')).toBeNull();
+    expect(getNextBuildingTier('planetary_logistics_station')).toBeNull();
+    expect(getPrevBuildingTier('planetary_logistics_station')).toBeNull();
+    expect(getBuildingUpgradeChain('interstellar_logistics_station')).toBeNull();
+    expect(getNextBuildingTier('interstellar_logistics_station')).toBeNull();
+    expect(getPrevBuildingTier('interstellar_logistics_station')).toBeNull();
+
+    // Verify all 6 chains
+    expect(getNextBuildingTier('miner_mk1')).toBe('miner_mk2');
+    expect(getPrevBuildingTier('miner_mk2')).toBe('miner_mk1');
+    expect(getNextBuildingTier('arc_smelter')).toBe('plane_smelter');
+    expect(getNextBuildingTier('assembler_mk1')).toBe('assembler_mk2');
+    expect(getNextBuildingTier('assembler_mk2')).toBe('assembler_mk3');
+    expect(getNextBuildingTier('assembler_mk3')).toBeNull();
+    expect(getNextBuildingTier('chemical_plant')).toBe('chemical_plant_mk2');
+    expect(getNextBuildingTier('storage_mk1')).toBe('storage_mk2');
+    expect(getNextBuildingTier('matrix_lab')).toBe('matrix_lab_mk2');
+
+    // storage_mk1 ({ iron_ingot: 4, stone_brick: 4 }) -> storage_mk2 ({ steel: 8, stone_brick: 8 }) × 3 stacks
+    const upDelta = computeBuildingTransitionDelta('storage_mk1', 'storage_mk2', 3);
+    expect(upDelta.spend).toEqual({ steel: 24, stone_brick: 12 });
+    expect(upDelta.refund).toEqual({ iron_ingot: 12 });
+
+    // Downgrade swaps spend and refund exactly
+    const downDelta = computeBuildingTransitionDelta('storage_mk2', 'storage_mk1', 3);
+    expect(downDelta.spend).toEqual({ iron_ingot: 12 });
+    expect(downDelta.refund).toEqual({ steel: 24, stone_brick: 12 });
+
+    // Same building -> zero delta
+    expect(computeBuildingTransitionDelta('matrix_lab', 'matrix_lab', 5)).toEqual({
+      spend: {},
+      refund: {},
+    });
   });
 });

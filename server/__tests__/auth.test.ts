@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Hono } from 'hono';
 import { createApp } from '../app.ts';
 import { SESSION_COOKIE_NAME, type AppEnv } from '../auth.ts';
+import { runMigrations } from '../db.ts';
 
 function extractSessionCookie(res: Response): string {
   const setCookie = res.headers.get('set-cookie') ?? '';
@@ -367,5 +368,76 @@ describe('Auth, Saves & Neighbors API (in-memory SQLite)', () => {
       body: JSON.stringify({ envelope: {} }),
     });
     expect(illegalWrite.status).toBeGreaterThanOrEqual(400);
+  });
+
+  it('applies 002_reset_saves_v3_endgame.sql to clear legacy saves while preserving user accounts and active sessions', async () => {
+    // 1. Fresh DB already records 002_reset_saves_v3_endgame.sql in schema_migrations
+    const applied = db
+      .prepare('SELECT id FROM schema_migrations ORDER BY id ASC')
+      .all() as Array<{ id: string }>;
+    expect(applied.map((r) => r.id)).toContain('002_reset_saves_v3_endgame.sql');
+
+    // 2. Register a user and store a legacy V2 save snapshot
+    const reg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'v3_pioneer', password: 'password123' }),
+    });
+    expect(reg.status).toBe(201);
+    const cookie = extractSessionCookie(reg);
+
+    const putRes = await app.request('/api/saves/me', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        schemaVersion: 2,
+        envelope: {
+          app: 'dsp-studio',
+          schemaVersion: 2,
+          createdAt: 1700000000000,
+          updatedAt: 1700000005000,
+          payload: {
+            boards: [{ id: 'board-mediterranean', code: '01', name: '地中海母星', createdAt: 1 }],
+            activeBoardId: 'board-mediterranean',
+            graphs: { 'board-mediterranean': { nodes: [], edges: [] } },
+          },
+        },
+        summary: { boardCount: 1, nodeCount: 9 },
+      }),
+    });
+    expect(putRes.status).toBe(200);
+
+    // 3. Simulate upgrading a pre-V3 database by removing 002 from schema_migrations and re-running migrations
+    db.prepare('DELETE FROM schema_migrations WHERE id = ?').run(
+      '002_reset_saves_v3_endgame.sql',
+    );
+    const newlyApplied = runMigrations(db);
+    expect(newlyApplied).toEqual(['002_reset_saves_v3_endgame.sql']);
+
+    // Saves are cleared
+    const saveCount = db
+      .prepare('SELECT COUNT(*) AS cnt FROM user_saves')
+      .get() as { cnt: number };
+    expect(saveCount.cnt).toBe(0);
+
+    // User account and session remain intact
+    const userCount = db
+      .prepare('SELECT COUNT(*) AS cnt FROM users WHERE username = ?')
+      .get('v3_pioneer') as { cnt: number };
+    expect(userCount.cnt).toBe(1);
+
+    const meRes = await app.request('/api/auth/me', {
+      headers: { Cookie: cookie },
+    });
+    expect(meRes.status).toBe(200);
+    expect(((await meRes.json()) as { user: { username: string } | null }).user?.username).toBe(
+      'v3_pioneer',
+    );
+
+    const saveAfterRes = await app.request('/api/saves/me', {
+      headers: { Cookie: cookie },
+    });
+    expect(saveAfterRes.status).toBe(200);
+    expect(((await saveAfterRes.json()) as { save: unknown }).save).toBeNull();
   });
 });
