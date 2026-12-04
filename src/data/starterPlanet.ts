@@ -2,9 +2,79 @@ import type { Edge, Node, Viewport } from '@xyflow/react';
 import { computeBeltBuildCost, computeBeltSegmentsFromLength } from '@/data/belts';
 import type { BuildingId } from '@/data/buildings';
 import { isVeinCouplingBuildingPair } from '@/data/ports';
-import type { CanvasBoard, EngineeringEdgeData, FactoryNodeData } from '@/types';
+import { getMaxUnlockedPlanetSlot, type TechId } from '@/data/techTree';
+import type {
+  CanvasBoard,
+  EngineeringEdgeData,
+  FactoryNodeData,
+  PlanetKind,
+} from '@/types';
 
 export const STARTER_BOARD_ID = 'board-mediterranean';
+export const DESERT_BOARD_ID = 'board-desert';
+export const CRYO_BOARD_ID = 'board-cryo';
+export const GAS_GIANT_BOARD_ID = 'board-gas-giant';
+
+export interface SolarSystemPlanetTemplate {
+  slot: 1 | 2 | 3 | 4;
+  id: string;
+  code: string;
+  name: string;
+  planetKind: PlanetKind;
+  solarMultiplier: number;
+  description: string;
+}
+
+export const SOLAR_SYSTEM_PLANETS: readonly SolarSystemPlanetTemplate[] = [
+  {
+    slot: 1,
+    id: STARTER_BOARD_ID,
+    code: '01',
+    name: '地中海母星',
+    planetKind: 'terrestrial',
+    solarMultiplier: 1.0,
+    description: '温和海洋行星：铁×2、铜×2、石×1、煤×1、水×1、原油×2（无硅无钛）。',
+  },
+  {
+    slot: 2,
+    id: DESERT_BOARD_ID,
+    code: '02',
+    name: '风蚀荒漠星',
+    planetKind: 'terrestrial',
+    solarMultiplier: 1.3,
+    description: '强日照硅钛矿星 (1.3x 光照)：硅石×3、钛石×3、铁×1、铜×1、石×1（无水无油）。',
+  },
+  {
+    slot: 3,
+    id: CRYO_BOARD_ID,
+    code: '03',
+    name: '极寒珍奇星',
+    planetKind: 'terrestrial',
+    solarMultiplier: 0.85,
+    description: '冰封珍奇行星 (0.85x 光照)：可燃冰×2、金伯利矿×2、钛石×2、硅石×2、水×1。',
+  },
+  {
+    slot: 4,
+    id: GAS_GIANT_BOARD_ID,
+    code: '04',
+    name: '环带气态巨星',
+    planetKind: 'gas_giant',
+    solarMultiplier: 0.6,
+    description: '气态巨星赤道采集带：6 座赤道轨道锚点，仅允许部署免电轨道采集器开采氢与重氢。',
+  },
+] as const;
+
+export function getSolarSystemPlanetTemplate(
+  slot: 1 | 2 | 3 | 4,
+): SolarSystemPlanetTemplate {
+  return SOLAR_SYSTEM_PLANETS[slot - 1];
+}
+
+export function getSolarSystemPlanetById(
+  boardId: string,
+): SolarSystemPlanetTemplate | undefined {
+  return SOLAR_SYSTEM_PLANETS.find((p) => p.id === boardId);
+}
 
 export const STARTER_DEFAULT_VIEWPORT: Viewport = { x: 40, y: 25, zoom: 0.25 };
 
@@ -181,6 +251,351 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
 ];
 
+const DESERT_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
+  {
+    id: `${DESERT_BOARD_ID}-vein-silicon-01`,
+    anchor: { x: 260, y: 280 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '晶硅矿簇 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'silicon_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${DESERT_BOARD_ID}-vein-titanium-01`,
+    anchor: { x: 1940, y: 240 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '荒漠钛矿 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'titanium_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${DESERT_BOARD_ID}-vein-silicon-02`,
+    anchor: { x: 3720, y: 320 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '晶硅矿簇 #02',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'silicon_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${DESERT_BOARD_ID}-vein-iron-01`,
+    anchor: { x: 340, y: 1520 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '富铁矿簇 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'iron_ore',
+      veinPorts: 2,
+    },
+  },
+  {
+    id: `${DESERT_BOARD_ID}-vein-titanium-02`,
+    anchor: { x: 2120, y: 1480 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '荒漠钛矿 #02',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'titanium_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${DESERT_BOARD_ID}-vein-copper-01`,
+    anchor: { x: 3960, y: 1560 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '红铜矿簇 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'copper_ore',
+      veinPorts: 2,
+    },
+  },
+  {
+    id: `${DESERT_BOARD_ID}-vein-stone-01`,
+    anchor: { x: 280, y: 2780 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '灰岩石矿簇 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'stone_ore',
+      veinPorts: 2,
+    },
+  },
+  {
+    id: `${DESERT_BOARD_ID}-vein-silicon-03`,
+    anchor: { x: 1980, y: 2760 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '晶硅矿簇 #03',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'silicon_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${DESERT_BOARD_ID}-vein-titanium-03`,
+    anchor: { x: 3820, y: 2820 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '荒漠钛矿 #03',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'titanium_ore',
+      veinPorts: 3,
+    },
+  },
+];
+
+const CRYO_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
+  {
+    id: `${CRYO_BOARD_ID}-vein-fire-ice-01`,
+    anchor: { x: 280, y: 280 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '极地可燃冰 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'fire_ice',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${CRYO_BOARD_ID}-vein-kimberlite-01`,
+    anchor: { x: 1960, y: 260 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '金伯利矿簇 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'kimberlite_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${CRYO_BOARD_ID}-vein-titanium-01`,
+    anchor: { x: 3760, y: 320 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '冰原钛矿 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'titanium_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${CRYO_BOARD_ID}-vein-silicon-01`,
+    anchor: { x: 320, y: 1540 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '冰原硅矿 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'silicon_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${CRYO_BOARD_ID}-vein-water-01`,
+    anchor: { x: 2060, y: 1520 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '冰下液态海 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'water',
+      veinPorts: 2,
+    },
+  },
+  {
+    id: `${CRYO_BOARD_ID}-vein-fire-ice-02`,
+    anchor: { x: 3920, y: 1560 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '极地可燃冰 #02',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'fire_ice',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${CRYO_BOARD_ID}-vein-kimberlite-02`,
+    anchor: { x: 280, y: 2800 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '金伯利矿簇 #02',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'kimberlite_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${CRYO_BOARD_ID}-vein-titanium-02`,
+    anchor: { x: 2020, y: 2780 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '冰原钛矿 #02',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'titanium_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${CRYO_BOARD_ID}-vein-silicon-02`,
+    anchor: { x: 3820, y: 2820 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '冰原硅矿 #02',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'silicon_ore',
+      veinPorts: 3,
+    },
+  },
+];
+
+const GAS_GIANT_ORBIT_BLUEPRINTS: TerrainNodeBlueprint[] = [
+  {
+    id: `${GAS_GIANT_BOARD_ID}-orbit-01`,
+    anchor: { x: 420, y: 640 },
+    jitterX: 40,
+    jitterY: 30,
+    data: {
+      buildingId: 'ore_vein',
+      label: '赤道气巨轨道 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'deuterium',
+      veinPorts: 1,
+    },
+  },
+  {
+    id: `${GAS_GIANT_BOARD_ID}-orbit-02`,
+    anchor: { x: 1920, y: 580 },
+    jitterX: 40,
+    jitterY: 30,
+    data: {
+      buildingId: 'ore_vein',
+      label: '赤道气巨轨道 #02',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'deuterium',
+      veinPorts: 1,
+    },
+  },
+  {
+    id: `${GAS_GIANT_BOARD_ID}-orbit-03`,
+    anchor: { x: 3420, y: 640 },
+    jitterX: 40,
+    jitterY: 30,
+    data: {
+      buildingId: 'ore_vein',
+      label: '赤道气巨轨道 #03',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'deuterium',
+      veinPorts: 1,
+    },
+  },
+  {
+    id: `${GAS_GIANT_BOARD_ID}-orbit-04`,
+    anchor: { x: 420, y: 1920 },
+    jitterX: 40,
+    jitterY: 30,
+    data: {
+      buildingId: 'ore_vein',
+      label: '赤道气巨轨道 #04',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'deuterium',
+      veinPorts: 1,
+    },
+  },
+  {
+    id: `${GAS_GIANT_BOARD_ID}-orbit-05`,
+    anchor: { x: 1920, y: 1980 },
+    jitterX: 40,
+    jitterY: 30,
+    data: {
+      buildingId: 'ore_vein',
+      label: '赤道气巨轨道 #05',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'deuterium',
+      veinPorts: 1,
+    },
+  },
+  {
+    id: `${GAS_GIANT_BOARD_ID}-orbit-06`,
+    anchor: { x: 3420, y: 1920 },
+    jitterX: 40,
+    jitterY: 30,
+    data: {
+      buildingId: 'ore_vein',
+      label: '赤道气巨轨道 #06',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'deuterium',
+      veinPorts: 1,
+    },
+  },
+];
+
 function createMulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -239,24 +654,45 @@ function resolveOrganicPositions(
 }
 
 /**
- * Generates the authoritative V1 starter planet:
- * `[01] 地中海母星`
- * Naturally scattered infinite terrain veins (iron x2, copper x2,
- * stone x1, coal x1, water x1, crude_oil x2), all position-locked (`draggable: false`).
+ * Creates a CanvasBoard metadata record for one of the 4 fixed solar system planets.
  */
-export function createStarterPlanetWorkspace(seed?: number): StarterWorkspaceData {
-  const now = Date.now();
-  const layoutSeed = seed ?? ((now ^ 0x5f3759df) >>> 0);
-  const positions = resolveOrganicPositions(STARTER_TERRAIN_BLUEPRINTS, layoutSeed);
-
-  const board: CanvasBoard = {
-    id: STARTER_BOARD_ID,
-    code: '01',
-    name: '地中海母星',
-    createdAt: now,
+export function createPlanetBoard(
+  slot: 1 | 2 | 3 | 4,
+  createdAt: number = Date.now(),
+): CanvasBoard {
+  const tpl = getSolarSystemPlanetTemplate(slot);
+  return {
+    id: tpl.id,
+    code: tpl.code,
+    name: tpl.name,
+    createdAt,
+    planetSlot: tpl.slot,
+    planetKind: tpl.planetKind,
+    solarMultiplier: tpl.solarMultiplier,
   };
+}
 
-  const nodes: Node<FactoryNodeData>[] = STARTER_TERRAIN_BLUEPRINTS.map((bp) => ({
+/**
+ * Generates the terrain graph snapshot for one of the 4 fixed solar system planets.
+ */
+export function createPlanetBoardGraph(
+  slot: 1 | 2 | 3 | 4,
+  seed?: number,
+): BoardGraphSnapshot {
+  const blueprints =
+    slot === 1
+      ? STARTER_TERRAIN_BLUEPRINTS
+      : slot === 2
+        ? DESERT_TERRAIN_BLUEPRINTS
+        : slot === 3
+          ? CRYO_TERRAIN_BLUEPRINTS
+          : GAS_GIANT_ORBIT_BLUEPRINTS;
+
+  const layoutSeed =
+    seed ?? (((Date.now() + slot * 7919) ^ 0x5f3759df) >>> 0);
+  const positions = resolveOrganicPositions(blueprints, layoutSeed);
+
+  const nodes: Node<FactoryNodeData>[] = blueprints.map((bp) => ({
     id: bp.id,
     type: 'factoryNode',
     draggable: false,
@@ -265,14 +701,88 @@ export function createStarterPlanetWorkspace(seed?: number): StarterWorkspaceDat
   }));
 
   return {
+    nodes,
+    edges: [],
+    viewport: { ...STARTER_DEFAULT_VIEWPORT },
+  };
+}
+
+/**
+ * Ensures all fixed solar system planets unlocked by `unlockedTechIds` exist in
+ * `boards` & `graphs` (and backfills V2 planet metadata onto legacy Slot-1 boards).
+ */
+export function ensureUnlockedPlanetBoards(
+  boards: readonly CanvasBoard[],
+  graphs: Record<string, BoardGraphSnapshot>,
+  unlockedTechIds: readonly TechId[],
+  seed?: number,
+): {
+  boards: CanvasBoard[];
+  graphs: Record<string, BoardGraphSnapshot>;
+  addedBoardIds: string[];
+} {
+  const maxSlot = getMaxUnlockedPlanetSlot(unlockedTechIds);
+  const now = Date.now();
+  const nextBoards: CanvasBoard[] = boards.map((b) => {
+    const tpl = getSolarSystemPlanetById(b.id);
+    if (!tpl) return b;
+    if (
+      b.planetSlot === tpl.slot &&
+      b.planetKind === tpl.planetKind &&
+      b.solarMultiplier === tpl.solarMultiplier
+    ) {
+      return b;
+    }
+    return {
+      ...b,
+      planetSlot: b.planetSlot ?? tpl.slot,
+      planetKind: b.planetKind ?? tpl.planetKind,
+      solarMultiplier: b.solarMultiplier ?? tpl.solarMultiplier,
+    };
+  });
+  const nextGraphs: Record<string, BoardGraphSnapshot> = { ...graphs };
+  const addedBoardIds: string[] = [];
+
+  for (let slot = 1 as 1 | 2 | 3 | 4; slot <= maxSlot; slot = (slot + 1) as 1 | 2 | 3 | 4) {
+    const tpl = getSolarSystemPlanetTemplate(slot);
+    const exists = nextBoards.some(
+      (b) => b.planetSlot === slot || b.id === tpl.id,
+    );
+    if (!exists) {
+      nextBoards.push(createPlanetBoard(slot, now + slot));
+      nextGraphs[tpl.id] = createPlanetBoardGraph(
+        slot,
+        seed !== undefined ? seed + slot * 131 : undefined,
+      );
+      addedBoardIds.push(tpl.id);
+    } else if (!nextGraphs[tpl.id] && nextBoards.some((b) => b.id === tpl.id)) {
+      nextGraphs[tpl.id] = createPlanetBoardGraph(
+        slot,
+        seed !== undefined ? seed + slot * 131 : undefined,
+      );
+    }
+  }
+
+  return { boards: nextBoards, graphs: nextGraphs, addedBoardIds };
+}
+
+/**
+ * Generates the authoritative starter planet:
+ * `[01] 地中海母星`
+ * Naturally scattered infinite terrain veins (iron x2, copper x2,
+ * stone x1, coal x1, water x1, crude_oil x2), all position-locked (`draggable: false`).
+ */
+export function createStarterPlanetWorkspace(seed?: number): StarterWorkspaceData {
+  const now = Date.now();
+  const layoutSeed = seed ?? ((now ^ 0x5f3759df) >>> 0);
+  const board = createPlanetBoard(1, now);
+  const graph = createPlanetBoardGraph(1, layoutSeed);
+
+  return {
     boards: [board],
     activeBoardId: board.id,
     graphs: {
-      [board.id]: {
-        nodes,
-        edges: [],
-        viewport: { ...STARTER_DEFAULT_VIEWPORT },
-      },
+      [board.id]: graph,
     },
   };
 }

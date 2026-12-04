@@ -43,7 +43,7 @@ function handleCommand(cmd: EngineCommand): void {
         break;
       }
       case 'PATCH_GRAPH': {
-        engine.patchGraph(cmd.activeBoardId, cmd.nodes, cmd.edges);
+        engine.patchGraph(cmd.activeBoardId, cmd.nodes, cmd.edges, cmd.boards);
         emit({
           type: 'TICK_TELEMETRY',
           telemetry: engine.getTelemetrySnapshot(),
@@ -108,6 +108,22 @@ function handleCommand(cmd: EngineCommand): void {
       }
       case 'TRANSFER_BACKPACK_TO_STORAGE': {
         engine.transferBackpackToStorage(cmd.nodeId, cmd.itemId, cmd.amount);
+        emit({
+          type: 'TICK_TELEMETRY',
+          telemetry: engine.getTelemetrySnapshot(),
+        });
+        break;
+      }
+      case 'DISCARD_BACKPACK_ITEM': {
+        engine.discardBackpackItem(cmd.itemId, cmd.amount);
+        emit({
+          type: 'TICK_TELEMETRY',
+          telemetry: engine.getTelemetrySnapshot(),
+        });
+        break;
+      }
+      case 'SET_LOGISTICS_VEHICLES': {
+        engine.setLogisticsVehicles(cmd.nodeId, cmd.kind, cmd.delta);
         emit({
           type: 'TICK_TELEMETRY',
           telemetry: engine.getTelemetrySnapshot(),

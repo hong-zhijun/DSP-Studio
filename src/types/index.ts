@@ -14,6 +14,16 @@ export type SplitterMode = 'even' | 'top_priority' | 'bottom_priority';
 export type LabMode = 'craft' | 'research';
 export type NodeRotation = 0 | 90 | 180 | 270;
 export type TunnelRole = 'entry' | 'exit';
+export type LogisticsMode = 'supply' | 'demand' | 'storage';
+export type ExchangerMode = 'charge' | 'discharge' | 'standby';
+export type PlanetKind = 'terrestrial' | 'gas_giant';
+
+export interface LogisticsSlotConfig {
+  itemId: ItemId | null;
+  localMode: LogisticsMode;
+  remoteMode?: LogisticsMode;
+  maxQuota: number;
+}
 
 export interface BlueprintPortMapping {
   handleId: string;
@@ -75,6 +85,16 @@ export interface FactoryNodeData extends Record<string, unknown> {
   storageLimitRatio?: number;
   /** Explicit output item filter for storage_mk1 (null/undefined = auto match) */
   storageOutFilter?: ItemId | null;
+  /** Per-output-handle explicit item filters for PLS, ILS, and fluid_tank */
+  portOutFilters?: Record<string, ItemId | null>;
+  /** Configured logistics slots for PLS (3 slots) and ILS (5 slots) */
+  logisticsSlots?: LogisticsSlotConfig[];
+  /** Loaded planetary logistics drones (PLS/ILS, max 50) */
+  droneCount?: number;
+  /** Loaded interstellar logistics vessels (ILS, max 10) */
+  vesselCount?: number;
+  /** Operating mode for energy_exchanger */
+  exchangerMode?: ExchangerMode;
   /** For underground_tunnel */
   tunnelRole?: TunnelRole;
   tunnelPairId?: string;
@@ -104,6 +124,9 @@ export interface CanvasBoard {
   code: string;
   name: string;
   createdAt: number;
+  planetSlot?: 1 | 2 | 3 | 4;
+  planetKind?: PlanetKind;
+  solarMultiplier?: number;
 }
 
 export interface SaveSummary {
@@ -111,8 +134,12 @@ export interface SaveSummary {
   powerReqMW: number;
   solarSails: number;
   dysonPowerMW: number;
+  dysonStructurePoints?: number;
+  dysonCellSails?: number;
   blueRate: number;
   redRate: number;
+  yellowRate?: number;
+  purpleRate?: number;
   techUnlocked: number;
   nodeCount: number;
   boardCount: number;

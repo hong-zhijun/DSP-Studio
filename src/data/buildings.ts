@@ -5,23 +5,35 @@ export type BuildingId =
   | 'ore_vein'
   | 'landing_pod'
   | 'miner_mk1'
+  | 'miner_mk2'
   | 'water_pump'
   | 'oil_extractor'
+  | 'orbital_collector'
   | 'arc_smelter'
+  | 'plane_smelter'
   | 'assembler_mk1'
   | 'assembler_mk2'
+  | 'assembler_mk3'
   | 'oil_refinery'
   | 'chemical_plant'
+  | 'fractionator'
   | 'splitter'
   | 'belt_junction'
   | 'underground_tunnel'
   | 'storage_mk1'
+  | 'fluid_tank'
+  | 'planetary_logistics_station'
+  | 'interstellar_logistics_station'
   | 'wind_turbine'
   | 'solar_panel'
   | 'thermal_power_plant'
+  | 'accumulator_node'
+  | 'energy_exchanger'
+  | 'mini_fusion_plant'
   | 'matrix_lab'
   | 'em_rail_ejector'
   | 'ray_receiver'
+  | 'vertical_launching_silo'
   | 'blueprint_module';
 
 export type BuildingGroup = 'terrain' | '01' | '02' | '03' | '04' | '05';
@@ -92,7 +104,26 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'none',
     accent: 'blue',
     buildCost: { iron_ingot: 4, circuit_board: 2, magnetic_coil: 2, gear: 2 },
-    description: '左口仅连固体矿脉（铁/铜/石/煤），按覆盖 6 矿脉产出对应矿石 180/min。',
+    description: '左口仅连固体矿脉，按覆盖 6 矿脉产出对应矿石 180/min。',
+  },
+  {
+    id: 'miner_mk2',
+    name: '大型采矿机',
+    code: 'MN2',
+    group: '01',
+    placeable: true,
+    destructible: true,
+    powerKw: -1200,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'blue',
+    buildCost: {
+      titanium_alloy: 8,
+      frame_material: 4,
+      super_magnetic_ring: 6,
+      processor: 4,
+    },
+    description: '高阶重型固体矿脉采集设备，右口高速产出对应原矿 360/min（随采矿科技乘算）。',
   },
   {
     id: 'water_pump',
@@ -122,6 +153,25 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     buildCost: { iron_ingot: 10, stone_brick: 8, circuit_board: 4, gear: 4 },
     description: '左口仅连原油渗出点，按油井丰度产出原油 120~180/min。',
   },
+  {
+    id: 'orbital_collector',
+    name: '轨道采集器',
+    code: 'ORB',
+    group: '01',
+    placeable: true,
+    destructible: true,
+    powerKw: 0,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'purple',
+    buildCost: {
+      titanium_alloy: 16,
+      super_magnetic_ring: 12,
+      reinforced_thruster: 4,
+      processor: 8,
+    },
+    description: '仅可部署于气态巨星赤道轨道点；免电持续产出氢 240/min 与重氢 40/min，内置 5000 上限星际供应池供星际物流船直取。',
+  },
 
   // 02 // 制造
   {
@@ -136,7 +186,26 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'processor',
     accent: 'teal',
     buildCost: { iron_ingot: 4, stone_brick: 2, circuit_board: 2, magnetic_coil: 2 },
-    description: '高温电弧冶炼铁块、铜块、磁铁、石材、玻璃与高能石墨。',
+    description: '高温电弧冶炼金属锭、硅块、金刚石与钛合金，制造速度倍率 1.00x。',
+  },
+  {
+    id: 'plane_smelter',
+    name: '位面熔炉',
+    code: 'PSM',
+    group: '02',
+    placeable: true,
+    destructible: true,
+    powerKw: -1440,
+    speedMultiplier: 2,
+    stackKind: 'processor',
+    accent: 'purple',
+    buildCost: {
+      titanium_alloy: 6,
+      frame_material: 4,
+      super_magnetic_ring: 4,
+      processor: 4,
+    },
+    description: '高能位面冶炼炉，制造速度倍率 2.00x，共享电弧熔炉全部冶炼配方。',
   },
   {
     id: 'assembler_mk1',
@@ -167,6 +236,25 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     description: '高速组装设备，制造速度倍率 1.00x。',
   },
   {
+    id: 'assembler_mk3',
+    name: '制造台 Mk.III',
+    code: 'AS3',
+    group: '02',
+    placeable: true,
+    destructible: true,
+    powerKw: -1080,
+    speedMultiplier: 1.5,
+    stackKind: 'processor',
+    accent: 'teal',
+    buildCost: {
+      titanium_alloy: 8,
+      processor: 6,
+      super_magnetic_ring: 4,
+      graphene: 8,
+    },
+    description: '极速精密制造台，制造速度倍率 1.50x，共享全部组装配方。',
+  },
+  {
     id: 'oil_refinery',
     name: '原油精炼厂',
     code: 'REF',
@@ -192,7 +280,21 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'processor',
     accent: 'purple',
     buildCost: { iron_ingot: 8, stone_brick: 8, circuit_board: 4, copper_ingot: 4 },
-    description: '合成硫酸与石墨烯的精密化工反应器。',
+    description: '合成硫酸、石墨烯、塑料、有机晶体与碳纳米管的精密化工反应器。',
+  },
+  {
+    id: 'fractionator',
+    name: '分馏塔',
+    code: 'FRC',
+    group: '02',
+    placeable: true,
+    destructible: true,
+    powerKw: -720,
+    speedMultiplier: 1,
+    stackKind: 'processor',
+    accent: 'purple',
+    buildCost: { steel: 8, stone_brick: 4, glass: 4, processor: 2 },
+    description: '左口输入氢，按过氢流量 1%×并联数 侧口分馏产出重氢，主路回流剩余氢；重氢满仓时停止转化但主路不停流。',
   },
 
   // 03 // 物流
@@ -252,6 +354,58 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     buildCost: { iron_ingot: 4, stone_brick: 4 },
     description: '1 进 1 出基础仓储（20 格/层，支持垂直堆叠与锁格限流），右键可将存货取出到背包或存入背包物料。',
   },
+  {
+    id: 'fluid_tank',
+    name: '储液罐',
+    code: 'TNK',
+    group: '03',
+    placeable: true,
+    destructible: true,
+    powerKw: 0,
+    speedMultiplier: 1,
+    stackKind: 'vertical',
+    accent: 'blue',
+    buildCost: { iron_ingot: 8, stone_brick: 4, glass: 4 },
+    description: '2 进 2 出流体专用储罐（50 格/层 = 5000 流体单位，支持独立出液口过滤与垂直堆叠）。',
+  },
+  {
+    id: 'planetary_logistics_station',
+    name: '行星内物流站',
+    code: 'PLS',
+    group: '03',
+    placeable: true,
+    destructible: true,
+    powerKw: -500,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'teal',
+    buildCost: {
+      steel: 20,
+      titanium_ingot: 20,
+      processor: 10,
+      super_magnetic_ring: 6,
+    },
+    description: '3 槽位行星内无人机物流枢纽（每槽上限 5000，4 进 4 出，最多装填 50 架物流运输机，待机 -500 kW / 满飞 -4.0 MW）。',
+  },
+  {
+    id: 'interstellar_logistics_station',
+    name: '星际物流站',
+    code: 'ILS',
+    group: '03',
+    placeable: true,
+    destructible: true,
+    powerKw: -1000,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'purple',
+    buildCost: {
+      steel: 30,
+      titanium_alloy: 20,
+      processor: 20,
+      super_magnetic_ring: 12,
+    },
+    description: '5 槽位跨星系物流枢纽（每槽上限 10000，6 进 6 出，最多装填 50 架运输机 + 10 艘星际运输船，待机 -1.0 MW / 满飞 -10.0 MW）。',
+  },
 
   // 04 // 能源与终局
   {
@@ -280,7 +434,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'generator',
     accent: 'orange',
     buildCost: { copper_ingot: 6, circuit_board: 4, stone_brick: 4 },
-    description: '免燃料光伏发电节点，单台 +360 kW，支持紧凑阵列并联。',
+    description: '免燃料光伏发电节点，单台基准 +360 kW（乘以所在星球光照系数），支持紧凑阵列并联。',
   },
   {
     id: 'thermal_power_plant',
@@ -297,6 +451,58 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     description: '满载发电 +2.16 MW（80% 效率）：消耗煤(60/m)、高能石墨(24/m)、精炼油(40/m)或氢(18/m)。',
   },
   {
+    id: 'accumulator_node',
+    name: '蓄电器阵列',
+    code: 'ACC',
+    group: '04',
+    placeable: true,
+    destructible: true,
+    powerKw: 0,
+    speedMultiplier: 1,
+    stackKind: 'generator',
+    accent: 'teal',
+    buildCost: { accumulator: 1 },
+    description: '单台储能 90 MJ，充放上限 ±1.5 MW；所在星球盈余时自动吸收余电，亏空时自动放电削峰填谷。',
+  },
+  {
+    id: 'energy_exchanger',
+    name: '能量枢纽',
+    code: 'EXC',
+    group: '04',
+    placeable: true,
+    destructible: true,
+    powerKw: 0,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'orange',
+    buildCost: {
+      titanium_alloy: 16,
+      steel: 16,
+      processor: 12,
+      super_magnetic_ring: 8,
+    },
+    description: '跨星球电池充放电枢纽（±45.0 MW，2s/颗）：充电模式将蓄电器充至满蓄电器，放电模式释放 +45 MW 并吐出空蓄电器。',
+  },
+  {
+    id: 'mini_fusion_plant',
+    name: '微型聚变发电站',
+    code: 'FUS',
+    group: '04',
+    placeable: true,
+    destructible: true,
+    powerKw: 15000,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'blue',
+    buildCost: {
+      titanium_alloy: 12,
+      super_magnetic_ring: 10,
+      carbon_nanotube: 8,
+      processor: 4,
+    },
+    description: '紧凑高能核聚变电站：消耗氘核燃料棒 2.0/min，稳定输出 +15.0 MW 清洁电力。',
+  },
+  {
     id: 'matrix_lab',
     name: '矩阵研究站',
     code: 'LAB',
@@ -308,7 +514,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'vertical',
     accent: 'blue',
     buildCost: { iron_ingot: 6, copper_ingot: 4, circuit_board: 4, magnetic_coil: 4 },
-    description: '支持垂直堆叠；可切换矩阵合成（蓝糖 20/m、红糖 10/m）或科技研究上传模式（20/m/层）。',
+    description: '支持垂直堆叠；可切换四色矩阵合成（蓝/红/黄/紫）或科技研究上传模式（20/m/层）。',
   },
   {
     id: 'em_rail_ejector',
@@ -322,7 +528,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'none',
     accent: 'orange',
     buildCost: { iron_ingot: 16, gear: 12, circuit_board: 8, magnetic_coil: 8 },
-    description: '消耗输入的太阳帆发射入恒星轨道，最高 20 枚/min，构建戴森云。',
+    description: '消耗输入的太阳帆发射入恒星轨道，最高 20 枚/min，构建戴森云并供给戴森壳吸收。',
   },
   {
     id: 'ray_receiver',
@@ -336,7 +542,26 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'none',
     accent: 'purple',
     buildCost: { iron_ingot: 16, copper_ingot: 12, circuit_board: 10, magnetic_coil: 10 },
-    description: '从在轨戴森云按 80% 效率接收高能射线并网，单台最高 +15.0 MW。',
+    description: '从在轨戴森云与永久戴森壳按 80% 效率接收高能射线并网，单台最高 +15.0 MW。',
+  },
+  {
+    id: 'vertical_launching_silo',
+    name: '垂直发射井',
+    code: 'SLO',
+    group: '04',
+    placeable: true,
+    destructible: true,
+    powerKw: -18000,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'orange',
+    buildCost: {
+      titanium_alloy: 24,
+      frame_material: 16,
+      super_magnetic_ring: 12,
+      processor: 12,
+    },
+    description: '发射小型运载火箭（最高 5 枚/min）搭建永久戴森球壳结构点（每点 +96 kW 并吸收 20 枚永久壳帆）。',
   },
 
   // 05 // 蓝图子模块

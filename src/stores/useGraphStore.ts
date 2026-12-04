@@ -1771,6 +1771,11 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           storageSyncMaterials: n.data.storageSyncMaterials,
           storageLimitRatio: n.data.storageLimitRatio,
           storageOutFilter: n.data.storageOutFilter,
+          portOutFilters: n.data.portOutFilters,
+          logisticsSlots: n.data.logisticsSlots,
+          droneCount: n.data.droneCount,
+          vesselCount: n.data.vesselCount,
+          exchangerMode: n.data.exchangerMode,
           tunnelRole: n.data.tunnelRole,
           blueprint: n.data.blueprint,
         });
@@ -1792,6 +1797,11 @@ export const useGraphStore = create<GraphState>((set, get) => ({
 
     return {
       activeBoardId: state.activeBoardId,
+      boards: state.boards.map((b) => ({
+        id: b.id,
+        planetKind: b.planetKind,
+        solarMultiplier: b.solarMultiplier,
+      })),
       nodes,
       edges,
     };
