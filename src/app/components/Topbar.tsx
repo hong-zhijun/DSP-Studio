@@ -5,12 +5,12 @@ import {
   Eye,
   FlaskConical,
   Globe,
+  Lock,
   LogOut,
   Moon,
   MoreHorizontal,
   PanelLeft,
   PanelRight,
-  Plus,
   RotateCcw,
   Sun,
   Trash2,
@@ -22,6 +22,7 @@ import {
 import {
   AppButton,
   AppDropdownMenu,
+  AppTooltip,
   GameIcon,
   IconButton,
   StateTag,
@@ -29,7 +30,17 @@ import {
   useConfirm,
   type AppMenuEntry,
 } from '@/components/ui';
-import { TECH_BY_ID } from '@/data/techTree';
+import {
+  SOLAR_SYSTEM_PLANETS,
+  ensureUnlockedPlanetBoards,
+  type SolarSystemPlanetTemplate,
+} from '@/data/starterPlanet';
+import {
+  TECH_BY_ID,
+  TECH_TREE_LIST,
+  getMaxUnlockedPlanetSlot,
+  type TechId,
+} from '@/data/techTree';
 import { cn } from '@/lib/cn';
 import { engineClient } from '@/services/engineClient';
 import {
@@ -50,6 +61,14 @@ export interface TopbarProps {
   onOpenTechTree: () => void;
   onOpenNeighbors: () => void;
 }
+
+const PLANET_UNLOCK_TECH_BY_SLOT: Partial<
+  Record<SolarSystemPlanetTemplate['slot'], { techId: TechId; shortLabel: string }>
+> = {
+  2: { techId: 'planetary_exploration_1', shortLabel: 'T15 行星探索 I' },
+  3: { techId: 'interstellar_logistics', shortLabel: 'T19 星际物流与极寒探索' },
+  4: { techId: 'gas_giant_harvest', shortLabel: 'T22 气态巨星轨道开发' },
+};
 
 function formatMw(kw: number): string {
   return (kw / 1000).toFixed(2);
@@ -78,7 +97,6 @@ export function Topbar({
   const boards = useGraphStore((s) => s.boards);
   const activeBoardId = useGraphStore((s) => s.activeBoardId);
   const setActiveBoard = useGraphStore((s) => s.setActiveBoard);
-  const addBoard = useGraphStore((s) => s.addBoard);
   const removeBoard = useGraphStore((s) => s.removeBoard);
 
   const workerConnected = useRuntimeStore((s) => s.workerConnected);
@@ -86,6 +104,14 @@ export function Topbar({
   const global = useRuntimeStore((s) => s.global);
 
   const isVisitor = visitorMode.active;
+  const maxUnlockedSlot = getMaxUnlockedPlanetSlot(global.unlockedTechIds);
+
+  const legacyCustomBoards = boards.filter(
+    (b) =>
+      !SOLAR_SYSTEM_PLANETS.some(
+        (p) => p.id === b.id || b.planetSlot === p.slot,
+      ),
+  );
 
   const powerSatPct = Math.round(global.powerSatisfaction * 100);
   const powerTone =
@@ -98,38 +124,75 @@ export function Topbar({
   const activeTech = global.activeTechId ? TECH_BY_ID[global.activeTechId] : null;
   const activeTechPct = (() => {
     if (!activeTech) return 0;
-    const total = activeTech.cost.em_matrix + activeTech.cost.energy_matrix;
+    const emCost = activeTech.cost.em_matrix ?? 0;
+    const enCost = activeTech.cost.energy_matrix ?? 0;
+    const stCost = activeTech.cost.structure_matrix ?? 0;
+    const infCost = activeTech.cost.information_matrix ?? 0;
+    const total = emCost + enCost + stCost + infCost;
     if (total <= 0) return 100;
     const prog = global.techProgress[activeTech.id];
     const done =
-      Math.min(activeTech.cost.em_matrix, prog?.em_matrix ?? 0) +
-      Math.min(activeTech.cost.energy_matrix, prog?.energy_matrix ?? 0);
+      Math.min(emCost, prog?.em_matrix ?? 0) +
+      Math.min(enCost, prog?.energy_matrix ?? 0) +
+      Math.min(stCost, prog?.structure_matrix ?? 0) +
+      Math.min(infCost, prog?.information_matrix ?? 0);
     return Math.round((done / total) * 100);
   })();
 
-  const handleCreateBoard = () => {
-    if (isVisitor) {
-      toast.warning('只读观摩模式不可新建画布');
+  const handleSelectSolarPlanet = (planet: SolarSystemPlanetTemplate) => {
+    if (planet.slot > maxUnlockedSlot) {
+      const hint = PLANET_UNLOCK_TECH_BY_SLOT[planet.slot];
+      toast.info(`尚未解锁 [${planet.code}] ${planet.name}`, {
+        description: hint
+          ? `请先在科技树中完成研究：${hint.shortLabel}`
+          : '请先完成对应行星探索科技。',
+      });
       return;
     }
-    const created = addBoard();
-    toast.success('已新建行星画布', {
-      description: `[${created.code}] ${created.name}`,
-    });
+
+    const graphState = useGraphStore.getState();
+    const existing = graphState.boards.find(
+      (b) => b.id === planet.id || b.planetSlot === planet.slot,
+    );
+
+    if (existing && graphState.graphs[existing.id]) {
+      setActiveBoard(existing.id);
+      return;
+    }
+
+    const ensured = ensureUnlockedPlanetBoards(
+      graphState.boards,
+      graphState.graphs,
+      global.unlockedTechIds,
+    );
+    const targetBoard =
+      ensured.boards.find(
+        (b) => b.id === planet.id || b.planetSlot === planet.slot,
+      ) ?? existing;
+
+    useGraphStore.setState((s) => ({
+      boards: ensured.boards,
+      graphs: ensured.graphs,
+      revision: s.revision + 1,
+    }));
+
+    if (targetBoard) {
+      setActiveBoard(targetBoard.id);
+    }
   };
 
-  const handleCloseBoard = async (boardId: string, boardName: string) => {
+  const handleCloseLegacyBoard = async (boardId: string, boardName: string) => {
     if (isVisitor) return;
     const ok = await confirm({
       title: 'CLOSE BOARD',
-      subtitle: '删除画布页签',
+      subtitle: '删除旧版扩展画布',
       tone: 'danger',
       confirmText: '确认删除',
-      message: `确定移除画布 "${boardName}" 及其内部所有节点和连线吗？`,
+      message: `确定移除历史扩展画布 "${boardName}" 及其内部所有节点和连线吗？`,
     });
     if (ok) {
       removeBoard(boardId);
-      toast.warning('已移除画布', { description: boardName });
+      toast.warning('已移除扩展画布', { description: boardName });
     }
   };
 
@@ -296,67 +359,134 @@ export function Topbar({
           </IconButton>
         </div>
 
-        {/* Center Zone: Planet / Multi-Canvas Switcher */}
+        {/* Center Zone: 4-Planet Solar System Switcher */}
         <nav
-          aria-label="多星球画布切换栏"
-          className="flex min-w-0 max-w-[32%] items-center gap-1 overflow-x-auto rounded-[4px] border border-subtle bg-base p-[3px]"
+          aria-label="恒星系行星切换栏"
+          className="flex min-w-0 max-w-[40%] items-center gap-1 overflow-x-auto rounded-[4px] border border-subtle bg-base p-[3px]"
         >
-          {boards.map((board) => {
-            const isActive = board.id === activeBoardId;
-            return (
-              <div
-                key={board.id}
-                className={cn(
-                  'group flex shrink-0 items-center gap-1 rounded-[3px] border px-2 py-[2px] text-[12px] transition-colors',
-                  isActive
-                    ? 'border-strong bg-cell font-semibold text-teal'
-                    : 'border-transparent text-fg-secondary hover:bg-hover hover:text-fg-primary',
-                )}
-              >
+          {isVisitor ? (
+            boards.map((board) => {
+              const isActive = board.id === activeBoardId;
+              return (
                 <button
+                  key={board.id}
                   type="button"
                   onClick={() => setActiveBoard(board.id)}
-                  className="max-w-[140px] cursor-pointer truncate"
+                  className={cn(
+                    'shrink-0 max-w-[148px] cursor-pointer truncate rounded-[3px] border px-2 py-[2px] text-[12px] transition-colors',
+                    isActive
+                      ? 'border-strong bg-cell font-semibold text-teal'
+                      : 'border-transparent text-fg-secondary hover:bg-hover hover:text-fg-primary',
+                  )}
                 >
                   [{board.code}] {board.name}
                 </button>
-                {boards.length > 1 && !isVisitor ? (
-                  <button
-                    type="button"
-                    aria-label={`移除画布 ${board.name}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void handleCloseBoard(board.id, board.name);
-                    }}
-                    className="cursor-pointer rounded-[2px] p-0.5 text-fg-muted opacity-60 hover:bg-danger-soft hover:text-danger hover:opacity-100"
-                  >
-                    <X className="h-2.5 w-2.5" />
-                  </button>
-                ) : null}
-              </div>
-            );
-          })}
+              );
+            })
+          ) : (
+            <>
+              {SOLAR_SYSTEM_PLANETS.map((planet) => {
+                const matchedBoard = boards.find(
+                  (b) => b.id === planet.id || b.planetSlot === planet.slot,
+                );
+                const isUnlocked = planet.slot <= maxUnlockedSlot;
+                const isActive =
+                  isUnlocked &&
+                  (activeBoardId === planet.id ||
+                    (matchedBoard !== undefined && activeBoardId === matchedBoard.id));
 
-          {!isVisitor ? (
-            <button
-              type="button"
-              onClick={handleCreateBoard}
-              title="新建扩展行星画布"
-              className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-[3px] border border-transparent px-1.5 py-[2px] text-[11px] text-fg-secondary hover:bg-hover hover:text-teal"
-            >
-              <Plus className="h-3 w-3" />
-              <span>[+]</span>
-            </button>
-          ) : null}
+                if (!isUnlocked) {
+                  const unlockInfo = PLANET_UNLOCK_TECH_BY_SLOT[planet.slot];
+                  const unlockTech = unlockInfo
+                    ? TECH_BY_ID[unlockInfo.techId]
+                    : undefined;
+                  const tooltipText = unlockInfo
+                    ? `未解锁 · 需研究 ${unlockInfo.shortLabel}${unlockTech ? `（${unlockTech.name}）` : ''}`
+                    : '未解锁行星航线';
+
+                  return (
+                    <AppTooltip key={planet.id} content={tooltipText} side="bottom">
+                      <button
+                        type="button"
+                        aria-disabled="true"
+                        onClick={() => handleSelectSolarPlanet(planet)}
+                        className="inline-flex shrink-0 cursor-not-allowed items-center gap-1 rounded-[3px] border border-transparent px-2 py-[2px] text-[12px] text-fg-muted opacity-60 transition-colors hover:bg-hover/50"
+                      >
+                        <Lock className="h-3 w-3 shrink-0 text-fg-muted" />
+                        <span className="max-w-[116px] truncate">
+                          [{planet.code}] {planet.name}
+                        </span>
+                      </button>
+                    </AppTooltip>
+                  );
+                }
+
+                return (
+                  <AppTooltip
+                    key={planet.id}
+                    content={`${planet.description} · 光照 ${Math.round(planet.solarMultiplier * 100)}%`}
+                    side="bottom"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSolarPlanet(planet)}
+                      className={cn(
+                        'shrink-0 max-w-[144px] cursor-pointer truncate rounded-[3px] border px-2 py-[2px] text-[12px] transition-colors',
+                        isActive
+                          ? 'border-strong bg-cell font-semibold text-teal'
+                          : 'border-transparent text-fg-secondary hover:bg-hover hover:text-fg-primary',
+                      )}
+                    >
+                      [{planet.code}] {planet.name}
+                    </button>
+                  </AppTooltip>
+                );
+              })}
+
+              {legacyCustomBoards.map((board) => {
+                const isActive = board.id === activeBoardId;
+                return (
+                  <div
+                    key={board.id}
+                    className={cn(
+                      'group flex shrink-0 items-center gap-1 rounded-[3px] border px-2 py-[2px] text-[12px] transition-colors',
+                      isActive
+                        ? 'border-strong bg-cell font-semibold text-teal'
+                        : 'border-transparent text-fg-secondary hover:bg-hover hover:text-fg-primary',
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setActiveBoard(board.id)}
+                      className="max-w-[128px] cursor-pointer truncate"
+                    >
+                      [{board.code}] {board.name}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`移除旧版扩展画布 ${board.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleCloseLegacyBoard(board.id, board.name);
+                      }}
+                      className="cursor-pointer rounded-[2px] p-0.5 text-fg-muted opacity-60 hover:bg-danger-soft hover:text-danger hover:opacity-100"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </>
+          )}
         </nav>
 
-        {/* Right Zone: Power Grid + Matrix Rates + Tech Tree + Neighbors + Cloud + Speed + Theme */}
+        {/* Right Zone: Power Grid + 4-Color Matrix Rates + Tech Tree + Neighbors + Cloud + Theme */}
         <div className="flex shrink-0 items-center gap-1.5">
           {/* Power Grid Pill */}
           <button
             type="button"
             onClick={onOpenTelemetry}
-            title={`电网供电满足率 ${powerSatPct}%（点击查看全局遥测）`}
+            title={`当前星球电网供电满足率 ${powerSatPct}%（点击查看全局遥测）`}
             className={cn(
               'hidden items-center gap-1.5 rounded-[3px] border bg-cell px-2 py-1 text-[12px] transition-colors lg:flex cursor-pointer tabular-nums',
               powerTone === 'danger'
@@ -382,14 +512,14 @@ export function Topbar({
             </strong>
           </button>
 
-          {/* Matrix Production Pill */}
+          {/* 4-Color Matrix Production Pill */}
           <button
             type="button"
             onClick={onOpenTechTree}
-            title="蓝糖 / 红糖每分钟实时产出"
-            className="hidden items-center gap-2 rounded-[3px] border border-subtle bg-cell px-2 py-1 text-[12px] transition-colors hover:border-sky xl:flex cursor-pointer tabular-nums"
+            title="蓝 / 红 / 黄 / 紫四色科研矩阵每分钟实时产出"
+            className="hidden items-center gap-2 rounded-[3px] border border-subtle bg-cell px-2 py-1 text-[11.5px] transition-colors hover:border-sky xl:flex cursor-pointer tabular-nums"
           >
-            <span className="inline-flex items-center gap-1 text-sky font-semibold">
+            <span className="inline-flex items-center gap-1 font-semibold text-sky">
               <GameIcon
                 kind="item"
                 id="em_matrix"
@@ -399,7 +529,7 @@ export function Topbar({
               />
               {global.blueRatePerMin.toFixed(0)}/m
             </span>
-            <span className="inline-flex items-center gap-1 text-danger font-semibold">
+            <span className="inline-flex items-center gap-1 font-semibold text-danger">
               <GameIcon
                 kind="item"
                 id="energy_matrix"
@@ -408,6 +538,26 @@ export function Topbar({
                 fallbackTone="red"
               />
               {global.redRatePerMin.toFixed(0)}/m
+            </span>
+            <span className="inline-flex items-center gap-1 font-semibold text-amber">
+              <GameIcon
+                kind="item"
+                id="structure_matrix"
+                size={13}
+                fallbackCode="Y"
+                fallbackTone="orange"
+              />
+              {(global.yellowRatePerMin ?? 0).toFixed(0)}/m
+            </span>
+            <span className="inline-flex items-center gap-1 font-semibold text-quantum">
+              <GameIcon
+                kind="item"
+                id="information_matrix"
+                size={13}
+                fallbackCode="P"
+                fallbackTone="purple"
+              />
+              {(global.purpleRatePerMin ?? 0).toFixed(0)}/m
             </span>
           </button>
 
@@ -423,7 +573,7 @@ export function Topbar({
             <span className="truncate">
               {activeTech
                 ? `${activeTech.name} ${activeTechPct}%`
-                : `科技 ${global.unlockedTechIds.length}/12`}
+                : `科技 ${global.unlockedTechIds.length}/${TECH_TREE_LIST.length}`}
             </span>
           </AppButton>
 

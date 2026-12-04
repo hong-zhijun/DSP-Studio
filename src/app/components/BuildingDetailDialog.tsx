@@ -22,7 +22,9 @@ import {
   type BuildingId,
 } from '@/data/buildings';
 import {
+  FLUID_TANK_SLOTS_PER_STACK,
   ITEMS_BY_ID,
+  ITEMS_LIST,
   SOLID_ORE_IDS,
   THERMAL_FUEL_IDS,
   type ItemId,
@@ -77,42 +79,70 @@ interface BuildingChainStep {
   metric: string;
 }
 
+const MINER_CHAIN: BuildingChainStep[] = [
+  { buildingId: 'miner_mk1', metric: '180/m 基准' },
+  { buildingId: 'miner_mk2', metric: '360/m 大型' },
+];
+
+const SMELTER_CHAIN: BuildingChainStep[] = [
+  { buildingId: 'arc_smelter', metric: '1.00× 熔炼' },
+  { buildingId: 'plane_smelter', metric: '2.00× 位面' },
+];
+
+const ASSEMBLER_CHAIN: BuildingChainStep[] = [
+  { buildingId: 'assembler_mk1', metric: '0.75× 速度' },
+  { buildingId: 'assembler_mk2', metric: '1.00× 全速' },
+  { buildingId: 'assembler_mk3', metric: '1.50× 极速' },
+];
+
+const LOGISTICS_CHAIN: BuildingChainStep[] = [
+  { buildingId: 'storage_mk1', metric: '20格/层 储仓' },
+  { buildingId: 'planetary_logistics_station', metric: '3槽 50运输机' },
+  { buildingId: 'interstellar_logistics_station', metric: '5槽 跨星飞运' },
+];
+
+const POWER_CHAIN: BuildingChainStep[] = [
+  { buildingId: 'wind_turbine', metric: '+300 kW' },
+  { buildingId: 'thermal_power_plant', metric: '+2.16 MW' },
+  { buildingId: 'solar_panel', metric: '+360 kW 阵列' },
+  { buildingId: 'mini_fusion_plant', metric: '+15.0 MW 聚变' },
+  { buildingId: 'ray_receiver', metric: '+15.0 MW 射线' },
+];
+
+const ACCUMULATOR_CHAIN: BuildingChainStep[] = [
+  { buildingId: 'accumulator_node', metric: '90 MJ / ±1.5MW' },
+  { buildingId: 'energy_exchanger', metric: '±45.0 MW 充放' },
+];
+
+const DYSON_CHAIN: BuildingChainStep[] = [
+  { buildingId: 'em_rail_ejector', metric: '20 帆/m 弹射' },
+  { buildingId: 'vertical_launching_silo', metric: '5 箭/m 构壳' },
+  { buildingId: 'ray_receiver', metric: '+15.0 MW 并网' },
+];
+
 const BUILDING_UPGRADE_CHAINS: Partial<Record<BuildingId, BuildingChainStep[]>> = {
-  assembler_mk1: [
-    { buildingId: 'assembler_mk1', metric: '0.75× 速度' },
-    { buildingId: 'assembler_mk2', metric: '1.00× 全速' },
-  ],
-  assembler_mk2: [
-    { buildingId: 'assembler_mk1', metric: '0.75× 速度' },
-    { buildingId: 'assembler_mk2', metric: '1.00× 全速' },
-  ],
-  wind_turbine: [
-    { buildingId: 'wind_turbine', metric: '+300 kW' },
-    { buildingId: 'thermal_power_plant', metric: '+2.16 MW' },
-    { buildingId: 'solar_panel', metric: '+360 kW 阵列' },
-    { buildingId: 'ray_receiver', metric: '+15.0 MW' },
-  ],
-  thermal_power_plant: [
-    { buildingId: 'wind_turbine', metric: '+300 kW' },
-    { buildingId: 'thermal_power_plant', metric: '+2.16 MW' },
-    { buildingId: 'solar_panel', metric: '+360 kW 阵列' },
-    { buildingId: 'ray_receiver', metric: '+15.0 MW' },
-  ],
-  solar_panel: [
-    { buildingId: 'wind_turbine', metric: '+300 kW' },
-    { buildingId: 'thermal_power_plant', metric: '+2.16 MW' },
-    { buildingId: 'solar_panel', metric: '+360 kW 阵列' },
-    { buildingId: 'ray_receiver', metric: '+15.0 MW' },
-  ],
-  ray_receiver: [
-    { buildingId: 'em_rail_ejector', metric: '发射太阳帆' },
-    { buildingId: 'ray_receiver', metric: '+15.0 MW 并网' },
-  ],
-  em_rail_ejector: [
-    { buildingId: 'em_rail_ejector', metric: '20 枚/m 弹射' },
-    { buildingId: 'ray_receiver', metric: '+15.0 MW 接收' },
-  ],
+  miner_mk1: MINER_CHAIN,
+  miner_mk2: MINER_CHAIN,
+  arc_smelter: SMELTER_CHAIN,
+  plane_smelter: SMELTER_CHAIN,
+  assembler_mk1: ASSEMBLER_CHAIN,
+  assembler_mk2: ASSEMBLER_CHAIN,
+  assembler_mk3: ASSEMBLER_CHAIN,
+  storage_mk1: LOGISTICS_CHAIN,
+  planetary_logistics_station: LOGISTICS_CHAIN,
+  interstellar_logistics_station: LOGISTICS_CHAIN,
+  wind_turbine: POWER_CHAIN,
+  thermal_power_plant: POWER_CHAIN,
+  solar_panel: POWER_CHAIN,
+  mini_fusion_plant: POWER_CHAIN,
+  accumulator_node: ACCUMULATOR_CHAIN,
+  energy_exchanger: ACCUMULATOR_CHAIN,
+  em_rail_ejector: DYSON_CHAIN,
+  vertical_launching_silo: DYSON_CHAIN,
+  ray_receiver: DYSON_CHAIN,
 };
+
+const FLUID_ITEMS = ITEMS_LIST.filter((item) => item.state === 'fluid');
 
 interface TechUpgradeStep {
   tech: TechDef;
@@ -158,6 +188,7 @@ function buildTechUpgradeSteps(building: BuildingDef): TechUpgradeStep[] {
 
     if (
       (building.id === 'miner_mk1' ||
+        building.id === 'miner_mk2' ||
         building.id === 'water_pump' ||
         building.id === 'oil_extractor') &&
       tech.miningBonusMultiplier &&
@@ -179,12 +210,34 @@ function buildTechUpgradeSteps(building: BuildingDef): TechUpgradeStep[] {
       );
     }
 
+    if (building.id === 'miner_mk1' && tech.unlockBuildings.includes('miner_mk2')) {
+      effects.push('开放进阶替换：大型采矿机 (360/m)');
+    }
+
+    if (building.id === 'arc_smelter' && tech.unlockBuildings.includes('plane_smelter')) {
+      effects.push('开放进阶替换：位面熔炉 (2.00×)');
+    }
+
     if (building.id === 'assembler_mk1' && tech.unlockBuildings.includes('assembler_mk2')) {
       effects.push('开放进阶替换：制造台 Mk.II (1.00×)');
     }
 
+    if (
+      (building.id === 'assembler_mk1' || building.id === 'assembler_mk2') &&
+      tech.unlockBuildings.includes('assembler_mk3')
+    ) {
+      effects.push('开放终阶替换：制造台 Mk.III (1.50×)');
+    }
+
     if (building.id === 'em_rail_ejector' && tech.unlockBuildings.includes('ray_receiver')) {
       effects.push('解锁下游配套：射线接收站 (+15.0 MW)');
+    }
+
+    if (
+      building.id === 'em_rail_ejector' &&
+      tech.unlockBuildings.includes('vertical_launching_silo')
+    ) {
+      effects.push('解锁终局构壳：垂直发射井（吸收太阳帆为永久壳帆）');
     }
 
     const extraRecipes = tech.unlockRecipes.filter((rid) => buildingRecipeIds.has(rid));
@@ -354,6 +407,7 @@ export function BuildingDetailDialog({
               <div className="grid grid-cols-2 gap-1.5">
                 {costEntries.map(([matId, amt]) => {
                   const item = ITEMS_BY_ID[matId];
+                  if (!item) return null;
                   const owned = Math.floor(warehouse[matId] ?? 0);
                   const enough = owned >= amt;
                   return (
@@ -438,7 +492,13 @@ export function BuildingDetailDialog({
                 <KvRow
                   label="制造速度倍率"
                   value={`${building.speedMultiplier.toFixed(2)}×`}
-                  tone={building.speedMultiplier >= 1 ? 'teal' : 'blue'}
+                  tone={
+                    building.speedMultiplier > 1
+                      ? 'purple'
+                      : building.speedMultiplier >= 1
+                        ? 'teal'
+                        : 'blue'
+                  }
                 />
               ) : null}
               <KvRow
@@ -676,10 +736,11 @@ export function BuildingDetailDialog({
                 );
               })}
             </div>
-          ) : building.id === 'miner_mk1' ? (
+          ) : building.id === 'miner_mk1' || building.id === 'miner_mk2' ? (
             <div className="flex flex-wrap gap-1.5">
               {SOLID_ORE_IDS.map((oreId) => {
                 const ore = ITEMS_BY_ID[oreId];
+                const baseRate = building.id === 'miner_mk2' ? 360 : 180;
                 return (
                   <div
                     key={oreId}
@@ -694,12 +755,228 @@ export function BuildingDetailDialog({
                       fallbackTone={ore.tone}
                     />
                     <span className="font-semibold text-fg-primary">{ore.name}</span>
-                    <span className="text-teal font-bold">
-                      {(180 * miningBonus).toFixed(0)}/m
+                    <span className="font-bold text-teal">
+                      {(baseRate * miningBonus).toFixed(0)}/m
                     </span>
                   </div>
                 );
               })}
+            </div>
+          ) : building.id === 'orbital_collector' ? (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2 text-[11.5px] tabular-nums">
+                <div className="inline-flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
+                  <GameIcon
+                    kind="item"
+                    id="hydrogen"
+                    size={18}
+                    alt="氢"
+                    fallbackCode="H2"
+                    fallbackTone="blue"
+                  />
+                  <span className="font-semibold text-fg-primary">氢</span>
+                  <span className="font-bold text-sky">240/m</span>
+                </div>
+                <div className="inline-flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
+                  <GameIcon
+                    kind="item"
+                    id="deuterium"
+                    size={18}
+                    alt="重氢"
+                    fallbackCode="D2"
+                    fallbackTone="purple"
+                  />
+                  <span className="font-semibold text-fg-primary">重氢</span>
+                  <span className="font-bold text-quantum">40/m</span>
+                </div>
+              </div>
+              <div className="rounded-[3px] border border-quantum/40 bg-quantum-soft/40 px-2.5 py-1.5 text-[11px] text-fg-secondary">
+                仅部署于 [04] 环带气态巨星轨道点；免电运行并内置 5000 上限星际供应池，星际物流船可直接跨星拉取。
+              </div>
+            </div>
+          ) : building.id === 'fractionator' ? (
+            <div className="flex flex-wrap items-center gap-2 rounded-[3px] border border-subtle bg-panel px-2.5 py-2 text-[11.5px] tabular-nums">
+              <span className="inline-flex items-center gap-1">
+                <GameIcon
+                  kind="item"
+                  id="hydrogen"
+                  size={18}
+                  alt="氢"
+                  fallbackCode="H2"
+                  fallbackTone="blue"
+                />
+                <span className="font-semibold text-fg-primary">氢 (最高 1800/m)</span>
+              </span>
+              <ArrowRight className="h-3.5 w-3.5 text-quantum" />
+              <span className="inline-flex items-center gap-1">
+                <GameIcon
+                  kind="item"
+                  id="hydrogen"
+                  size={16}
+                  alt="氢回流"
+                  fallbackCode="H2"
+                  fallbackTone="blue"
+                />
+                <span className="text-fg-secondary">主路回流 99%</span>
+              </span>
+              <span className="text-fg-muted">+</span>
+              <span className="inline-flex items-center gap-1">
+                <GameIcon
+                  kind="item"
+                  id="deuterium"
+                  size={18}
+                  alt="重氢"
+                  fallbackCode="D2"
+                  fallbackTone="purple"
+                />
+                <span className="font-bold text-quantum">重氢 1%×阵列</span>
+              </span>
+            </div>
+          ) : building.id === 'fluid_tank' ? (
+            <div className="space-y-2">
+              <div className="flex flex-wrap gap-1.5">
+                {FLUID_ITEMS.map((fluid) => (
+                  <div
+                    key={fluid.id}
+                    className="inline-flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2 py-1 text-[11.5px]"
+                  >
+                    <GameIcon
+                      kind="item"
+                      id={fluid.id}
+                      size={16}
+                      alt={fluid.name}
+                      fallbackCode={fluid.shortCode}
+                      fallbackTone={fluid.tone}
+                    />
+                    <span className="font-semibold text-fg-primary">{fluid.name}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5 text-[11px] text-fg-secondary tabular-nums">
+                2 进 2 出流体专用储罐，单层容量 {FLUID_TANK_SLOTS_PER_STACK} 格（5000 单位），支持垂直堆叠与双出口独立流体过滤。
+              </div>
+            </div>
+          ) : building.id === 'planetary_logistics_station' ||
+            building.id === 'interstellar_logistics_station' ? (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2 text-[11.5px] tabular-nums">
+                <div className="inline-flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
+                  <GameIcon
+                    kind="item"
+                    id="logistics_drone"
+                    size={18}
+                    alt="物流运输机"
+                    fallbackCode="DRN"
+                    fallbackTone="teal"
+                  />
+                  <span className="font-semibold text-fg-primary">物流运输机</span>
+                  <span className="font-bold text-teal">最多 50 架 (24/m·架)</span>
+                </div>
+                {building.id === 'interstellar_logistics_station' ? (
+                  <div className="inline-flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
+                    <GameIcon
+                      kind="item"
+                      id="logistics_vessel"
+                      size={18}
+                      alt="星际物流运输船"
+                      fallbackCode="VSL"
+                      fallbackTone="purple"
+                    />
+                    <span className="font-semibold text-fg-primary">星际运输船</span>
+                    <span className="font-bold text-quantum">最多 10 艘 (180/m·艘)</span>
+                  </div>
+                ) : null}
+              </div>
+              <div className="rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5 text-[11px] text-fg-secondary tabular-nums">
+                {building.id === 'interstellar_logistics_station'
+                  ? '5 物料供需槽（每槽上限 10000，支持本地 + 星际双模式），6 进 6 出（出口独立过滤），待机 -1.0 MW / 满飞 -10.0 MW。'
+                  : '3 物料供需槽（每槽上限 5000，支持本地供应 / 需求 / 仓储），4 进 4 出（出口独立过滤），待机 -500 kW / 满飞 -4.0 MW。'}
+              </div>
+            </div>
+          ) : building.id === 'accumulator_node' ? (
+            <div className="inline-flex flex-wrap items-center gap-2 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5 text-[11.5px] tabular-nums">
+              <GameIcon
+                kind="item"
+                id="accumulator"
+                size={18}
+                alt="蓄电器"
+                fallbackCode="ACC"
+                fallbackTone="muted"
+              />
+              <span className="font-semibold text-fg-primary">单台容量 90 MJ</span>
+              <ArrowRight className="h-3.5 w-3.5 text-teal" />
+              <span className="font-bold text-teal">盈余自动充电 / 亏空自动放电 (±1.50 MW)</span>
+            </div>
+          ) : building.id === 'energy_exchanger' ? (
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 text-[11.5px] tabular-nums">
+              <div className="flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2 py-1.5">
+                <GameIcon
+                  kind="item"
+                  id="accumulator"
+                  size={16}
+                  alt="蓄电器"
+                  fallbackCode="ACC"
+                  fallbackTone="muted"
+                />
+                <ArrowRight className="h-3 w-3 text-sky" />
+                <GameIcon
+                  kind="item"
+                  id="accumulator_full"
+                  size={16}
+                  alt="满蓄电器"
+                  fallbackCode="ACF"
+                  fallbackTone="teal"
+                />
+                <span className="font-semibold text-sky">充电 -45 MW (2s/颗)</span>
+              </div>
+              <div className="flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2 py-1.5">
+                <GameIcon
+                  kind="item"
+                  id="accumulator_full"
+                  size={16}
+                  alt="满蓄电器"
+                  fallbackCode="ACF"
+                  fallbackTone="teal"
+                />
+                <ArrowRight className="h-3 w-3 text-amber" />
+                <GameIcon
+                  kind="item"
+                  id="accumulator"
+                  size={16}
+                  alt="蓄电器"
+                  fallbackCode="ACC"
+                  fallbackTone="muted"
+                />
+                <span className="font-semibold text-amber">放电 +45 MW (2s/颗)</span>
+              </div>
+            </div>
+          ) : building.id === 'mini_fusion_plant' ? (
+            <div className="inline-flex items-center gap-2 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5 text-[11.5px] tabular-nums">
+              <GameIcon
+                kind="item"
+                id="deuteron_fuel_rod"
+                size={18}
+                alt="氘核燃料棒"
+                fallbackCode="DFR"
+                fallbackTone="blue"
+              />
+              <span className="font-semibold text-fg-primary">氘核燃料棒 ×2.0/m</span>
+              <ArrowRight className="h-3.5 w-3.5 text-teal" />
+              <span className="font-bold text-teal">稳定清洁发电 +15.00 MW</span>
+            </div>
+          ) : building.id === 'vertical_launching_silo' ? (
+            <div className="inline-flex flex-wrap items-center gap-2 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5 text-[11.5px] tabular-nums">
+              <GameIcon
+                kind="item"
+                id="small_carrier_rocket"
+                size={18}
+                alt="小型运载火箭"
+                fallbackCode="RKT"
+                fallbackTone="orange"
+              />
+              <span className="font-semibold text-fg-primary">小型运载火箭 ×5.0/m</span>
+              <ArrowRight className="h-3.5 w-3.5 text-quantum" />
+              <span className="font-bold text-quantum">永久戴森壳结构点 (+96 kW · 吸收 20 永久壳帆)</span>
             </div>
           ) : building.id === 'water_pump' ? (
             <div className="inline-flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5 text-[11.5px] tabular-nums">
