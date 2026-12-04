@@ -1,0 +1,89 @@
+import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import type { ResolvedTheme, SimulationSpeed, ThemeMode } from '@/types';
+
+function resolveSystemTheme(): ResolvedTheme {
+  if (typeof window === 'undefined' || !window.matchMedia) {
+    return 'dark';
+  }
+  return window.matchMedia('(prefers-color-scheme: dark)').matches
+    ? 'dark'
+    : 'light';
+}
+
+export function resolveThemeMode(mode: ThemeMode): ResolvedTheme {
+  return mode === 'system' ? resolveSystemTheme() : mode;
+}
+
+export interface PreferencesState {
+  theme: ThemeMode;
+  resolvedTheme: ResolvedTheme;
+  leftSidebarOpen: boolean;
+  rightSidebarOpen: boolean;
+  showGrid: boolean;
+  simulationSpeed: SimulationSpeed;
+  setTheme: (theme: ThemeMode) => void;
+  toggleTheme: () => void;
+  syncSystemTheme: () => void;
+  toggleLeftSidebar: () => void;
+  toggleRightSidebar: () => void;
+  setShowGrid: (show: boolean) => void;
+  setSimulationSpeed: (speed: SimulationSpeed) => void;
+}
+
+export const usePreferencesStore = create<PreferencesState>()(
+  persist(
+    (set, get) => ({
+      theme: 'dark',
+      resolvedTheme: 'dark',
+      leftSidebarOpen: true,
+      rightSidebarOpen: true,
+      showGrid: true,
+      simulationSpeed: 1,
+
+      setTheme: (theme) =>
+        set({
+          theme,
+          resolvedTheme: resolveThemeMode(theme),
+        }),
+
+      toggleTheme: () => {
+        const next: ResolvedTheme =
+          get().resolvedTheme === 'dark' ? 'light' : 'dark';
+        set({ theme: next, resolvedTheme: next });
+      },
+
+      syncSystemTheme: () => {
+        const mode = get().theme;
+        if (mode === 'system') {
+          set({ resolvedTheme: resolveSystemTheme() });
+        }
+      },
+
+      toggleLeftSidebar: () =>
+        set((state) => ({ leftSidebarOpen: !state.leftSidebarOpen })),
+
+      toggleRightSidebar: () =>
+        set((state) => ({ rightSidebarOpen: !state.rightSidebarOpen })),
+
+      setShowGrid: (showGrid) => set({ showGrid }),
+
+      setSimulationSpeed: (simulationSpeed) => set({ simulationSpeed }),
+    }),
+    {
+      name: 'dsp-studio:preferences',
+      partialize: (state) => ({
+        theme: state.theme,
+        leftSidebarOpen: state.leftSidebarOpen,
+        rightSidebarOpen: state.rightSidebarOpen,
+        showGrid: state.showGrid,
+        simulationSpeed: state.simulationSpeed,
+      }),
+      onRehydrateStorage: () => (state) => {
+        if (state) {
+          state.resolvedTheme = resolveThemeMode(state.theme);
+        }
+      },
+    },
+  ),
+);

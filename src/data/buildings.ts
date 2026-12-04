@@ -1,0 +1,339 @@
+import type { SemanticTone } from '@/types';
+import type { BuildingMaterialId } from './items';
+
+export type BuildingId =
+  | 'ore_vein'
+  | 'landing_pod'
+  | 'miner_mk1'
+  | 'water_pump'
+  | 'oil_extractor'
+  | 'arc_smelter'
+  | 'assembler_mk1'
+  | 'assembler_mk2'
+  | 'oil_refinery'
+  | 'chemical_plant'
+  | 'splitter'
+  | 'storage_mk1'
+  | 'wind_turbine'
+  | 'solar_panel'
+  | 'thermal_power_plant'
+  | 'matrix_lab'
+  | 'em_rail_ejector'
+  | 'ray_receiver'
+  | 'blueprint_module';
+
+export type BuildingGroup = 'terrain' | '01' | '02' | '03' | '04' | '05';
+export type StackKind = 'none' | 'processor' | 'vertical' | 'generator';
+
+export type MaterialCost = Partial<Record<BuildingMaterialId, number>>;
+
+export interface BuildingDef {
+  id: BuildingId;
+  name: string;
+  code: string;
+  group: BuildingGroup;
+  /** Whether user can drag/place it directly from the building palette */
+  placeable: boolean;
+  /** Whether user can demolish this building */
+  destructible: boolean;
+  /** Power in kW: positive = generation, negative = consumption, 0 = passive */
+  powerKw: number;
+  /** Crafting speed multiplier (0.75 for assembler_mk1, 1.0 for others) */
+  speedMultiplier: number;
+  stackKind: StackKind;
+  accent: SemanticTone;
+  buildCost: MaterialCost;
+  description: string;
+}
+
+export const BUILDINGS_LIST: BuildingDef[] = [
+  // Terrain & Core
+  {
+    id: 'ore_vein',
+    name: '天然矿脉',
+    code: 'VEIN',
+    group: 'terrain',
+    placeable: false,
+    destructible: false,
+    powerKw: 0,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'blue',
+    buildCost: {},
+    description: '星球自然生成的无限储量资源点，供匹配采集设备接入。',
+  },
+  {
+    id: 'landing_pod',
+    name: '伊卡洛斯着陆舱',
+    code: 'POD',
+    group: 'terrain',
+    placeable: false,
+    destructible: false,
+    powerKw: 2000,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'teal',
+    buildCost: {},
+    description: '母星核心基地：提供 +2.00 MW 起步电力，双入口自动回收建材入库，并提供应急建材补给。',
+  },
+
+  // 01 // 采集
+  {
+    id: 'miner_mk1',
+    name: '采矿机 Mk.I',
+    code: 'MIN',
+    group: '01',
+    placeable: true,
+    destructible: true,
+    powerKw: -420,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'blue',
+    buildCost: { iron_ingot: 4, circuit_board: 2, magnetic_coil: 2, gear: 2 },
+    description: '左口仅连固体矿脉（铁/铜/石/煤），右口产出对应矿石 30/min。',
+  },
+  {
+    id: 'water_pump',
+    name: '抽水站',
+    code: 'PMP',
+    group: '01',
+    placeable: true,
+    destructible: true,
+    powerKw: -300,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'blue',
+    buildCost: { iron_ingot: 6, stone_brick: 4, circuit_board: 2 },
+    description: '左口仅连海岸水源点，右口持续抽取水 60/min。',
+  },
+  {
+    id: 'oil_extractor',
+    name: '原油萃取站',
+    code: 'OIL',
+    group: '01',
+    placeable: true,
+    destructible: true,
+    powerKw: -840,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'orange',
+    buildCost: { iron_ingot: 10, stone_brick: 8, circuit_board: 4, gear: 4 },
+    description: '左口仅连原油渗出点，按油井丰度产出原油 30~45/min。',
+  },
+
+  // 02 // 制造
+  {
+    id: 'arc_smelter',
+    name: '电弧熔炉',
+    code: 'SML',
+    group: '02',
+    placeable: true,
+    destructible: true,
+    powerKw: -360,
+    speedMultiplier: 1,
+    stackKind: 'processor',
+    accent: 'teal',
+    buildCost: { iron_ingot: 4, stone_brick: 2, circuit_board: 2, magnetic_coil: 2 },
+    description: '高温电弧冶炼铁块、铜块、磁铁、石材、玻璃与高能石墨。',
+  },
+  {
+    id: 'assembler_mk1',
+    name: '制造台 Mk.I',
+    code: 'AS1',
+    group: '02',
+    placeable: true,
+    destructible: true,
+    powerKw: -270,
+    speedMultiplier: 0.75,
+    stackKind: 'processor',
+    accent: 'teal',
+    buildCost: { iron_ingot: 4, gear: 4, circuit_board: 2 },
+    description: '基础组装设备，制造速度倍率 0.75x。',
+  },
+  {
+    id: 'assembler_mk2',
+    name: '制造台 Mk.II',
+    code: 'AS2',
+    group: '02',
+    placeable: true,
+    destructible: true,
+    powerKw: -540,
+    speedMultiplier: 1,
+    stackKind: 'processor',
+    accent: 'teal',
+    buildCost: { iron_ingot: 8, gear: 6, circuit_board: 4, magnetic_coil: 4 },
+    description: '高速组装设备，制造速度倍率 1.00x。',
+  },
+  {
+    id: 'oil_refinery',
+    name: '原油精炼厂',
+    code: 'REF',
+    group: '02',
+    placeable: true,
+    destructible: true,
+    powerKw: -960,
+    speedMultiplier: 1,
+    stackKind: 'processor',
+    accent: 'orange',
+    buildCost: { iron_ingot: 10, stone_brick: 8, circuit_board: 4 },
+    description: '双输出精炼核心：任一输出口满仓都会触发背压 BLOCKED 停产。',
+  },
+  {
+    id: 'chemical_plant',
+    name: '化工厂',
+    code: 'CHM',
+    group: '02',
+    placeable: true,
+    destructible: true,
+    powerKw: -720,
+    speedMultiplier: 1,
+    stackKind: 'processor',
+    accent: 'purple',
+    buildCost: { iron_ingot: 8, stone_brick: 8, circuit_board: 4, copper_ingot: 4 },
+    description: '合成硫酸与石墨烯的精密化工反应器。',
+  },
+
+  // 03 // 物流
+  {
+    id: 'splitter',
+    name: '四向分流器',
+    code: 'SPL',
+    group: '03',
+    placeable: true,
+    destructible: true,
+    powerKw: 0,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'blue',
+    buildCost: { iron_ingot: 3, gear: 2, circuit_board: 1 },
+    description: '左 2 进右 2 出，支持均分 / 上口优先 / 下口优先与可选物品过滤，化解双产物死锁。',
+  },
+  {
+    id: 'storage_mk1',
+    name: '储物仓 / 缓冲罐',
+    code: 'STR',
+    group: '03',
+    placeable: true,
+    destructible: true,
+    powerKw: 0,
+    speedMultiplier: 1,
+    stackKind: 'vertical',
+    accent: 'blue',
+    buildCost: { iron_ingot: 4, stone_brick: 4 },
+    description: '左 2 进右 2 出大容量缓冲（2,000/层），默认本地储存，可在检视面板开启同步供入全局建材库。',
+  },
+
+  // 04 // 能源与终局
+  {
+    id: 'wind_turbine',
+    name: '风力涡轮机',
+    code: 'WND',
+    group: '04',
+    placeable: true,
+    destructible: true,
+    powerKw: 300,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'teal',
+    buildCost: { iron_ingot: 4, gear: 1, magnetic_coil: 2 },
+    description: '免燃料清洁风力发电，稳定输出 +300 kW。',
+  },
+  {
+    id: 'solar_panel',
+    name: '太阳能板',
+    code: 'SOL',
+    group: '04',
+    placeable: true,
+    destructible: true,
+    powerKw: 360,
+    speedMultiplier: 1,
+    stackKind: 'generator',
+    accent: 'orange',
+    buildCost: { copper_ingot: 6, circuit_board: 4, stone_brick: 4 },
+    description: '免燃料光伏发电节点，单台 +360 kW，支持紧凑阵列并联。',
+  },
+  {
+    id: 'thermal_power_plant',
+    name: '火力发电厂',
+    code: 'THM',
+    group: '04',
+    placeable: true,
+    destructible: true,
+    powerKw: 2160,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'orange',
+    buildCost: { iron_ingot: 8, stone_brick: 4, gear: 4, magnetic_coil: 4 },
+    description: '燃烧煤(15/m)、高能石墨(7.5/m)、精炼油(10/m)或氢(10/m)发电 +2.16 MW。',
+  },
+  {
+    id: 'matrix_lab',
+    name: '矩阵研究站',
+    code: 'LAB',
+    group: '04',
+    placeable: true,
+    destructible: true,
+    powerKw: -480,
+    speedMultiplier: 1,
+    stackKind: 'vertical',
+    accent: 'blue',
+    buildCost: { iron_ingot: 6, copper_ingot: 4, circuit_board: 4, magnetic_coil: 4 },
+    description: '支持垂直堆叠；可切换矩阵合成（蓝糖/红糖）或科技研究模式。',
+  },
+  {
+    id: 'em_rail_ejector',
+    name: '电磁轨道弹射器',
+    code: 'EMR',
+    group: '04',
+    placeable: true,
+    destructible: true,
+    powerKw: -1200,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'orange',
+    buildCost: { iron_ingot: 16, gear: 12, circuit_board: 8, magnetic_coil: 8 },
+    description: '消耗输入的太阳帆发射入恒星轨道，最高 10 枚/min，构建戴森云。',
+  },
+  {
+    id: 'ray_receiver',
+    name: '射线接收站',
+    code: 'RAY',
+    group: '04',
+    placeable: true,
+    destructible: true,
+    powerKw: 15000,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'purple',
+    buildCost: { iron_ingot: 16, copper_ingot: 12, circuit_board: 10, magnetic_coil: 10 },
+    description: '从在轨戴森云按 80% 效率接收高能射线并网，单台最高 +15.0 MW。',
+  },
+
+  // 05 // 蓝图子模块
+  {
+    id: 'blueprint_module',
+    name: '封装子模块',
+    code: 'MOD',
+    group: '05',
+    placeable: false,
+    destructible: true,
+    powerKw: 0,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'purple',
+    buildCost: {},
+    description: '由多个加工/物流节点封装而成的黑盒复合子模块，支持真实内部演算与拆解展开。',
+  },
+];
+
+export const BUILDINGS_BY_ID: Record<BuildingId, BuildingDef> = Object.fromEntries(
+  BUILDINGS_LIST.map((b) => [b.id, b]),
+) as Record<BuildingId, BuildingDef>;
+
+export const PALETTE_GROUP_LABELS: Record<'01' | '02' | '03' | '04' | '05', string> = {
+  '01': '01 // 资源采集',
+  '02': '02 // 冶炼与制造',
+  '03': '03 // 物流设施',
+  '04': '04 // 能源与科研终局',
+  '05': '05 // 封装子模块',
+};

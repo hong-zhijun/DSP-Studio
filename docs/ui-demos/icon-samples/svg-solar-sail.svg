@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="ss-gold" x1="8" y1="10" x2="56" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE047"/>
+      <stop offset="50%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#B45309"/>
+    </linearGradient>
+    <linearGradient id="ss-wing2" x1="16" y1="18" x2="52" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+  </defs>
+  <!-- 菱形太阳帆四翼面板 -->
+  <polygon points="32,6 50,28 32,30" fill="url(#ss-gold)" stroke="#FEF08A" stroke-width="1.3" stroke-linejoin="round"/>
+  <polygon points="32,6 14,28 32,30" fill="url(#ss-wing2)" stroke="#FDE68A" stroke-width="1.3" stroke-linejoin="round"/>
+  <polygon points="32,58 50,36 32,34" fill="url(#ss-wing2)" stroke="#FDE68A" stroke-width="1.3" stroke-linejoin="round"/>
+  <polygon points="32,58 14,36 32,34" fill="url(#ss-gold)" stroke="#FEF08A" stroke-width="1.3" stroke-linejoin="round"/>
+  <!-- 左右展开副翼 -->
+  <polygon points="6,32 14,25 27,32 14,39" fill="url(#ss-gold)" stroke="#FEF08A" stroke-width="1.2"/>
+  <polygon points="58,32 50,25 37,32 50,39" fill="url(#ss-wing2)" stroke="#FEF08A" stroke-width="1.2"/>
+  <!-- 石墨烯晶格细线 -->
+  <line x1="23" y1="18" x2="41" y2="18" stroke="#78350F" stroke-width="0.9" opacity="0.55"/>
+  <line x1="19" y1="24" x2="45" y2="24" stroke="#78350F" stroke-width="0.9" opacity="0.55"/>
+  <line x1="19" y1="40" x2="45" y2="40" stroke="#78350F" stroke-width="0.9" opacity="0.55"/>
+  <line x1="23" y1="46" x2="41" y2="46" stroke="#78350F" stroke-width="0.9" opacity="0.55"/>
+  <!-- 中央光子合并器核心 -->
+  <polygon points="32,24 40,32 32,40 24,32" fill="#0F172A" stroke="#38BDF8" stroke-width="1.8"/>
+  <circle cx="32" cy="32" r="3.5" fill="#7DD3FC"/>
+</svg>

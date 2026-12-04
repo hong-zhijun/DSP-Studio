@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DSP-Studio UI 方案二：全屏悬浮岛空间画布 (Figma / ComfyUI 风格)</title>
+  <style>
+    :root[data-theme="light"] {
+      --bg-canvas: #f4f6fb;
+      --grid-line: rgba(148, 163, 184, 0.22);
+      --glass-bg: rgba(255, 255, 255, 0.84);
+      --node-bg: rgba(255, 255, 255, 0.95);
+      --subtle-bg: rgba(241, 245, 249, 0.9);
+      --border: rgba(148, 163, 184, 0.32);
+      --fg-primary: #0f172a;
+      --fg-secondary: #475569;
+      --fg-muted: #94a3b8;
+      --shadow-island: 0 12px 32px rgba(15, 23, 42, 0.09), 0 2px 6px rgba(15, 23, 42, 0.04);
+      --edge-track: rgba(148, 163, 184, 0.45);
+      --cyan: #0891b2;
+      --amber: #d97706;
+      --pink: #db2777;
+      --indigo: #4f46e5;
+      --emerald: #059669;
+    }
+
+    :root[data-theme="dark"] {
+      --bg-canvas: #07090e;
+      --grid-line: rgba(148, 163, 184, 0.08);
+      --glass-bg: rgba(17, 21, 31, 0.78);
+      --node-bg: rgba(19, 24, 36, 0.92);
+      --subtle-bg: rgba(30, 38, 56, 0.75);
+      --border: rgba(148, 163, 184, 0.16);
+      --fg-primary: #f1f5f9;
+      --fg-secondary: #94a3b8;
+      --fg-muted: #64748b;
+      --shadow-island: 0 16px 40px rgba(0, 0, 0, 0.55);
+      --edge-track: rgba(100, 116, 139, 0.35);
+      --cyan: #22d3ee;
+      --amber: #fbbf24;
+      --pink: #f472b6;
+      --indigo: #818cf8;
+      --emerald: #34d399;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background-color: var(--bg-canvas);
+      background-image:
+        linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+      background-size: 32px 32px;
+      color: var(--fg-primary);
+      height: 100vh;
+      width: 100vw;
+      overflow: hidden;
+      position: relative;
+      user-select: none;
+      transition: background-color 0.25s, color 0.25s;
+    }
+
+    #flowCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    /* 顶部居中悬浮灵动岛 */
+    .top-island {
+      position: fixed;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--glass-bg);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 7px 14px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      box-shadow: var(--shadow-island);
+      z-index: 30;
+      font-size: 12.5px;
+    }
+    .island-divider {
+      width: 1px;
+      height: 16px;
+      background: var(--border);
+    }
+    .matrix-cubes {
+      display: flex;
+      gap: 10px;
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+    }
+    .cube { display: flex; align-items: center; gap: 4px; }
+    .cube i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+
+    .pill-btn {
+      border: 1px solid var(--border);
+      background: var(--subtle-bg);
+      color: var(--fg-primary);
+      padding: 4px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    /* 右上角悬浮毛玻璃戴森球球体窗 */
+    .dyson-orb {
+      position: fixed;
+      top: 16px;
+      right: 20px;
+      width: 215px;
+      background: var(--glass-bg);
+      backdrop-filter: blur(16px);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 12px;
+      box-shadow: var(--shadow-island);
+      z-index: 30;
+      text-align: center;
+    }
+    #orbCanvas {
+      width: 100%;
+      height: 145px;
+      display: block;
+    }
+    .orb-caption {
+      font-size: 11px;
+      color: var(--fg-secondary);
+      display: flex;
+      justify-content: space-between;
+      padding-top: 6px;
+      border-top: 1px solid var(--border);
+    }
+
+    /* 底部居中悬浮 Dock 工具栏 */
+    .bottom-dock {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--glass-bg);
+      backdrop-filter: blur(16px);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 8px 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      box-shadow: var(--shadow-island);
+      z-index: 30;
+    }
+    .dock-item {
+      padding: 8px 13px;
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      color: var(--fg-secondary);
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .dock-item:hover, .dock-item.active {
+      background: var(--subtle-bg);
+      color: var(--fg-primary);
+      transform: translateY(-2px);
+    }
+
+    /* 模块化顶部色带节点卡片 */
+    .f-node {
+      position: absolute;
+      width: 228px;
+      background: var(--node-bg);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      box-shadow: var(--shadow-island);
+      overflow: hidden;
+    }
+    .f-stripe { height: 4px; width: 100%; }
+    .f-content { padding: 12px 14px; }
+    .f-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .f-title { font-size: 13px; font-weight: 600; }
+    .f-sub { font-size: 11px; color: var(--fg-muted); }
+    .port-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 11.5px;
+    }
+    .port-pill {
+      display: flex;
+      justify-content: space-between;
+      padding: 5px 9px;
+      border-radius: 8px;
+      background: var(--subtle-bg);
+      color: var(--fg-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+    .port-pill strong { color: var(--fg-primary); }
+  </style>
+</head>
+<body>
+  <canvas id="flowCanvas"></canvas>
+
+  <!-- 顶部居中灵动岛 -->
+  <header class="top-island">
+    <div style="font-weight:700;display:flex;align-items:center;gap:6px;">
+      <span style="color:var(--cyan)">✦</span>
+      <span>海洋星 · 精炼化工区</span>
+    </div>
+    <div class="island-divider"></div>
+    <div style="color:var(--emerald);font-weight:600;">⚡ 128.4 / 160 MW</div>
+    <div class="island-divider"></div>
+    <div class="matrix-cubes">
+      <span class="cube"><i style="background:#38bdf8"></i>180/m</span>
+      <span class="cube"><i style="background:#f43f5e"></i>180/m</span>
+      <span class="cube"><i style="background:#facc15"></i>90/m</span>
+    </div>
+    <div class="island-divider"></div>
+    <button class="pill-btn" onclick="toggleTheme()" id="themeBtn">☀️ 浅色工作台</button>
+  </header>
+
+  <!-- 右上角悬浮戴森球雷达球 -->
+  <aside class="dyson-orb">
+    <div style="font-size:11.5px;font-weight:600;margin-bottom:4px;">天鹅座 α · 戴森壳层 #1</div>
+    <canvas id="orbCanvas"></canvas>
+    <div class="orb-caption">
+      <span>壳面节点 48/120</span>
+      <strong style="color:var(--cyan)">4.62 GW</strong>
+    </div>
+  </aside>
+
+  <!-- 空间画布节点：展示双产物精炼 + 无线物流塔 Pub/Sub -->
+  <div class="f-node" id="fn1" style="left: 90px; top: 195px;">
+    <div class="f-stripe" style="background: var(--amber);"></div>
+    <div class="f-content">
+      <div class="f-head">
+        <div>
+          <div class="f-title">🛢️ 原油萃取站 #04</div>
+          <div class="f-sub">丰度 4.82 /s · 满载</div>
+        </div>
+      </div>
+      <div class="port-list">
+        <div class="port-pill"><span>原油输出</span><strong style="color:var(--amber)">240 /min →</strong></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="f-node" id="fn2" style="left: 420px; top: 165px;">
+    <div class="f-stripe" style="background: var(--cyan);"></div>
+    <div class="f-content">
+      <div class="f-head">
+        <div>
+          <div class="f-title">🧪 原油精炼厂 (×4)</div>
+          <div class="f-sub">等离子精炼 · 双产物</div>
+        </div>
+      </div>
+      <div class="port-list">
+        <div class="port-pill"><span>← 原油消耗</span><strong>240 /min</strong></div>
+        <div class="port-pill"><span>精炼油 (主产物)</span><strong style="color:var(--amber)">240 /min →</strong></div>
+        <div class="port-pill"><span>氢 (副产物 · 防堵监控)</span><strong style="color:var(--cyan)">120 /min →</strong></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="f-node" id="fn3" style="left: 770px; top: 105px;">
+    <div class="f-stripe" style="background: var(--pink);"></div>
+    <div class="f-content">
+      <div class="f-head">
+        <div>
+          <div class="f-title">🔥 能量矩阵研究站</div>
+          <div class="f-sub">红糖合成 (氢 + 高能石墨)</div>
+        </div>
+      </div>
+      <div class="port-list">
+        <div class="port-pill"><span>← 精炼裂解石墨</span><strong>120 /min</strong></div>
+        <div class="port-pill"><span>产出：能量矩阵</span><strong style="color:var(--pink)">120 /min</strong></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="f-node" id="fn4" style="left: 770px; top: 300px;">
+    <div class="f-stripe" style="background: var(--indigo);"></div>
+    <div class="f-content">
+      <div class="f-head">
+        <div>
+          <div class="f-title">📡 星际物流塔 (ILS)</div>
+          <div class="f-sub">无线 Pub/Sub 跨画布广播</div>
+        </div>
+      </div>
+      <div class="port-list">
+        <div class="port-pill"><span>[Supply] 氢库存</span><strong style="color:var(--indigo)">8,420 / 10k</strong></div>
+        <div class="port-pill"><span>翘曲器储备</span><strong>50 / 50 枚</strong></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 底部悬浮工具栏 -->
+  <nav class="bottom-dock">
+    <div class="dock-item active">✋ 漫游 (Space)</div>
+    <div class="dock-item">⛏️ 采集节点</div>
+    <div class="dock-item">⚙️ 生产/化工</div>
+    <div class="dock-item">🔀 优先分流器</div>
+    <div class="dock-item">📡 物流塔 (Pub/Sub)</div>
+    <div class="dock-item">🧬 科技树 (T)</div>
+    <div class="dock-item">📦 封装子蓝图</div>
+  </nav>
+
+  <script>
+    function toggleTheme() {
+      const root = document.documentElement;
+      const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      document.getElementById('themeBtn').textContent = next === 'dark' ? '☀️ 浅色工作台' : '🌙 深色太空台';
+    }
+
+    const canvas = document.getElementById('flowCanvas');
+    const ctx = canvas.getContext('2d');
+    const edges = [
+      { a: 'fn1', b: 'fn2', ay: 0.65, by: 0.42, color: '#fbbf24' },
+      { a: 'fn2', b: 'fn3', ay: 0.62, by: 0.55, color: '#f472b6' },
+      { a: 'fn2', b: 'fn4', ay: 0.82, by: 0.52, color: '#22d3ee' }
+    ];
+
+    function ptOnBezier(p0, p1, p2, p3, t) {
+      const u = 1 - t;
+      return {
+        x: u*u*u*p0.x + 3*u*u*t*p1.x + 3*u*t*t*p2.x + t*t*t*p3.x,
+        y: u*u*u*p0.y + 3*u*u*t*p1.y + 3*u*t*t*p2.y + t*t*t*p3.y
+      };
+    }
+
+    let f = 0;
+    function drawEdges() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const track = getComputedStyle(document.documentElement).getPropertyValue('--edge-track').trim();
+
+      edges.forEach((e, idx) => {
+        const ra = document.getElementById(e.a).getBoundingClientRect();
+        const rb = document.getElementById(e.b).getBoundingClientRect();
+        const p0 = { x: ra.right, y: ra.top + ra.height * e.ay };
+        const p3 = { x: rb.left, y: rb.top + rb.height * e.by };
+        const d = (p3.x - p0.x) * 0.55;
+        const p1 = { x: p0.x + d, y: p0.y };
+        const p2 = { x: p3.x - d, y: p3.y };
+
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.bezierCurveTo(p1.x, p1.y, p2.x, p2.y, p3.x, p3.y);
+        ctx.strokeStyle = track;
+        ctx.lineWidth = 3;
+        ctx.stroke();
+
+        for (let i = 0; i < 5; i++) {
+          const t = ((f * 0.0055) + i * 0.2 + idx * 0.07) % 1;
+          const p = ptOnBezier(p0, p1, p2, p3, t);
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 4.2, 0, Math.PI * 2);
+          ctx.fillStyle = e.color;
+          ctx.shadowBlur = 8;
+          ctx.shadowColor = e.color;
+          ctx.fill();
+          ctx.shadowBlur = 0;
+        }
+      });
+      f++;
+      requestAnimationFrame(drawEdges);
+    }
+
+    const orb = document.getElementById('orbCanvas');
+    const octx = orb.getContext('2d');
+    let rot = 0;
+    function drawOrb() {
+      const r = orb.getBoundingClientRect();
+      orb.width = r.width * devicePixelRatio;
+      orb.height = r.height * devicePixelRatio;
+      octx.scale(devicePixelRatio, devicePixelRatio);
+      const cx = r.width / 2, cy = r.height / 2, R = 50;
+      octx.clearRect(0, 0, r.width, r.height);
+
+      // 发光蓝巨星
+      const g = octx.createRadialGradient(cx, cy, 3, cx, cy, 32);
+      g.addColorStop(0, '#bae6fd');
+      g.addColorStop(0.5, 'rgba(56,189,248,0.45)');
+      g.addColorStop(1, 'rgba(56,189,248,0)');
+      octx.fillStyle = g;
+      octx.beginPath();
+      octx.arc(cx, cy, 32, 0, Math.PI * 2);
+      octx.fill();
+
+      // 六边形蜂窝感戴森环
+      octx.strokeStyle = 'rgba(34, 211, 238, 0.42)';
+      octx.lineWidth = 1.2;
+      for (let i = 0; i < 4; i++) {
+        octx.save();
+        octx.translate(cx, cy);
+        octx.rotate(rot * 0.5 + i * 0.78);
+        octx.beginPath();
+        octx.ellipse(0, 0, R, R * 0.36, 0, 0, Math.PI * 2);
+        octx.stroke();
+        octx.restore();
+      }
+      rot += 0.01;
+      requestAnimationFrame(drawOrb);
+    }
+
+    drawEdges();
+    drawOrb();
+  </script>
+</body>
+</html>

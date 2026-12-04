@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DSP-Studio UI 方案三：精密工程量化终端 (VS Code / 工业遥测风格)</title>
+  <style>
+    :root[data-theme="light"] {
+      --bg-base: #f3f4f6;
+      --bg-panel: #ffffff;
+      --bg-header: #f8fafc;
+      --bg-cell: #f1f5f9;
+      --border: #d1d5db;
+      --border-strong: #9ca3af;
+      --fg-primary: #111827;
+      --fg-secondary: #4b5563;
+      --fg-muted: #6b7280;
+      --cad-grid: rgba(156, 163, 175, 0.25);
+      --teal: #0d9488;
+      --orange: #ea580c;
+      --blue: #0284c7;
+      --red: #dc2626;
+      --wire: #9ca3af;
+    }
+
+    :root[data-theme="dark"] {
+      --bg-base: #0b0e11;
+      --bg-panel: #11161c;
+      --bg-header: #161d26;
+      --bg-cell: #19222d;
+      --border: #243040;
+      --border-strong: #35475e;
+      --fg-primary: #e2e8f0;
+      --fg-secondary: #94a3b8;
+      --fg-muted: #64748b;
+      --cad-grid: rgba(56, 189, 248, 0.055);
+      --teal: #2dd4bf;
+      --orange: #fb923c;
+      --blue: #38bdf8;
+      --red: #f87171;
+      --wire: #2b3b4e;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "JetBrains Mono", "SFMono-Regular", Consolas, "PingFang SC", "Microsoft YaHei", monospace;
+      background: var(--bg-base);
+      color: var(--fg-primary);
+      height: 100vh;
+      display: grid;
+      grid-template-rows: 38px 1fr 168px;
+      grid-template-columns: 48px 1fr;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    /* 顶栏通栏 */
+    .term-header {
+      grid-column: 1 / -1;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 12px;
+      font-size: 12px;
+    }
+    .sys-path { display: flex; align-items: center; gap: 10px; }
+    .tag-chip {
+      padding: 2px 7px;
+      background: var(--bg-cell);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      font-size: 11px;
+      color: var(--teal);
+    }
+    .term-btn {
+      padding: 3px 10px;
+      background: var(--bg-cell);
+      border: 1px solid var(--border);
+      color: var(--fg-primary);
+      font-family: inherit;
+      font-size: 11.5px;
+      border-radius: 3px;
+      cursor: pointer;
+    }
+
+    /* 左侧极窄图标栏 (VS Code 风格) */
+    .activity-rail {
+      grid-row: 2 / 4;
+      background: var(--bg-panel);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding-top: 10px;
+      gap: 10px;
+    }
+    .rail-icon {
+      width: 34px; height: 34px;
+      border-radius: 4px;
+      display: grid; place-items: center;
+      font-size: 15px;
+      cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .rail-icon.active {
+      background: var(--bg-cell);
+      border-color: var(--teal);
+    }
+
+    /* CAD 工程方格画布 */
+    .cad-canvas {
+      position: relative;
+      background-color: var(--bg-base);
+      background-image:
+        linear-gradient(var(--cad-grid) 1px, transparent 1px),
+        linear-gradient(90deg, var(--cad-grid) 1px, transparent 1px);
+      background-size: 24px 24px;
+      overflow: hidden;
+    }
+    #orthoCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    /* 工程原理图表格节点 */
+    .eng-node {
+      position: absolute;
+      width: 236px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      font-size: 11.5px;
+    }
+    .eng-head {
+      background: var(--bg-header);
+      border-bottom: 1px solid var(--border);
+      padding: 5px 9px;
+      display: flex;
+      justify-content: space-between;
+      font-weight: 700;
+    }
+    .eng-table {
+      padding: 7px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .kv {
+      display: flex;
+      justify-content: space-between;
+      color: var(--fg-secondary);
+    }
+    .kv b { color: var(--fg-primary); font-weight: 600; }
+    .buf-bar {
+      display: grid;
+      grid-template-columns: repeat(10, 1fr);
+      gap: 2px;
+      margin-top: 3px;
+    }
+    .buf-seg { height: 5px; background: var(--bg-cell); }
+    .buf-seg.on { background: var(--teal); }
+    .buf-seg.warn { background: var(--orange); }
+
+    /* 底部三联工程监控坞 */
+    .bottom-telemetry {
+      background: var(--bg-panel);
+      border-top: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: 1.1fr 1.2fr 1fr;
+    }
+    .tele-pane {
+      padding: 10px 14px;
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .tele-pane:last-child { border-right: none; }
+    .pane-title {
+      font-size: 11px;
+      color: var(--fg-muted);
+      display: flex;
+      justify-content: space-between;
+      text-transform: uppercase;
+      margin-bottom: 6px;
+    }
+    .bus-row {
+      display: grid;
+      grid-template-columns: 90px 65px 1fr 75px;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      padding: 4px 0;
+      border-bottom: 1px dashed var(--border);
+    }
+    .mini-track { height: 6px; background: var(--bg-cell); border-radius: 2px; overflow: hidden; }
+    .mini-fill { height: 100%; background: var(--blue); }
+  </style>
+</head>
+<body>
+  <header class="term-header">
+    <div class="sys-path">
+      <strong>DSP//TERMINAL</strong>
+      <span class="tag-chip">SECTOR: 64-ALTAIR-III</span>
+      <span style="color:var(--fg-muted)">TICK: 60.0 Hz (Worker 0.4ms)</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:12px;">
+      <span>⚡ GRID: <b style="color:var(--teal)">842.0 MW / 1.20 GW</b> (70.1%)</span>
+      <span>🚀 ROCKETS: <b style="color:var(--orange)">30.0 /min</b></span>
+      <button class="term-btn" onclick="toggleTheme()" id="themeBtn">[LIGHT / 浅色]</button>
+    </div>
+  </header>
+
+  <aside class="activity-rail">
+    <div class="rail-icon active" title="产线拓扑图">📐</div>
+    <div class="rail-icon" title="建筑指令盘">🧱</div>
+    <div class="rail-icon" title="星际物流总线">📡</div>
+    <div class="rail-icon" title="全厂瓶颈分析">📊</div>
+    <div class="rail-icon" title="戴森球星图">🌐</div>
+  </aside>
+
+  <section class="cad-canvas" id="cadArea">
+    <canvas id="orthoCanvas"></canvas>
+
+    <!-- 节点 1：星际物流拉取 -->
+    <div class="eng-node" id="en1" style="left: 55px; top: 75px;">
+      <div class="eng-head">
+        <span>[ILS-DEMAND] 戴森球组件</span>
+        <span style="color:var(--blue)">SYNC</span>
+      </div>
+      <div class="eng-table">
+        <div class="kv"><span>框架材料</span><b>90.0 /m</b></div>
+        <div class="kv"><span>量子芯片</span><b>60.0 /m</b></div>
+        <div class="kv"><span>氘核燃料棒</span><b>60.0 /m</b></div>
+        <div class="buf-bar">
+          <div class="buf-seg on"></div><div class="buf-seg on"></div><div class="buf-seg on"></div>
+          <div class="buf-seg on"></div><div class="buf-seg on"></div><div class="buf-seg on"></div>
+          <div class="buf-seg on"></div><div class="buf-seg on"></div><div class="buf-seg"></div><div class="buf-seg"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 节点 2：制造台 Mk.III -->
+    <div class="eng-node" id="en2" style="left: 390px; top: 75px;">
+      <div class="eng-head">
+        <span>[ASM-MK3 ×6] 小型运载火箭</span>
+        <span style="color:var(--teal)">100.0%</span>
+      </div>
+      <div class="eng-table">
+        <div class="kv"><span>增产喷涂</span><b style="color:var(--orange)">MK.III (+25% 产出)</b></div>
+        <div class="kv"><span>产出速率</span><b style="color:var(--teal)">30.0 /m</b></div>
+        <div class="kv"><span>实时功耗</span><b>16.20 MW</b></div>
+        <div class="buf-bar">
+          <div class="buf-seg on"></div><div class="buf-seg on"></div><div class="buf-seg on"></div>
+          <div class="buf-seg on"></div><div class="buf-seg on"></div><div class="buf-seg on"></div>
+          <div class="buf-seg on"></div><div class="buf-seg"></div><div class="buf-seg"></div><div class="buf-seg"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 节点 3：垂直发射井 -->
+    <div class="eng-node" id="en3" style="left: 735px; top: 75px;">
+      <div class="eng-head">
+        <span>[SILO ×6] 垂直发射井阵列</span>
+        <span style="color:var(--orange)">FIRING</span>
+      </div>
+      <div class="eng-table">
+        <div class="kv"><span>目标壳层</span><b>ORBIT #02 (R=18,400m)</b></div>
+        <div class="kv"><span>发射速率</span><b style="color:var(--orange)">30.0 枚/m</b></div>
+        <div class="kv"><span>阵列功耗</span><b>108.0 MW</b></div>
+        <div class="buf-bar">
+          <div class="buf-seg warn"></div><div class="buf-seg warn"></div><div class="buf-seg warn"></div>
+          <div class="buf-seg warn"></div><div class="buf-seg warn"></div><div class="buf-seg"></div>
+          <div class="buf-seg"></div><div class="buf-seg"></div><div class="buf-seg"></div><div class="buf-seg"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 底部三联工程遥测台 -->
+  <footer class="bottom-telemetry">
+    <div class="tele-pane">
+      <div class="pane-title"><span>⚡ 电网实时供需示波器</span><span style="color:var(--teal)">SURPLUS +358 MW</span></div>
+      <canvas id="waveCanvas" style="width:100%;height:110px;display:block;"></canvas>
+    </div>
+
+    <div class="tele-pane">
+      <div class="pane-title"><span>📡 星际物流 Pub/Sub 水位监控</span><span>ACTIVE TOPICS: 14</span></div>
+      <div>
+        <div class="bus-row">
+          <span>戴森球组件</span><span style="color:var(--blue)">SUPPLY</span>
+          <div class="mini-track"><div class="mini-fill" style="width:82%"></div></div>
+          <span>8,200/10k</span>
+        </div>
+        <div class="bus-row">
+          <span>氘核燃料棒</span><span style="color:var(--teal)">SUPPLY</span>
+          <div class="mini-track"><div class="mini-fill" style="width:94%;background:var(--teal)"></div></div>
+          <span>9,400/10k</span>
+        </div>
+        <div class="bus-row">
+          <span>量子芯片</span><span style="color:var(--orange)">TIGHT</span>
+          <div class="mini-track"><div class="mini-fill" style="width:28%;background:var(--orange)"></div></div>
+          <span>2,800/10k</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="tele-pane" style="flex-direction:row;align-items:center;gap:12px;">
+      <canvas id="cadSphere" style="width:120px;height:120px;flex-shrink:0;"></canvas>
+      <div style="flex:1;font-size:11.5px;display:flex;flex-direction:column;gap:6px;">
+        <div style="color:var(--fg-muted);font-size:10.5px;">DYSON SHELL TELEMETRY</div>
+        <div class="kv"><span>结构点数</span><b style="color:var(--teal)">48,920</b></div>
+        <div class="kv"><span>细胞点数</span><b style="color:var(--blue)">312,400</b></div>
+        <div class="kv"><span>输出功率</span><b style="color:var(--orange)">12.84 GW</b></div>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    function toggleTheme() {
+      const root = document.documentElement;
+      const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      document.getElementById('themeBtn').textContent = next === 'dark' ? '[LIGHT / 浅色]' : '[DARK / 深色]';
+    }
+
+    // 直角工程走线 + 脉冲方块
+    const oCanvas = document.getElementById('orthoCanvas');
+    const oCtx = oCanvas.getContext('2d');
+    let step = 0;
+
+    function drawOrtho() {
+      const ar = document.getElementById('cadArea').getBoundingClientRect();
+      oCanvas.width = ar.width;
+      oCanvas.height = ar.height;
+      oCtx.clearRect(0, 0, oCanvas.width, oCanvas.height);
+      const wire = getComputedStyle(document.documentElement).getPropertyValue('--wire').trim();
+
+      const pairs = [
+        { a: 'en1', b: 'en2', color: '#38bdf8', label: '极速带 1800/m' },
+        { a: 'en2', b: 'en3', color: '#fb923c', label: '火箭专线 30/m' }
+      ];
+
+      pairs.forEach((p, idx) => {
+        const ra = document.getElementById(p.a).getBoundingClientRect();
+        const rb = document.getElementById(p.b).getBoundingClientRect();
+        const x1 = ra.right - ar.left, y1 = ra.top - ar.top + ra.height / 2;
+        const x2 = rb.left - ar.left, y2 = rb.top - ar.top + rb.height / 2;
+        const midX = (x1 + x2) / 2;
+
+        oCtx.beginPath();
+        oCtx.moveTo(x1, y1);
+        oCtx.lineTo(midX, y1);
+        oCtx.lineTo(midX, y2);
+        oCtx.lineTo(x2, y2);
+        oCtx.strokeStyle = wire;
+        oCtx.lineWidth = 2;
+        oCtx.stroke();
+
+        // 流动工程方块
+        for (let i = 0; i < 4; i++) {
+          const t = ((step * 0.008) + i * 0.25 + idx * 0.1) % 1;
+          const px = x1 + (x2 - x1) * t;
+          oCtx.fillStyle = p.color;
+          oCtx.fillRect(px - 3, y1 - 3, 6, 6);
+        }
+
+        // 带宽标签
+        oCtx.font = '10px monospace';
+        oCtx.fillStyle = p.color;
+        oCtx.fillText(p.label, midX - 36, y1 - 10);
+      });
+      step++;
+      requestAnimationFrame(drawOrtho);
+    }
+
+    // 底部示波器 + CAD 戴森球
+    const wCanvas = document.getElementById('waveCanvas');
+    const wCtx = wCanvas.getContext('2d');
+    const cSphere = document.getElementById('cadSphere');
+    const csCtx = cSphere.getContext('2d');
+    let phase = 0;
+
+    function drawTelemetry() {
+      const wr = wCanvas.getBoundingClientRect();
+      wCanvas.width = wr.width; wCanvas.height = wr.height;
+      wCtx.clearRect(0, 0, wr.width, wr.height);
+
+      // 发电上限线
+      wCtx.strokeStyle = '#2dd4bf';
+      wCtx.setLineDash([4, 4]);
+      wCtx.beginPath();
+      wCtx.moveTo(0, 24); wCtx.lineTo(wr.width, 24);
+      wCtx.stroke();
+      wCtx.setLineDash([]);
+
+      // 实时负载曲线
+      wCtx.strokeStyle = '#38bdf8';
+      wCtx.lineWidth = 1.8;
+      wCtx.beginPath();
+      for (let x = 0; x < wr.width; x += 4) {
+        const y = 52 + Math.sin(x * 0.05 + phase) * 8 + Math.cos(x * 0.13 - phase * 0.7) * 4;
+        if (x === 0) wCtx.moveTo(x, y); else wCtx.lineTo(x, y);
+      }
+      wCtx.stroke();
+
+      // CAD 十字准星戴森球
+      cSphere.width = 120; cSphere.height = 120;
+      csCtx.clearRect(0, 0, 120, 120);
+      csCtx.strokeStyle = 'rgba(45, 212, 191, 0.45)';
+      csCtx.beginPath();
+      csCtx.arc(60, 60, 44, 0, Math.PI * 2);
+      csCtx.moveTo(8, 60); csCtx.lineTo(112, 60);
+      csCtx.moveTo(60, 8); csCtx.lineTo(60, 112);
+      csCtx.stroke();
+
+      for (let i = 0; i < 5; i++) {
+        const rx = Math.abs(Math.cos(phase * 0.25 + i * 0.62)) * 44;
+        csCtx.beginPath();
+        csCtx.ellipse(60, 60, Math.max(2, rx), 44, 0, 0, Math.PI * 2);
+        csCtx.stroke();
+      }
+
+      phase += 0.05;
+      requestAnimationFrame(drawTelemetry);
+    }
+
+    drawOrtho();
+    drawTelemetry();
+  </script>
+</body>
+</html>

@@ -1,0 +1,74 @@
+import type { ResolvedTheme } from '@/types';
+
+export interface CanvasPalette {
+  bgBase: string;
+  bgPanel: string;
+  borderSubtle: string;
+  borderStrong: string;
+  fgPrimary: string;
+  fgSecondary: string;
+  fgMuted: string;
+  wireDefault: string;
+  teal: string;
+  tealSoft: string;
+  blue: string;
+  blueSoft: string;
+  orange: string;
+  orangeSoft: string;
+  red: string;
+  redSoft: string;
+  purple: string;
+  purpleSoft: string;
+  gridMinor: string;
+  gridMajor: string;
+}
+
+export const DARK_CANVAS_PALETTE: CanvasPalette = {
+  bgBase: '#0b0e11',
+  bgPanel: '#11161c',
+  borderSubtle: '#243040',
+  borderStrong: '#364960',
+  fgPrimary: '#e2e8f0',
+  fgSecondary: '#94a3b8',
+  fgMuted: '#64748b',
+  wireDefault: '#2d3e52',
+  teal: '#2dd4bf',
+  tealSoft: 'rgba(45, 212, 191, 0.45)',
+  blue: '#38bdf8',
+  blueSoft: 'rgba(56, 189, 248, 0.35)',
+  orange: '#fb923c',
+  orangeSoft: 'rgba(251, 146, 60, 0.45)',
+  red: '#f87171',
+  redSoft: 'rgba(248, 113, 113, 0.45)',
+  purple: '#a78bfa',
+  purpleSoft: 'rgba(167, 139, 250, 0.45)',
+  gridMinor: 'rgba(56, 189, 248, 0.05)',
+  gridMajor: 'rgba(56, 189, 248, 0.11)',
+};
+
+export const LIGHT_CANVAS_PALETTE: CanvasPalette = {
+  bgBase: '#eef2f6',
+  bgPanel: '#ffffff',
+  borderSubtle: '#cbd5e1',
+  borderStrong: '#94a3b8',
+  fgPrimary: '#0f172a',
+  fgSecondary: '#475569',
+  fgMuted: '#64748b',
+  wireDefault: '#94a3b8',
+  teal: '#0d9488',
+  tealSoft: 'rgba(13, 148, 136, 0.45)',
+  blue: '#0284c7',
+  blueSoft: 'rgba(2, 132, 199, 0.35)',
+  orange: '#ea580c',
+  orangeSoft: 'rgba(234, 88, 12, 0.45)',
+  red: '#dc2626',
+  redSoft: 'rgba(220, 38, 38, 0.45)',
+  purple: '#7c3aed',
+  purpleSoft: 'rgba(124, 58, 237, 0.45)',
+  gridMinor: 'rgba(100, 116, 139, 0.16)',
+  gridMajor: 'rgba(100, 116, 139, 0.28)',
+};
+
+export function getCanvasPalette(theme: ResolvedTheme): CanvasPalette {
+  return theme === 'dark' ? DARK_CANVAS_PALETTE : LIGHT_CANVAS_PALETTE;
+}

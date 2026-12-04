@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DSP//STUDIO — Engineering Workbench</title>
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('dsp-studio:preferences');
+          var theme = 'dark';
+          if (raw) {
+            var parsed = JSON.parse(raw);
+            var mode = parsed && parsed.state && parsed.state.theme;
+            if (mode === 'light' || mode === 'dark') {
+              theme = mode;
+            } else if (mode === 'system') {
+              theme = window.matchMedia('(prefers-color-scheme: dark)').matches
+                ? 'dark'
+                : 'light';
+            }
+          }
+          var root = document.documentElement;
+          root.setAttribute('data-theme', theme);
+          root.classList.toggle('dark', theme === 'dark');
+          root.style.colorScheme = theme;
+        } catch (_e) {
+          // Fallback to default dark theme
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

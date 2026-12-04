@@ -1,0 +1,38 @@
+# Dependencies
+node_modules/
+
+# Build & cache outputs
+/dist/
+/dist-ssr/
+.vite/
+*.tsbuildinfo
+/coverage/
+
+# Local SQLite database & runtime data
+/data/
+*.db
+*.db-wal
+*.db-shm
+
+# Generated raw image assets
+/dsh-image-gen/
+
+# Environment & local overrides
+.env
+.env.*
+!.env.example
+*.local
+
+# Logs
+/logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Editor & OS files
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+

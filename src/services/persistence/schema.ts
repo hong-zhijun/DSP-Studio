@@ -1,0 +1,225 @@
+import type { Edge, Node, Viewport } from '@xyflow/react';
+import { createStarterPlanetWorkspace } from '@/data/starterPlanet';
+import type { EngineStateSnapshot } from '@/engine/protocol';
+import type {
+  BlueprintModuleSpec,
+  CanvasBoard,
+  EngineeringEdgeData,
+  FactoryNodeData,
+} from '@/types';
+
+export const SAVE_APP_ID = 'dsp-studio' as const;
+export const CURRENT_SCHEMA_VERSION = 2;
+
+export interface BoardGraphState {
+  nodes: Node<FactoryNodeData>[];
+  edges: Edge<EngineeringEdgeData>[];
+  viewport?: Viewport;
+}
+
+export interface WorkspaceSavePayload {
+  boards: CanvasBoard[];
+  activeBoardId: string;
+  graphs: Record<string, BoardGraphState>;
+  savedBlueprints?: BlueprintModuleSpec[];
+  engineState?: EngineStateSnapshot;
+}
+
+export interface SaveEnvelope<TPayload = WorkspaceSavePayload> {
+  app: typeof SAVE_APP_ID;
+  schemaVersion: number;
+  createdAt: number;
+  updatedAt: number;
+  payload: TPayload;
+}
+
+export type MigrationStep = (payload: unknown) => unknown;
+
+function hasLegacyMockNodes(graphs: Record<string, unknown>): boolean {
+  for (const g of Object.values(graphs)) {
+    if (!g || typeof g !== 'object') continue;
+    const nodes = (g as { nodes?: unknown }).nodes;
+    if (!Array.isArray(nodes)) continue;
+    for (const n of nodes) {
+      if (n && typeof n === 'object') {
+        const data = (n as { data?: Record<string, unknown> }).data;
+        if (data && !('buildingId' in data)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Versioned migration hooks: key `v` migrates payload from schemaVersion `v` -> `v + 1`.
+ */
+export const MIGRATION_PIPELINE: Record<number, MigrationStep> = {
+  // v0 -> v1 baseline normalization for pre-v1 draft payloads
+  0: (rawPayload: unknown) => {
+    const obj = (rawPayload && typeof rawPayload === 'object'
+      ? rawPayload
+      : {}) as Record<string, unknown>;
+    const boards = Array.isArray(obj.boards) ? obj.boards : [];
+    const graphs =
+      obj.graphs && typeof obj.graphs === 'object' ? obj.graphs : {};
+    const firstBoardId =
+      boards.length > 0 &&
+      typeof (boards[0] as Record<string, unknown>).id === 'string'
+        ? ((boards[0] as Record<string, unknown>).id as string)
+        : '';
+    return {
+      boards,
+      activeBoardId:
+        typeof obj.activeBoardId === 'string' ? obj.activeBoardId : firstBoardId,
+      graphs,
+      engineState: obj.engineState,
+    };
+  },
+
+  // v1 -> v2 upgrade: convert legacy mock scaffolds cleanly into V1 starter planet,
+  // while preserving valid empty or factory-typed boards.
+  1: (rawPayload: unknown) => {
+    const obj = (rawPayload && typeof rawPayload === 'object'
+      ? rawPayload
+      : {}) as Record<string, unknown>;
+    const graphs =
+      obj.graphs && typeof obj.graphs === 'object'
+        ? (obj.graphs as Record<string, unknown>)
+        : {};
+
+    if (hasLegacyMockNodes(graphs)) {
+      const starter = createStarterPlanetWorkspace();
+      return {
+        boards: starter.boards,
+        activeBoardId: starter.activeBoardId,
+        graphs: starter.graphs,
+        savedBlueprints: [],
+      };
+    }
+
+    return {
+      boards: Array.isArray(obj.boards) ? obj.boards : [],
+      activeBoardId: typeof obj.activeBoardId === 'string' ? obj.activeBoardId : '',
+      graphs,
+      savedBlueprints: Array.isArray(obj.savedBlueprints) ? obj.savedBlueprints : [],
+    };
+  },
+};
+
+export function createSaveEnvelope<TPayload = WorkspaceSavePayload>(
+  payload: TPayload,
+  createdAt?: number,
+): SaveEnvelope<TPayload> {
+  const now = Date.now();
+  return {
+    app: SAVE_APP_ID,
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    createdAt: createdAt ?? now,
+    updatedAt: now,
+    payload,
+  };
+}
+
+export type ParseEnvelopeResult =
+  | {
+      ok: true;
+      envelope: SaveEnvelope<WorkspaceSavePayload>;
+      migratedFrom?: number;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+function isValidPayload(value: unknown): value is WorkspaceSavePayload {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Record<string, unknown>;
+  if (!Array.isArray(candidate.boards) || candidate.boards.length === 0) {
+    return false;
+  }
+  if (typeof candidate.activeBoardId !== 'string') return false;
+  if (!candidate.graphs || typeof candidate.graphs !== 'object') return false;
+  return true;
+}
+
+export function migrateAndValidateEnvelope(
+  raw: unknown,
+  migrations: Record<number, MigrationStep> = MIGRATION_PIPELINE,
+): ParseEnvelopeResult {
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, error: '存档结构无效：顶层必须为 JSON 对象。' };
+  }
+
+  const record = raw as Record<string, unknown>;
+  if (record.app !== SAVE_APP_ID) {
+    return {
+      ok: false,
+      error: `不支持的存档来源标识：期望 "${SAVE_APP_ID}"。`,
+    };
+  }
+
+  const version = record.schemaVersion;
+  if (typeof version !== 'number' || !Number.isInteger(version) || version < 0) {
+    return { ok: false, error: '存档缺少有效的整型 schemaVersion 字段。' };
+  }
+
+  if (version > CURRENT_SCHEMA_VERSION) {
+    return {
+      ok: false,
+      error: `存档版本 v${version} 高于当前程序支持版本 v${CURRENT_SCHEMA_VERSION}，请升级应用后再加载。`,
+    };
+  }
+
+  let currentVersion = version;
+  let workingPayload: unknown = record.payload;
+
+  while (currentVersion < CURRENT_SCHEMA_VERSION) {
+    const step = migrations[currentVersion];
+    if (!step) {
+      return {
+        ok: false,
+        error: `缺少从 v${currentVersion} 到 v${currentVersion + 1} 的版本迁移器。`,
+      };
+    }
+    try {
+      workingPayload = step(workingPayload);
+      currentVersion += 1;
+    } catch (err) {
+      return {
+        ok: false,
+        error: `存档迁移失败 (v${currentVersion} -> v${currentVersion + 1}): ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
+
+  if (!isValidPayload(workingPayload)) {
+    return {
+      ok: false,
+      error: '存档 payload 结构校验失败：缺少有效的 boards 或 graphs 字段。',
+    };
+  }
+
+  const now = Date.now();
+  const createdAt =
+    typeof record.createdAt === 'number' && Number.isFinite(record.createdAt)
+      ? record.createdAt
+      : now;
+  const updatedAt =
+    typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt)
+      ? record.updatedAt
+      : now;
+
+  return {
+    ok: true,
+    migratedFrom: version < CURRENT_SCHEMA_VERSION ? version : undefined,
+    envelope: {
+      app: SAVE_APP_ID,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      createdAt,
+      updatedAt,
+      payload: workingPayload,
+    },
+  };
+}

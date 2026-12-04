@@ -1,0 +1,91 @@
+/* DSP-Studio Dual-Theme Semantic Design Tokens (AGENTS.md 2.1 - 2.3) */
+
+:root,
+:root[data-theme='light'] {
+  --font-mono-stack:
+    'JetBrains Mono', 'SFMono-Regular', Consolas, 'PingFang SC',
+    'Microsoft YaHei', monospace;
+
+  /* Surface & background tokens */
+  --bg-base: #eef2f6;
+  --bg-panel: #ffffff;
+  --bg-header: #f8fafc;
+  --bg-cell: #f1f5f9;
+  --bg-hover: #e2e8f0;
+  --bg-overlay: rgba(15, 23, 42, 0.35);
+
+  /* Border tokens */
+  --border-subtle: #cbd5e1;
+  --border-strong: #94a3b8;
+
+  /* Foreground text tokens */
+  --fg-primary: #0f172a;
+  --fg-secondary: #475569;
+  --fg-muted: #64748b;
+
+  /* Semantic accent tokens */
+  --accent-teal: #0d9488;
+  --accent-teal-soft: rgba(13, 148, 136, 0.12);
+  --accent-blue: #0284c7;
+  --accent-blue-soft: rgba(2, 132, 199, 0.12);
+  --accent-orange: #ea580c;
+  --accent-orange-soft: rgba(234, 88, 12, 0.12);
+  --accent-red: #dc2626;
+  --accent-red-soft: rgba(220, 38, 38, 0.12);
+  --accent-purple: #7c3aed;
+  --accent-purple-soft: rgba(124, 58, 237, 0.12);
+
+  /* CAD Grid & Wire tokens */
+  --cad-grid-minor: rgba(100, 116, 139, 0.16);
+  --cad-grid-major: rgba(100, 116, 139, 0.28);
+  --wire-default: #94a3b8;
+
+  /* Elevation */
+  --shadow-panel: 0 4px 12px rgba(15, 23, 42, 0.06);
+  --shadow-node-drop: rgba(15, 23, 42, 0.14);
+  --shadow-node-selected:
+    0 0 0 2px var(--accent-teal-soft), var(--shadow-panel);
+}
+
+:root[data-theme='dark'],
+.dark {
+  /* Surface & background tokens */
+  --bg-base: #0b0e11;
+  --bg-panel: #11161c;
+  --bg-header: #161d26;
+  --bg-cell: #19222d;
+  --bg-hover: #212d3b;
+  --bg-overlay: rgba(5, 8, 12, 0.72);
+
+  /* Border tokens */
+  --border-subtle: #243040;
+  --border-strong: #364960;
+
+  /* Foreground text tokens */
+  --fg-primary: #e2e8f0;
+  --fg-secondary: #94a3b8;
+  --fg-muted: #64748b;
+
+  /* Semantic accent tokens */
+  --accent-teal: #2dd4bf;
+  --accent-teal-soft: rgba(45, 212, 191, 0.14);
+  --accent-blue: #38bdf8;
+  --accent-blue-soft: rgba(56, 189, 248, 0.14);
+  --accent-orange: #fb923c;
+  --accent-orange-soft: rgba(251, 146, 60, 0.14);
+  --accent-red: #f87171;
+  --accent-red-soft: rgba(248, 113, 113, 0.14);
+  --accent-purple: #a78bfa;
+  --accent-purple-soft: rgba(167, 139, 250, 0.14);
+
+  /* CAD Grid & Wire tokens */
+  --cad-grid-minor: rgba(56, 189, 248, 0.05);
+  --cad-grid-major: rgba(56, 189, 248, 0.11);
+  --wire-default: #2d3e52;
+
+  /* Elevation */
+  --shadow-panel: 0 10px 26px rgba(0, 0, 0, 0.48);
+  --shadow-node-drop: rgba(0, 0, 0, 0.55);
+  --shadow-node-selected:
+    0 0 0 2px var(--accent-teal-soft), var(--shadow-panel);
+}

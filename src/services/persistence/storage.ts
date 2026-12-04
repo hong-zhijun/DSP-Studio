@@ -1,0 +1,97 @@
+import { del, get, set } from 'idb-keyval';
+import {
+  createSaveEnvelope,
+  migrateAndValidateEnvelope,
+  type ParseEnvelopeResult,
+  type SaveEnvelope,
+  type WorkspaceSavePayload,
+} from './schema';
+
+const INDEXED_DB_STORAGE_KEY = 'dsp-studio:workspace:primary';
+
+export async function saveWorkspaceToIndexedDB(
+  payload: WorkspaceSavePayload,
+  createdAt?: number,
+): Promise<SaveEnvelope<WorkspaceSavePayload>> {
+  const envelope = createSaveEnvelope(payload, createdAt);
+  await set(INDEXED_DB_STORAGE_KEY, envelope);
+  return envelope;
+}
+
+export async function loadWorkspaceFromIndexedDB(): Promise<ParseEnvelopeResult | null> {
+  const raw = await get<unknown>(INDEXED_DB_STORAGE_KEY);
+  if (raw === undefined || raw === null) {
+    return null;
+  }
+  return migrateAndValidateEnvelope(raw);
+}
+
+export async function clearWorkspaceFromIndexedDB(): Promise<void> {
+  await del(INDEXED_DB_STORAGE_KEY);
+}
+
+export function serializeSaveEnvelope(
+  envelope: SaveEnvelope<WorkspaceSavePayload>,
+): string {
+  return JSON.stringify(envelope, null, 2);
+}
+
+export function parseImportedSaveJson(jsonText: string): ParseEnvelopeResult {
+  try {
+    const parsed: unknown = JSON.parse(jsonText);
+    return migrateAndValidateEnvelope(parsed);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `JSON 解析失败：${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+export function downloadSaveEnvelopeJson(
+  envelope: SaveEnvelope<WorkspaceSavePayload>,
+  filename?: string,
+): void {
+  const json = serializeSaveEnvelope(envelope);
+  const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const stamp = new Date(envelope.updatedAt)
+    .toISOString()
+    .replace(/[:.]/g, '-')
+    .slice(0, 19);
+
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename ?? `dsp-studio-save-${stamp}.json`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export interface DebouncedSaver {
+  schedule: (task: () => void | Promise<void>) => void;
+  cancel: () => void;
+}
+
+export function createDebouncedSaver(delayMs = 800): DebouncedSaver {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  return {
+    schedule(task) {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+      timer = setTimeout(() => {
+        timer = null;
+        void task();
+      }, delayMs);
+    },
+    cancel() {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    },
+  };
+}

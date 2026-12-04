@@ -1,0 +1,716 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DSP-Studio UI 方案一：现代三栏 SaaS 工作台 (Linear / Dify 风格)</title>
+  <style>
+    :root[data-theme="light"] {
+      --bg-app: #f8fafc;
+      --bg-canvas: #f1f5f9;
+      --bg-panel: #ffffff;
+      --bg-subtle: #f1f5f9;
+      --bg-hover: #e2e8f0;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --fg-primary: #0f172a;
+      --fg-secondary: #475569;
+      --fg-muted: #94a3b8;
+      --dot-grid: #cbd5e1;
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.1);
+      --ok: #10b981;
+      --ok-soft: rgba(16, 185, 129, 0.12);
+      --warn: #f59e0b;
+      --warn-soft: rgba(245, 158, 11, 0.12);
+      --purple: #7c3aed;
+      --node-shadow: 0 4px 14px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+      --edge-base: #cbd5e1;
+      --sphere-wire: rgba(37, 99, 235, 0.35);
+      --sphere-node: #2563eb;
+      --sail-color: #f59e0b;
+    }
+
+    :root[data-theme="dark"] {
+      --bg-app: #09090b;
+      --bg-canvas: #0c0c0f;
+      --bg-panel: #121216;
+      --bg-subtle: #1c1c22;
+      --bg-hover: #272730;
+      --border: #23232b;
+      --border-strong: #343442;
+      --fg-primary: #f4f4f5;
+      --fg-secondary: #a1a1aa;
+      --fg-muted: #71717a;
+      --dot-grid: #272732;
+      --accent: #3b82f6;
+      --accent-soft: rgba(59, 130, 246, 0.15);
+      --ok: #10b981;
+      --ok-soft: rgba(16, 185, 129, 0.15);
+      --warn: #f59e0b;
+      --warn-soft: rgba(245, 158, 11, 0.15);
+      --purple: #8b5cf6;
+      --node-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      --edge-base: #2e2e3a;
+      --sphere-wire: rgba(96, 165, 250, 0.38);
+      --sphere-node: #60a5fa;
+      --sail-color: #fbbf24;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg-app);
+      color: var(--fg-primary);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      user-select: none;
+      transition: background 0.2s, color 0.2s;
+    }
+
+    /* 顶部工作栏 */
+    .topbar {
+      height: 48px;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 16px;
+      z-index: 20;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 600;
+      font-size: 14px;
+    }
+    .brand-logo {
+      width: 24px; height: 24px;
+      border-radius: 6px;
+      background: linear-gradient(135deg, var(--accent), var(--purple));
+      display: grid; place-items: center;
+      color: #fff; font-size: 12px; font-weight: 700;
+    }
+    .planet-tabs {
+      display: flex;
+      gap: 4px;
+      background: var(--bg-subtle);
+      padding: 3px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+    }
+    .tab {
+      padding: 4px 12px;
+      font-size: 12px;
+      border-radius: 6px;
+      color: var(--fg-secondary);
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .tab.active {
+      background: var(--bg-panel);
+      color: var(--fg-primary);
+      font-weight: 500;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+    }
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 12px;
+    }
+    .metric-pill {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      color: var(--fg-secondary);
+    }
+    .metric-pill strong { color: var(--fg-primary); font-variant-numeric: tabular-nums; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; }
+    .dot.ok { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+
+    .btn {
+      padding: 5px 11px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--bg-panel);
+      color: var(--fg-primary);
+      font-size: 12px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .btn:hover { background: var(--bg-hover); }
+
+    /* 主体三栏 */
+    .workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 220px 1fr 270px;
+      overflow: hidden;
+    }
+
+    /* 左侧节点抽屉 */
+    .sidebar-left {
+      background: var(--bg-panel);
+      border-right: 1px solid var(--border);
+      padding: 14px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      overflow-y: auto;
+    }
+    .search-box {
+      padding: 7px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--fg-muted);
+      font-size: 12px;
+    }
+    .group-title {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--fg-muted);
+      margin-bottom: 6px;
+    }
+    .palette-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-app);
+      margin-bottom: 6px;
+      font-size: 12px;
+      cursor: grab;
+      transition: border-color 0.15s, transform 0.1s;
+    }
+    .palette-item:hover {
+      border-color: var(--accent);
+      transform: translateX(2px);
+    }
+    .palette-tag {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--bg-subtle);
+      color: var(--fg-secondary);
+    }
+
+    /* 中央画布 */
+    .canvas-area {
+      position: relative;
+      background-color: var(--bg-canvas);
+      background-image: radial-gradient(var(--dot-grid) 1.25px, transparent 1.25px);
+      background-size: 20px 20px;
+      overflow: hidden;
+    }
+    #flowCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    /* 节点卡片：Dify / Linear 现代圆角卡片风 */
+    .node {
+      position: absolute;
+      width: 210px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: var(--node-shadow);
+      padding: 11px 12px;
+      cursor: pointer;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .node:hover, .node.selected {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft), var(--node-shadow);
+    }
+    .node-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+    }
+    .node-title {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .node-icon {
+      width: 22px; height: 22px;
+      border-radius: 6px;
+      display: grid; place-items: center;
+      font-size: 12px;
+    }
+    .badge {
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 99px;
+      font-weight: 500;
+    }
+    .badge.ok { background: var(--ok-soft); color: var(--ok); }
+    .badge.warn { background: var(--warn-soft); color: var(--warn); }
+
+    .node-body {
+      font-size: 11.5px;
+      color: var(--fg-secondary);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .io-row {
+      display: flex;
+      justify-content: space-between;
+      background: var(--bg-subtle);
+      padding: 5px 8px;
+      border-radius: 6px;
+      font-variant-numeric: tabular-nums;
+    }
+    .progress-bar {
+      height: 4px;
+      background: var(--bg-subtle);
+      border-radius: 99px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      background: var(--accent);
+      border-radius: 99px;
+      width: 72%;
+      animation: pulseWidth 2.2s infinite ease-in-out;
+    }
+    @keyframes pulseWidth {
+      0%, 100% { opacity: 0.85; }
+      50% { opacity: 1; }
+    }
+
+    /* 左右连接锚点 */
+    .handle {
+      position: absolute;
+      width: 10px; height: 10px;
+      border-radius: 50%;
+      background: var(--bg-panel);
+      border: 2px solid var(--accent);
+      top: 50%;
+      transform: translateY(-50%);
+    }
+    .handle.in { left: -6px; }
+    .handle.out { right: -6px; }
+
+    /* 右侧检视与戴森球遥测面板 */
+    .sidebar-right {
+      background: var(--bg-panel);
+      border-left: 1px solid var(--border);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      overflow-y: auto;
+    }
+    .card-box {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+    }
+    .sphere-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      font-weight: 600;
+      margin-bottom: 8px;
+    }
+    #sphereCanvas {
+      width: 100%;
+      height: 160px;
+      display: block;
+    }
+    .stat-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .stat-cell {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 7px 9px;
+    }
+    .stat-label { font-size: 10px; color: var(--fg-muted); }
+    .stat-val { font-size: 13px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+    .canvas-controls {
+      position: absolute;
+      left: 14px; bottom: 14px;
+      display: flex; gap: 6px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      padding: 5px;
+      border-radius: 8px;
+      box-shadow: var(--node-shadow);
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">D</div>
+      <span>DSP Studio</span>
+      <span style="font-size:11px;color:var(--fg-muted);font-weight:400;">/ 方案一：现代三栏 SaaS 工作台</span>
+    </div>
+
+    <div class="planet-tabs">
+      <div class="tab active">🌍 地中海母星 · 主产线</div>
+      <div class="tab">🪨 戈壁二号 · 硅钛基地</div>
+      <div class="tab">☀️ 戴森云发射场</div>
+      <div class="tab">+ 新画布</div>
+    </div>
+
+    <div class="topbar-right">
+      <div class="metric-pill">
+        <span class="dot ok"></span>
+        <span>电网负载</span>
+        <strong>46.8 / 72.0 MW</strong>
+      </div>
+      <div class="metric-pill">
+        <span>🟦 电磁矩阵</span>
+        <strong style="color:var(--accent)">120 / min</strong>
+      </div>
+      <button class="btn" onclick="toggleTheme()" id="themeBtn">☀️ 切换浅色</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- 左侧组件抽屉 -->
+    <aside class="sidebar-left">
+      <div class="search-box">🔍 搜索建筑或配方...</div>
+
+      <div>
+        <div class="group-title">资源采集</div>
+        <div class="palette-item"><span>⛏️ 采矿机 Mk.I</span><span class="palette-tag">源节点</span></div>
+        <div class="palette-item"><span>💧 原油萃取站</span><span class="palette-tag">流体</span></div>
+      </div>
+
+      <div>
+        <div class="group-title">冶炼与制造</div>
+        <div class="palette-item"><span>🔥 电弧熔炉</span><span class="palette-tag">1→1</span></div>
+        <div class="palette-item"><span>⚙️ 制造台 Mk.II</span><span class="palette-tag">多输入</span></div>
+        <div class="palette-item"><span>🧪 化工厂</span><span class="palette-tag">双产物</span></div>
+      </div>
+
+      <div>
+        <div class="group-title">物流与科研</div>
+        <div class="palette-item"><span>🔀 四向分流器</span><span class="palette-tag">路由</span></div>
+        <div class="palette-item"><span>📡 行星内物流塔</span><span class="palette-tag">无线</span></div>
+        <div class="palette-item"><span>🔬 矩阵研究站</span><span class="palette-tag">科研</span></div>
+        <div class="palette-item"><span>🚀 垂直发射井</span><span class="palette-tag">终局</span></div>
+      </div>
+    </aside>
+
+    <!-- 中央无限画布 -->
+    <section class="canvas-area" id="canvasArea">
+      <canvas id="flowCanvas"></canvas>
+
+      <!-- 节点 1：铁矿脉 -->
+      <div class="node" id="n1" style="left: 50px; top: 75px;">
+        <div class="node-header">
+          <div class="node-title">
+            <span class="node-icon" style="background:var(--accent-soft);color:var(--accent)">⛏️</span>
+            <span>铁矿采集簇 #1</span>
+          </div>
+          <span class="badge ok">运行中</span>
+        </div>
+        <div class="node-body">
+          <div class="io-row"><span>产出：铁矿</span><strong>120 /m</strong></div>
+          <div class="progress-bar"><div class="progress-fill" style="width:100%"></div></div>
+        </div>
+        <div class="handle out"></div>
+      </div>
+
+      <!-- 节点 2：铜矿脉 -->
+      <div class="node" id="n2" style="left: 50px; top: 275px;">
+        <div class="node-header">
+          <div class="node-title">
+            <span class="node-icon" style="background:var(--warn-soft);color:var(--warn)">⛏️</span>
+            <span>铜矿采集簇 #1</span>
+          </div>
+          <span class="badge ok">运行中</span>
+        </div>
+        <div class="node-body">
+          <div class="io-row"><span>产出：铜矿</span><strong>60 /m</strong></div>
+          <div class="progress-bar"><div class="progress-fill" style="width:100%;background:var(--warn)"></div></div>
+        </div>
+        <div class="handle out"></div>
+      </div>
+
+      <!-- 节点 3：电弧熔炉（磁铁+铁块） -->
+      <div class="node" id="n3" style="left: 330px; top: 75px;">
+        <div class="handle in"></div>
+        <div class="node-header">
+          <div class="node-title">
+            <span class="node-icon" style="background:var(--accent-soft);color:var(--accent)">🔥</span>
+            <span>电弧熔炉组 (×2)</span>
+          </div>
+          <span class="badge ok">100%</span>
+        </div>
+        <div class="node-body">
+          <div class="io-row"><span>配方：磁铁</span><strong>120 /m</strong></div>
+          <div class="progress-bar"><div class="progress-fill" style="width:86%"></div></div>
+        </div>
+        <div class="handle out"></div>
+      </div>
+
+      <!-- 节点 4：电弧熔炉（铜块） -->
+      <div class="node" id="n4" style="left: 330px; top: 275px;">
+        <div class="handle in"></div>
+        <div class="node-header">
+          <div class="node-title">
+            <span class="node-icon" style="background:var(--warn-soft);color:var(--warn)">🔥</span>
+            <span>电弧熔炉 (铜块)</span>
+          </div>
+          <span class="badge ok">100%</span>
+        </div>
+        <div class="node-body">
+          <div class="io-row"><span>配方：铜块</span><strong>60 /m</strong></div>
+          <div class="progress-bar"><div class="progress-fill" style="width:65%;background:var(--warn)"></div></div>
+        </div>
+        <div class="handle out"></div>
+      </div>
+
+      <!-- 节点 5：制造台（磁线圈） -->
+      <div class="node selected" id="n5" style="left: 615px; top: 165px;">
+        <div class="handle in"></div>
+        <div class="node-header">
+          <div class="node-title">
+            <span class="node-icon" style="background:rgba(139,92,246,0.16);color:var(--purple)">⚙️</span>
+            <span>制造台 Mk.II (×2)</span>
+          </div>
+          <span class="badge ok">增产 +25%</span>
+        </div>
+        <div class="node-body">
+          <div class="io-row"><span>产物：磁线圈</span><strong>150 /m</strong></div>
+          <div class="io-row"><span>功耗</span><strong>1.08 MW</strong></div>
+          <div class="progress-bar"><div class="progress-fill" style="width:92%;background:var(--purple)"></div></div>
+        </div>
+        <div class="handle out"></div>
+      </div>
+
+      <!-- 节点 6：矩阵研究站 -->
+      <div class="node" id="n6" style="left: 895px; top: 165px;">
+        <div class="handle in"></div>
+        <div class="node-header">
+          <div class="node-title">
+            <span class="node-icon" style="background:var(--ok-soft);color:var(--ok)">🔬</span>
+            <span>矩阵研究站阵列</span>
+          </div>
+          <span class="badge warn">缺电路板</span>
+        </div>
+        <div class="node-body">
+          <div class="io-row"><span>目标：电磁矩阵</span><strong>120 /m</strong></div>
+          <div class="progress-bar"><div class="progress-fill" style="width:55%;background:var(--ok)"></div></div>
+        </div>
+      </div>
+
+      <div class="canvas-controls">
+        <button class="btn">➕</button>
+        <button class="btn">➖</button>
+        <button class="btn">100%</button>
+        <button class="btn">📦 打包为子工作流</button>
+      </div>
+    </section>
+
+    <!-- 右侧遥测与属性检视 -->
+    <aside class="sidebar-right">
+      <div class="card-box">
+        <div class="sphere-header">
+          <span>☀️ 戴森球遥测 (伊卡洛斯恒星)</span>
+          <span style="color:var(--ok);font-size:11px;">● 在线</span>
+        </div>
+        <canvas id="sphereCanvas"></canvas>
+        <div class="stat-grid">
+          <div class="stat-cell">
+            <div class="stat-label">戴森云太阳帆</div>
+            <div class="stat-val" style="color:var(--warn)">14,280 枚</div>
+          </div>
+          <div class="stat-cell">
+            <div class="stat-label">总发电功率</div>
+            <div class="stat-val" style="color:var(--accent)">1.84 GW</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card-box">
+        <div class="sphere-header">
+          <span>⚙️ 选中节点：制造台 Mk.II</span>
+        </div>
+        <div style="font-size:12px;color:var(--fg-secondary);display:flex;flex-direction:column;gap:8px;">
+          <div class="io-row"><span>当前配方</span><strong>磁线圈 (2磁铁+1铜→2)</strong></div>
+          <div class="io-row"><span>并联建筑数</span><strong>× 2 台</strong></div>
+          <div class="io-row"><span>增产剂模式</span><strong style="color:var(--purple)">额外产出 (+25%)</strong></div>
+          <div class="io-row"><span>输入传送带</span><strong>高速带 (720/min)</strong></div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    function toggleTheme() {
+      const root = document.documentElement;
+      const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      document.getElementById('themeBtn').textContent = next === 'dark' ? '☀️ 切换浅色' : '🌙 切换深色';
+    }
+
+    // 绘制连线与流动货物粒子
+    const flowCanvas = document.getElementById('flowCanvas');
+    const fCtx = flowCanvas.getContext('2d');
+    const links = [
+      { from: 'n1', to: 'n3', color: '#3b82f6', speed: 0.006 },
+      { from: 'n2', to: 'n4', color: '#f59e0b', speed: 0.0045 },
+      { from: 'n3', to: 'n5', color: '#3b82f6', speed: 0.006 },
+      { from: 'n4', to: 'n5', color: '#f59e0b', speed: 0.0045 },
+      { from: 'n5', to: 'n6', color: '#8b5cf6', speed: 0.007 },
+    ];
+
+    function getAnchor(id, type) {
+      const el = document.getElementById(id);
+      const area = document.getElementById('canvasArea');
+      const r = el.getBoundingClientRect();
+      const ar = area.getBoundingClientRect();
+      return {
+        x: type === 'out' ? (r.right - ar.left) : (r.left - ar.left),
+        y: (r.top - ar.top) + r.height / 2
+      };
+    }
+
+    function cubicPoint(p0, p1, p2, p3, t) {
+      const u = 1 - t;
+      return {
+        x: u*u*u*p0.x + 3*u*u*t*p1.x + 3*u*t*t*p2.x + t*t*t*p3.x,
+        y: u*u*u*p0.y + 3*u*u*t*p1.y + 3*u*t*t*p2.y + t*t*t*p3.y
+      };
+    }
+
+    let tick = 0;
+    function renderFlow() {
+      const rect = flowCanvas.parentElement.getBoundingClientRect();
+      if (flowCanvas.width !== rect.width || flowCanvas.height !== rect.height) {
+        flowCanvas.width = rect.width;
+        flowCanvas.height = rect.height;
+      }
+      fCtx.clearRect(0, 0, flowCanvas.width, flowCanvas.height);
+      const styles = getComputedStyle(document.documentElement);
+      const edgeBase = styles.getPropertyValue('--edge-base').trim();
+
+      links.forEach((lk, idx) => {
+        const p0 = getAnchor(lk.from, 'out');
+        const p3 = getAnchor(lk.to, 'in');
+        const dx = Math.abs(p3.x - p0.x) * 0.5;
+        const p1 = { x: p0.x + dx, y: p0.y };
+        const p2 = { x: p3.x - dx, y: p3.y };
+
+        fCtx.beginPath();
+        fCtx.moveTo(p0.x, p0.y);
+        fCtx.bezierCurveTo(p1.x, p1.y, p2.x, p2.y, p3.x, p3.y);
+        fCtx.strokeStyle = edgeBase;
+        fCtx.lineWidth = 2.5;
+        fCtx.stroke();
+
+        for (let i = 0; i < 4; i++) {
+          const t = ((tick * lk.speed) + i * 0.25 + idx * 0.1) % 1;
+          const pt = cubicPoint(p0, p1, p2, p3, t);
+          fCtx.beginPath();
+          fCtx.arc(pt.x, pt.y, 4, 0, Math.PI * 2);
+          fCtx.fillStyle = lk.color;
+          fCtx.fill();
+        }
+      });
+
+      tick++;
+      requestAnimationFrame(renderFlow);
+    }
+
+    // 绘制右侧旋转线框戴森球
+    const sCanvas = document.getElementById('sphereCanvas');
+    const sCtx = sCanvas.getContext('2d');
+    let angle = 0;
+    function renderSphere() {
+      const r = sCanvas.getBoundingClientRect();
+      sCanvas.width = r.width * devicePixelRatio;
+      sCanvas.height = r.height * devicePixelRatio;
+      sCtx.scale(devicePixelRatio, devicePixelRatio);
+      const cx = r.width / 2, cy = r.height / 2, rad = 56;
+      sCtx.clearRect(0, 0, r.width, r.height);
+
+      const styles = getComputedStyle(document.documentElement);
+      const wire = styles.getPropertyValue('--sphere-wire').trim();
+      const sail = styles.getPropertyValue('--sail-color').trim();
+
+      // 核心恒星发光
+      const grad = sCtx.createRadialGradient(cx, cy, 4, cx, cy, 28);
+      grad.addColorStop(0, '#fde047');
+      grad.addColorStop(1, 'rgba(251,191,36,0)');
+      sCtx.fillStyle = grad;
+      sCtx.beginPath();
+      sCtx.arc(cx, cy, 28, 0, Math.PI * 2);
+      sCtx.fill();
+
+      // 经纬线框壳体
+      sCtx.strokeStyle = wire;
+      sCtx.lineWidth = 1.1;
+      for (let i = 0; i < 6; i++) {
+        const a = angle + (i * Math.PI) / 6;
+        const rx = Math.abs(Math.cos(a)) * rad;
+        sCtx.beginPath();
+        sCtx.ellipse(cx, cy, Math.max(rx, 2), rad, 0, 0, Math.PI * 2);
+        sCtx.stroke();
+      }
+      [-0.55, 0, 0.55].forEach(lat => {
+        const y = cy + lat * rad;
+        const rx = Math.sqrt(1 - lat * lat) * rad;
+        sCtx.beginPath();
+        sCtx.ellipse(cx, y, rx, rx * 0.25, 0, 0, Math.PI * 2);
+        sCtx.stroke();
+      });
+
+      // 环绕太阳帆云轨道
+      for (let i = 0; i < 24; i++) {
+        const t = angle * 1.6 + (i * Math.PI * 2) / 24;
+        const ox = cx + Math.cos(t) * (rad + 15);
+        const oy = cy + Math.sin(t) * 18 - Math.cos(t) * 8;
+        sCtx.fillStyle = sail;
+        sCtx.beginPath();
+        sCtx.arc(ox, oy, 1.8, 0, Math.PI * 2);
+        sCtx.fill();
+      }
+
+      angle += 0.008;
+      requestAnimationFrame(renderSphere);
+    }
+
+    renderFlow();
+    renderSphere();
+  </script>
+</body>
+</html>

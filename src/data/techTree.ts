@@ -1,0 +1,308 @@
+import type { BeltTier } from './belts';
+import type { BuildingId } from './buildings';
+import { BUILDINGS_BY_ID } from './buildings';
+import type { RecipeId } from './recipes';
+
+export type TechId =
+  | 'basic_industry'
+  | 'thermal_power'
+  | 'fluid_optics'
+  | 'plasma_refining'
+  | 'energy_matrix_tech'
+  | 'vertical_logistics_1'
+  | 'solar_photon'
+  | 'chemical_tech'
+  | 'graphene_mk2'
+  | 'dyson_swarm_tech'
+  | 'ray_receiver_tech'
+  | 'hyper_logistics_2';
+
+export interface TechDef {
+  id: TechId;
+  order: number;
+  tier: 1 | 2 | 3 | 4;
+  name: string;
+  code: string;
+  description: string;
+  prerequisites: TechId[];
+  cost: {
+    em_matrix: number;
+    energy_matrix: number;
+  };
+  unlockBuildings: BuildingId[];
+  unlockRecipes: RecipeId[];
+  unlockBeltTier?: BeltTier;
+  processorStackCap?: number;
+  verticalStackCap?: number;
+  miningBonusMultiplier?: number;
+}
+
+export const TECH_TREE_LIST: TechDef[] = [
+  {
+    id: 'basic_industry',
+    order: 1,
+    tier: 1,
+    name: '基础工业与电磁学',
+    code: 'T01',
+    description: '初始科技：开放基础采矿、冶炼、组装、分流缓冲、风电、研究站与蓝糖合成。',
+    prerequisites: [],
+    cost: { em_matrix: 0, energy_matrix: 0 },
+    unlockBuildings: [
+      'miner_mk1',
+      'arc_smelter',
+      'assembler_mk1',
+      'wind_turbine',
+      'splitter',
+      'storage_mk1',
+      'matrix_lab',
+    ],
+    unlockRecipes: [
+      'smelt_iron_ingot',
+      'smelt_magnet',
+      'smelt_copper_ingot',
+      'smelt_stone_brick',
+      'smelt_graphite',
+      'craft_gear',
+      'craft_magnetic_coil',
+      'craft_circuit_board',
+      'matrix_blue',
+    ],
+    unlockBeltTier: 1,
+    processorStackCap: 1,
+    verticalStackCap: 2,
+  },
+  {
+    id: 'thermal_power',
+    order: 2,
+    tier: 1,
+    name: '火力发电',
+    code: 'T02',
+    description: '解锁火力发电厂，燃烧煤矿、高能石墨、精炼油或氢稳定供应大功率电力。',
+    prerequisites: ['basic_industry'],
+    cost: { em_matrix: 40, energy_matrix: 0 },
+    unlockBuildings: ['thermal_power_plant'],
+    unlockRecipes: [],
+  },
+  {
+    id: 'fluid_optics',
+    order: 3,
+    tier: 1,
+    name: '流体与光学',
+    code: 'T03',
+    description: '解锁抽水站及玻璃、棱镜光学组件配方。',
+    prerequisites: ['basic_industry'],
+    cost: { em_matrix: 80, energy_matrix: 0 },
+    unlockBuildings: ['water_pump'],
+    unlockRecipes: ['smelt_glass', 'craft_prism'],
+  },
+  {
+    id: 'plasma_refining',
+    order: 4,
+    tier: 2,
+    name: '等离子精炼',
+    code: 'T04',
+    description: '解锁原油萃取站、原油精炼厂及等离子精炼（精炼油 + 氢双产物）。',
+    prerequisites: ['fluid_optics'],
+    cost: { em_matrix: 120, energy_matrix: 0 },
+    unlockBuildings: ['oil_extractor', 'oil_refinery'],
+    unlockRecipes: ['refine_plasma'],
+  },
+  {
+    id: 'energy_matrix_tech',
+    order: 5,
+    tier: 2,
+    name: '能量矩阵',
+    code: 'T05',
+    description: '解锁能量矩阵（红糖）配方，迈入中阶化工与光能科技时代。',
+    prerequisites: ['plasma_refining'],
+    cost: { em_matrix: 180, energy_matrix: 0 },
+    unlockBuildings: [],
+    unlockRecipes: ['matrix_red'],
+  },
+  {
+    id: 'vertical_logistics_1',
+    order: 6,
+    tier: 3,
+    name: '高速物流与垂直建造 I',
+    code: 'T06',
+    description: '解锁绿带 Mk.II (300/m)；研究站/储物仓堆叠升至 4 层，加工阵列上限升至 ×3。',
+    prerequisites: ['energy_matrix_tech'],
+    cost: { em_matrix: 200, energy_matrix: 100 },
+    unlockBuildings: [],
+    unlockRecipes: [],
+    unlockBeltTier: 2,
+    processorStackCap: 3,
+    verticalStackCap: 4,
+  },
+  {
+    id: 'solar_photon',
+    order: 7,
+    tier: 3,
+    name: '太阳能与光子合并',
+    code: 'T07',
+    description: '解锁太阳能板与光子合并器配方，为戴森云太阳帆做好光学准备。',
+    prerequisites: ['fluid_optics', 'energy_matrix_tech'],
+    cost: { em_matrix: 240, energy_matrix: 150 },
+    unlockBuildings: ['solar_panel'],
+    unlockRecipes: ['craft_photon_combiner'],
+  },
+  {
+    id: 'chemical_tech',
+    order: 8,
+    tier: 3,
+    name: '硫酸化工与裂解',
+    code: 'T08',
+    description: '解锁化工厂、硫酸合成与 X 射线裂解（精炼油与氢灵活转化）。',
+    prerequisites: ['energy_matrix_tech'],
+    cost: { em_matrix: 300, energy_matrix: 200 },
+    unlockBuildings: ['chemical_plant'],
+    unlockRecipes: ['chem_sulfuric_acid', 'refine_xray'],
+  },
+  {
+    id: 'graphene_mk2',
+    order: 9,
+    tier: 3,
+    name: '超强石墨烯与制造 Mk.II',
+    code: 'T09',
+    description: '解锁石墨烯合成与 1.00x 全速制造台 Mk.II。',
+    prerequisites: ['chemical_tech'],
+    cost: { em_matrix: 400, energy_matrix: 280 },
+    unlockBuildings: ['assembler_mk2'],
+    unlockRecipes: ['chem_graphene'],
+  },
+  {
+    id: 'dyson_swarm_tech',
+    order: 10,
+    tier: 4,
+    name: '太阳帆与轨道弹射',
+    code: 'T10',
+    description: '解锁太阳帆组装与电磁轨道弹射器，向恒星轨道发射太阳帆构建戴森云。',
+    prerequisites: ['solar_photon', 'graphene_mk2'],
+    cost: { em_matrix: 500, energy_matrix: 360 },
+    unlockBuildings: ['em_rail_ejector'],
+    unlockRecipes: ['craft_solar_sail'],
+  },
+  {
+    id: 'ray_receiver_tech',
+    order: 11,
+    tier: 4,
+    name: '射线接收无线输电',
+    code: 'T11',
+    description: '解锁射线接收站，以 80% 效率从戴森云提取最高 +15.0 MW 无线能量。',
+    prerequisites: ['dyson_swarm_tech'],
+    cost: { em_matrix: 640, energy_matrix: 480 },
+    unlockBuildings: ['ray_receiver'],
+    unlockRecipes: [],
+  },
+  {
+    id: 'hyper_logistics_2',
+    order: 12,
+    tier: 4,
+    name: '极速物流与集装阵列 II',
+    code: 'T12',
+    description: '解锁蓝带 Mk.III (900/m)；垂直堆叠升至 10 层，加工阵列升至 ×6，矿机采集 +25%。',
+    prerequisites: ['vertical_logistics_1', 'graphene_mk2'],
+    cost: { em_matrix: 800, energy_matrix: 600 },
+    unlockBuildings: [],
+    unlockRecipes: [],
+    unlockBeltTier: 3,
+    processorStackCap: 6,
+    verticalStackCap: 10,
+    miningBonusMultiplier: 1.25,
+  },
+];
+
+export const TECH_BY_ID: Record<TechId, TechDef> = Object.fromEntries(
+  TECH_TREE_LIST.map((t) => [t.id, t]),
+) as Record<TechId, TechDef>;
+
+export const INITIAL_UNLOCKED_TECHS: TechId[] = ['basic_industry'];
+
+export function getUnlockedBuildings(unlockedTechIds: readonly TechId[]): Set<BuildingId> {
+  const set = new Set<BuildingId>(['ore_vein', 'landing_pod', 'blueprint_module']);
+  for (const techId of unlockedTechIds) {
+    const tech = TECH_BY_ID[techId];
+    if (!tech) continue;
+    for (const b of tech.unlockBuildings) {
+      set.add(b);
+    }
+  }
+  return set;
+}
+
+export function getUnlockedRecipes(unlockedTechIds: readonly TechId[]): Set<RecipeId> {
+  const set = new Set<RecipeId>();
+  for (const techId of unlockedTechIds) {
+    const tech = TECH_BY_ID[techId];
+    if (!tech) continue;
+    for (const r of tech.unlockRecipes) {
+      set.add(r);
+    }
+  }
+  return set;
+}
+
+export function getRequiredTechForBuilding(buildingId: BuildingId): TechDef | undefined {
+  return TECH_TREE_LIST.find((t) => t.unlockBuildings.includes(buildingId));
+}
+
+export function getRequiredTechForRecipe(recipeId: RecipeId): TechDef | undefined {
+  return TECH_TREE_LIST.find((t) => t.unlockRecipes.includes(recipeId));
+}
+
+export function getMaxBeltTier(unlockedTechIds: readonly TechId[]): BeltTier {
+  let maxTier: BeltTier = 1;
+  for (const techId of unlockedTechIds) {
+    const tier = TECH_BY_ID[techId]?.unlockBeltTier;
+    if (tier && tier > maxTier) {
+      maxTier = tier;
+    }
+  }
+  return maxTier;
+}
+
+export function getMaxStackCount(
+  buildingId: BuildingId,
+  unlockedTechIds: readonly TechId[],
+): number {
+  const def = BUILDINGS_BY_ID[buildingId];
+  if (!def || def.stackKind === 'none') return 1;
+
+  let processorCap = 1;
+  let verticalCap = 2;
+  for (const techId of unlockedTechIds) {
+    const tech = TECH_BY_ID[techId];
+    if (!tech) continue;
+    if (tech.processorStackCap && tech.processorStackCap > processorCap) {
+      processorCap = tech.processorStackCap;
+    }
+    if (tech.verticalStackCap && tech.verticalStackCap > verticalCap) {
+      verticalCap = tech.verticalStackCap;
+    }
+  }
+
+  if (def.stackKind === 'vertical') return verticalCap;
+  return processorCap;
+}
+
+export function getMiningBonusMultiplier(unlockedTechIds: readonly TechId[]): number {
+  let bonus = 1;
+  for (const techId of unlockedTechIds) {
+    const m = TECH_BY_ID[techId]?.miningBonusMultiplier;
+    if (m && m > bonus) {
+      bonus = m;
+    }
+  }
+  return bonus;
+}
+
+export function canResearchTech(
+  techId: TechId,
+  unlockedTechIds: readonly TechId[],
+): boolean {
+  const tech = TECH_BY_ID[techId];
+  if (!tech) return false;
+  const unlocked = new Set(unlockedTechIds);
+  if (unlocked.has(techId)) return false;
+  return tech.prerequisites.every((req) => unlocked.has(req));
+}

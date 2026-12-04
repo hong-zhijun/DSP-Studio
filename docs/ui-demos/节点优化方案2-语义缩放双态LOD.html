@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DSP-Studio 节点优化方案二：语义缩放双态 LOD</title>
+  <style>
+    :root[data-theme="light"] {
+      --bg-base: #eef2f6;
+      --bg-panel: #ffffff;
+      --bg-header: #f8fafc;
+      --bg-cell: #f1f5f9;
+      --bg-hover: #e2e8f0;
+      --border-subtle: #cbd5e1;
+      --border-strong: #94a3b8;
+      --fg-primary: #0f172a;
+      --fg-secondary: #475569;
+      --fg-muted: #64748b;
+      --accent-teal: #0d9488;
+      --accent-teal-soft: rgba(13, 148, 136, 0.12);
+      --accent-blue: #0284c7;
+      --accent-blue-soft: rgba(2, 132, 199, 0.12);
+      --accent-orange: #ea580c;
+      --accent-orange-soft: rgba(234, 88, 12, 0.12);
+      --accent-red: #dc2626;
+      --accent-red-soft: rgba(220, 38, 38, 0.12);
+      --cad-grid-minor: rgba(100, 116, 139, 0.16);
+      --cad-grid-major: rgba(100, 116, 139, 0.28);
+      --shadow-panel: 0 4px 12px rgba(15, 23, 42, 0.08);
+    }
+
+    :root[data-theme="dark"] {
+      --bg-base: #0b0e11;
+      --bg-panel: #11161c;
+      --bg-header: #161d26;
+      --bg-cell: #19222d;
+      --bg-hover: #212d3b;
+      --border-subtle: #243040;
+      --border-strong: #364960;
+      --fg-primary: #e2e8f0;
+      --fg-secondary: #94a3b8;
+      --fg-muted: #64748b;
+      --accent-teal: #2dd4bf;
+      --accent-teal-soft: rgba(45, 212, 191, 0.14);
+      --accent-blue: #38bdf8;
+      --accent-blue-soft: rgba(56, 189, 248, 0.14);
+      --accent-orange: #fb923c;
+      --accent-orange-soft: rgba(251, 146, 60, 0.14);
+      --accent-red: #f87171;
+      --accent-red-soft: rgba(248, 113, 113, 0.14);
+      --cad-grid-minor: rgba(56, 189, 248, 0.05);
+      --cad-grid-major: rgba(56, 189, 248, 0.11);
+      --shadow-panel: 0 10px 26px rgba(0, 0, 0, 0.48);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "JetBrains Mono", "SFMono-Regular", Consolas, "PingFang SC", "Microsoft YaHei", monospace;
+      background: var(--bg-base);
+      color: var(--fg-primary);
+      font-variant-numeric: tabular-nums;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .topbar {
+      height: 46px;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 0 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12px;
+    }
+    .title-grp { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+    .badge {
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 2px;
+      background: var(--accent-blue-soft);
+      color: var(--accent-blue);
+      border: 1px solid var(--accent-blue);
+    }
+    .controls { display: flex; align-items: center; gap: 6px; }
+    .btn {
+      font-family: inherit;
+      font-size: 11.5px;
+      padding: 4px 10px;
+      border-radius: 3px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-cell);
+      color: var(--fg-primary);
+      cursor: pointer;
+    }
+    .btn:hover { background: var(--bg-hover); }
+    .btn.active {
+      border-color: var(--accent-teal);
+      background: var(--accent-teal-soft);
+      color: var(--accent-teal);
+      font-weight: 700;
+    }
+
+    .main {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      max-width: 1240px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    .lod-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--bg-panel);
+      border: 1px solid var(--border-subtle);
+      border-left: 2px solid var(--accent-blue);
+      border-radius: 3px;
+      padding: 8px 12px;
+      font-size: 11.5px;
+    }
+
+    .cad-stage {
+      background-color: var(--bg-base);
+      background-image:
+        linear-gradient(to right, var(--cad-grid-minor) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--cad-grid-minor) 1px, transparent 1px),
+        linear-gradient(to right, var(--cad-grid-major) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--cad-grid-major) 1px, transparent 1px);
+      background-size: 20px 20px, 20px 20px, 100px 100px, 100px 100px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 4px;
+      padding: 18px;
+      overflow-x: auto;
+    }
+
+    .lane-label {
+      font-size: 11px;
+      color: var(--fg-secondary);
+      margin-bottom: 10px;
+      font-weight: 700;
+    }
+
+    .zoom-clip {
+      width: 100%;
+      position: relative;
+    }
+    .zoom-origin {
+      transform-origin: top left;
+      transition: transform 0.14s ease-out;
+      width: max-content;
+    }
+
+    .pipeline {
+      display: flex;
+      align-items: center;
+      margin-bottom: 26px;
+      width: max-content;
+    }
+    .pipeline:last-child { margin-bottom: 0; }
+
+    .belt {
+      width: 44px;
+      height: 2px;
+      background: var(--accent-teal);
+      position: relative;
+      flex-shrink: 0;
+      color: var(--accent-teal);
+    }
+    .belt.warn { background: var(--accent-orange); color: var(--accent-orange); }
+    .belt.danger { background: var(--accent-red); color: var(--accent-red); }
+    .belt::after {
+      content: "";
+      position: absolute;
+      width: 6px;
+      height: 6px;
+      background: currentColor;
+      top: -2px;
+      left: 18px;
+    }
+
+    .node-wrap { position: relative; flex-shrink: 0; }
+    .handle {
+      position: absolute;
+      width: 8px;
+      height: 8px;
+      background: var(--bg-panel);
+      border: 2px solid var(--accent-blue);
+      top: 50%;
+      transform: translateY(-50%);
+      z-index: 3;
+    }
+    .handle.in { left: -5px; border-color: var(--accent-blue); }
+    .handle.out { right: -5px; border-color: var(--accent-teal); }
+
+    .state-tag {
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 2px;
+      font-weight: 700;
+    }
+    .tone-teal { color: var(--accent-teal); background: var(--accent-teal-soft); border: 1px solid var(--accent-teal); }
+    .tone-orange { color: var(--accent-orange); background: var(--accent-orange-soft); border: 1px solid var(--accent-orange); }
+    .tone-red { color: var(--accent-red); background: var(--accent-red-soft); border: 1px solid var(--accent-red); }
+
+    /* 现状 V1 节点 */
+    .v1-node {
+      width: 220px;
+      height: 118px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      box-shadow: var(--shadow-panel);
+      font-size: 11.5px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .v1-head {
+      background: var(--bg-header);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 6px 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 700;
+    }
+    .v1-head-left { display: flex; align-items: center; gap: 5px; }
+    .v1-head-left img { width: 18px; height: 18px; object-fit: contain; }
+    .v1-code { font-size: 10px; color: var(--fg-secondary); }
+    .v1-body { padding: 6px 10px; display: flex; flex-direction: column; gap: 4px; }
+    .kv { display: flex; justify-content: space-between; align-items: center; }
+    .kv-k { color: var(--fg-secondary); }
+    .kv-v { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
+    .kv-v img { width: 14px; height: 14px; object-fit: contain; }
+    .seg-bar {
+      display: grid;
+      grid-template-columns: repeat(10, 1fr);
+      gap: 2px;
+      padding: 0 10px 7px;
+    }
+    .seg { height: 4px; border-radius: 1px; background: var(--bg-cell); }
+    .seg.on-teal { background: var(--accent-teal); }
+    .seg.on-orange { background: var(--accent-orange); }
+    .seg.on-red { background: var(--accent-red); }
+
+    /* ========== 方案二：语义缩放双态 LOD 节点（固定外框 220×118，端口零位移） ========== */
+    .lod-node {
+      width: 220px;
+      height: 118px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      box-shadow: var(--shadow-panel);
+      font-size: 11.5px;
+      position: relative;
+      overflow: hidden;
+    }
+    .lod-node.wide { width: 256px; }
+
+    /* 近景详情层 (zoom >= 0.65) */
+    .lod-detail {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .lod-detail .kv-v img { width: 18px; height: 18px; }
+    .lod-detail .v1-head-left img { width: 20px; height: 20px; }
+
+    /* 远景战术牌层 (zoom < 0.65 自动接管) */
+    .lod-macro {
+      display: none;
+      width: 100%;
+      height: 100%;
+      padding: 8px 12px;
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--bg-panel);
+    }
+    .is-macro .lod-detail { display: none; }
+    .is-macro .lod-macro { display: flex; }
+    .is-macro .lod-node { border-width: 2px; border-color: var(--accent-teal); }
+    .is-macro .lod-node.warn { border-color: var(--accent-orange); background: var(--accent-orange-soft); }
+    .is-macro .lod-node.danger { border-color: var(--accent-red); background: var(--accent-red-soft); }
+
+    .macro-icon-wrap {
+      width: 72px;
+      height: 72px;
+      border-radius: 3px;
+      background: var(--bg-cell);
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .macro-icon-wrap img {
+      width: 62px;
+      height: 62px;
+      object-fit: contain;
+    }
+    .macro-icon-wrap.dual {
+      width: 104px;
+      gap: 4px;
+    }
+    .macro-icon-wrap.dual img {
+      width: 46px;
+      height: 46px;
+    }
+
+    .macro-right {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      justify-content: space-between;
+      height: 76px;
+    }
+    .macro-bldg {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: var(--bg-header);
+      border: 1px solid var(--border-subtle);
+      padding: 2px 6px;
+      border-radius: 2px;
+      font-size: 13px;
+      font-weight: 800;
+    }
+    .macro-bldg img { width: 22px; height: 22px; object-fit: contain; }
+    .macro-rate {
+      font-size: 22px;
+      font-weight: 800;
+      letter-spacing: -0.5px;
+      color: var(--accent-teal);
+    }
+    .macro-rate.warn { color: var(--accent-orange); }
+    .macro-rate.danger { color: var(--accent-red); font-size: 19px; }
+
+    .static-compare {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+    .card-box {
+      background: var(--bg-panel);
+      border: 1px solid var(--border-subtle);
+      border-radius: 4px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .card-box h3 { font-size: 12.5px; color: var(--fg-primary); }
+    .card-box p { font-size: 11.5px; color: var(--fg-secondary); line-height: 1.6; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="title-grp">
+      <span>SCHEME 02 // 语义缩放「双态 LOD」智能切换</span>
+      <span class="badge">近看完整工程表 · 缩小 &lt;65% 自动变身 62px 巨幅战术牌</span>
+    </div>
+    <div class="controls">
+      <span style="color:var(--fg-muted)">画布缩放测试:</span>
+      <button class="btn" onclick="setZoom(1)">[100% 近景精调]</button>
+      <button class="btn" onclick="setZoom(0.55)">[55% 战术态]</button>
+      <button class="btn active" onclick="setZoom(0.38)">[38% 全星系鸟瞰 (默认)]</button>
+      <input id="zSlider" type="range" min="28" max="100" value="38" oninput="setZoom(this.value/100)" style="width:90px" />
+      <span id="zVal" style="width:42px;font-weight:700;color:var(--accent-blue)">38%</span>
+      <button class="btn" onclick="toggleTheme()">切换深/浅色</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div class="lod-banner" id="lodBanner">
+      <span>当前状态：<strong style="color:var(--accent-blue)">远景战术牌模式 (LOD Macro · zoom &lt; 65%)</strong> — 自动收起蚂蚁小字，切换为 62×62 巨幅产物图标 + 22px 粗体速率</span>
+      <span style="color:var(--fg-muted)">提示：点击右上角 [100% 近景精调] 查看自动展开回完整键值表</span>
+    </div>
+
+    <div class="cad-stage is-macro" id="stageBox">
+      <div class="zoom-clip" id="zoomClip">
+      <div class="zoom-origin" id="zoomLayer" style="transform: scale(0.38);">
+        <div class="lane-label">BEFORE // 当前 V1 节点（缩到 38% 鸟瞰时完全无法辨识）</div>
+        <div class="pipeline">
+          <div class="node-wrap">
+            <div class="handle out"></div>
+            <div class="v1-node">
+              <div class="v1-head"><div class="v1-head-left"><img src="../../public/icons/buildings/miner_mk1.png" alt="" /><span class="v1-code">[MIN]</span><span>采矿机 Mk.I</span></div><span class="state-tag tone-teal">RUN</span></div>
+              <div class="v1-body">
+                <div class="kv"><span class="kv-k">采集产出</span><span class="kv-v"><img src="../../public/icons/items/iron_ore.png" alt="" />铁矿</span></div>
+                <div class="kv"><span class="kv-k">实时产出</span><span class="kv-v" style="color:var(--accent-teal)">30.0 /m</span></div>
+                <div class="kv"><span class="kv-k">功耗</span><span class="kv-v" style="color:var(--fg-muted)">-420 kW</span></div>
+              </div>
+              <div class="seg-bar"><span class="seg on-teal"></span><span class="seg on-teal"></span><span class="seg on-teal"></span><span class="seg on-teal"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span></div>
+            </div>
+          </div>
+          <div class="belt"></div>
+          <div class="node-wrap">
+            <div class="handle in"></div><div class="handle out"></div>
+            <div class="v1-node">
+              <div class="v1-head"><div class="v1-head-left"><img src="../../public/icons/buildings/arc_smelter.png" alt="" /><span class="v1-code">[SML×2]</span><span>电弧熔炉</span></div><span class="state-tag tone-teal">RUN</span></div>
+              <div class="v1-body">
+                <div class="kv"><span class="kv-k">当前配方</span><span class="kv-v"><img src="../../public/icons/items/iron_ingot.png" alt="" />铁块</span></div>
+                <div class="kv"><span class="kv-k">实时产出</span><span class="kv-v" style="color:var(--accent-teal)">120.0 /m</span></div>
+                <div class="kv"><span class="kv-k">实时功耗</span><span class="kv-v" style="color:var(--fg-muted)">-720 kW</span></div>
+              </div>
+              <div class="seg-bar"><span class="seg on-teal"></span><span class="seg on-teal"></span><span class="seg on-teal"></span><span class="seg on-teal"></span><span class="seg on-teal"></span><span class="seg on-teal"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span></div>
+            </div>
+          </div>
+          <div class="belt warn"></div>
+          <div class="node-wrap">
+            <div class="handle in"></div><div class="handle out"></div>
+            <div class="v1-node">
+              <div class="v1-head"><div class="v1-head-left"><img src="../../public/icons/buildings/matrix_lab.png" alt="" /><span class="v1-code">[LAB×4]</span><span>矩阵研究站</span></div><span class="state-tag tone-orange">STARVED</span></div>
+              <div class="v1-body">
+                <div class="kv"><span class="kv-k">当前配方</span><span class="kv-v"><img src="../../public/icons/items/em_matrix.png" alt="" />电磁矩阵</span></div>
+                <div class="kv"><span class="kv-k">实时产出</span><span class="kv-v" style="color:var(--accent-orange)">24.0 /m</span></div>
+                <div class="kv"><span class="kv-k">实时功耗</span><span class="kv-v" style="color:var(--fg-muted)">-1.92 MW</span></div>
+              </div>
+              <div class="seg-bar"><span class="seg on-orange"></span><span class="seg on-orange"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span></div>
+            </div>
+          </div>
+          <div class="belt danger"></div>
+          <div class="node-wrap">
+            <div class="handle in"></div><div class="handle out"></div>
+            <div class="v1-node" style="width:256px">
+              <div class="v1-head"><div class="v1-head-left"><img src="../../public/icons/buildings/oil_refinery.png" alt="" /><span class="v1-code">[REF×2]</span><span>原油精炼厂</span></div><span class="state-tag tone-red">BLOCKED</span></div>
+              <div class="v1-body">
+                <div class="kv"><span class="kv-k">当前配方</span><span class="kv-v"><img src="../../public/icons/items/refined_oil.png" alt="" /><img src="../../public/icons/items/hydrogen.png" alt="" />等离子精炼</span></div>
+                <div class="kv"><span class="kv-k">实时产出</span><span class="kv-v" style="color:var(--accent-red)">0.0 /m</span></div>
+                <div class="kv"><span class="kv-k">实时功耗</span><span class="kv-v" style="color:var(--fg-muted)">-1.92 MW</span></div>
+              </div>
+              <div class="seg-bar"><span class="seg on-red"></span><span class="seg on-red"></span><span class="seg on-red"></span><span class="seg on-red"></span><span class="seg on-red"></span><span class="seg on-red"></span><span class="seg on-red"></span><span class="seg on-red"></span><span class="seg on-red"></span><span class="seg on-red"></span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="lane-label" style="color:var(--accent-blue)">AFTER // 方案二：双态 LOD（节点外框尺寸与接线端子 100% 锁定不动，缩小时原地切换为高对比度大图标战术牌）</div>
+        <div class="pipeline">
+          <!-- LOD Node 1 -->
+          <div class="node-wrap">
+            <div class="handle out"></div>
+            <div class="lod-node">
+              <div class="lod-detail">
+                <div class="v1-head"><div class="v1-head-left"><img src="../../public/icons/buildings/miner_mk1.png" alt="" /><span class="v1-code">[MIN]</span><span>采矿机 Mk.I</span></div><span class="state-tag tone-teal">RUN</span></div>
+                <div class="v1-body">
+                  <div class="kv"><span class="kv-k">采集产出</span><span class="kv-v"><img src="../../public/icons/items/iron_ore.png" alt="" />铁矿</span></div>
+                  <div class="kv"><span class="kv-k">实时产出</span><span class="kv-v" style="color:var(--accent-teal)">30.0 /m</span></div>
+                  <div class="kv"><span class="kv-k">功耗</span><span class="kv-v" style="color:var(--fg-muted)">-420 kW</span></div>
+                </div>
+                <div class="seg-bar"><span class="seg on-teal"></span><span class="seg on-teal"></span><span class="seg on-teal"></span><span class="seg on-teal"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span></div>
+              </div>
+              <div class="lod-macro">
+                <div class="macro-icon-wrap"><img src="../../public/icons/items/iron_ore.png" alt="铁矿" /></div>
+                <div class="macro-right">
+                  <span class="macro-bldg"><img src="../../public/icons/buildings/miner_mk1.png" alt="" />×1</span>
+                  <span class="macro-rate">30/m</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="belt"></div>
+          <!-- LOD Node 2 -->
+          <div class="node-wrap">
+            <div class="handle in"></div><div class="handle out"></div>
+            <div class="lod-node">
+              <div class="lod-detail">
+                <div class="v1-head"><div class="v1-head-left"><img src="../../public/icons/buildings/arc_smelter.png" alt="" /><span class="v1-code">[SML×2]</span><span>电弧熔炉</span></div><span class="state-tag tone-teal">RUN</span></div>
+                <div class="v1-body">
+                  <div class="kv"><span class="kv-k">当前配方</span><span class="kv-v"><img src="../../public/icons/items/iron_ingot.png" alt="" />铁块</span></div>
+                  <div class="kv"><span class="kv-k">实时产出</span><span class="kv-v" style="color:var(--accent-teal)">120.0 /m</span></div>
+                  <div class="kv"><span class="kv-k">实时功耗</span><span class="kv-v" style="color:var(--fg-muted)">-720 kW</span></div>
+                </div>
+                <div class="seg-bar"><span class="seg on-teal"></span><span class="seg on-teal"></span><span class="seg on-teal"></span><span class="seg on-teal"></span><span class="seg on-teal"></span><span class="seg on-teal"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span></div>
+              </div>
+              <div class="lod-macro">
+                <div class="macro-icon-wrap"><img src="../../public/icons/items/iron_ingot.png" alt="铁块" /></div>
+                <div class="macro-right">
+                  <span class="macro-bldg"><img src="../../public/icons/buildings/arc_smelter.png" alt="" />×2</span>
+                  <span class="macro-rate">120/m</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="belt warn"></div>
+          <!-- LOD Node 3 -->
+          <div class="node-wrap">
+            <div class="handle in"></div><div class="handle out"></div>
+            <div class="lod-node warn">
+              <div class="lod-detail">
+                <div class="v1-head"><div class="v1-head-left"><img src="../../public/icons/buildings/matrix_lab.png" alt="" /><span class="v1-code">[LAB×4]</span><span>矩阵研究站</span></div><span class="state-tag tone-orange">STARVED</span></div>
+                <div class="v1-body">
+                  <div class="kv"><span class="kv-k">当前配方</span><span class="kv-v"><img src="../../public/icons/items/em_matrix.png" alt="" />电磁矩阵</span></div>
+                  <div class="kv"><span class="kv-k">实时产出</span><span class="kv-v" style="color:var(--accent-orange)">24.0 /m</span></div>
+                  <div class="kv"><span class="kv-k">实时功耗</span><span class="kv-v" style="color:var(--fg-muted)">-1.92 MW</span></div>
+                </div>
+                <div class="seg-bar"><span class="seg on-orange"></span><span class="seg on-orange"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span></div>
+              </div>
+              <div class="lod-macro">
+                <div class="macro-icon-wrap"><img src="../../public/icons/items/em_matrix.png" alt="蓝糖" /></div>
+                <div class="macro-right">
+                  <span class="macro-bldg"><img src="../../public/icons/buildings/matrix_lab.png" alt="" />×4</span>
+                  <span class="macro-rate warn">24/m</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="belt danger"></div>
+          <!-- LOD Node 4 -->
+          <div class="node-wrap">
+            <div class="handle in"></div><div class="handle out"></div>
+            <div class="lod-node wide danger">
+              <div class="lod-detail">
+                <div class="v1-head"><div class="v1-head-left"><img src="../../public/icons/buildings/oil_refinery.png" alt="" /><span class="v1-code">[REF×2]</span><span>原油精炼厂</span></div><span class="state-tag tone-red">BLOCKED</span></div>
+                <div class="v1-body">
+                  <div class="kv"><span class="kv-k">当前配方</span><span class="kv-v"><img src="../../public/icons/items/refined_oil.png" alt="" /><img src="../../public/icons/items/hydrogen.png" alt="" />等离子精炼</span></div>
+                  <div class="kv"><span class="kv-k">实时产出</span><span class="kv-v" style="color:var(--accent-red)">0.0 /m</span></div>
+                  <div class="kv"><span class="kv-k">实时功耗</span><span class="kv-v" style="color:var(--fg-muted)">-1.92 MW</span></div>
+                </div>
+                <div class="seg-bar"><span class="seg on-red"></span><span class="seg on-red"></span><span class="seg on-red"></span><span class="seg on-red"></span><span class="seg on-red"></span><span class="seg on-red"></span><span class="seg on-red"></span><span class="seg on-red"></span><span class="seg on-red"></span><span class="seg on-red"></span></div>
+              </div>
+              <div class="lod-macro">
+                <div class="macro-icon-wrap dual">
+                  <img src="../../public/icons/items/refined_oil.png" alt="精炼油" />
+                  <img src="../../public/icons/items/hydrogen.png" alt="氢" />
+                </div>
+                <div class="macro-right">
+                  <span class="macro-bldg"><img src="../../public/icons/buildings/oil_refinery.png" alt="" />×2</span>
+                  <span class="macro-rate danger">BLOCK</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      </div>
+    </div>
+
+    <div class="static-compare">
+      <div class="card-box">
+        <h3>近景精密态（Zoom ≥ 65%）</h3>
+        <p>保留现在的完整三段工程键值表（配方选择 Popover、精确功耗、10 格缓冲进度条），近距离搭产线、算配比时细节丝毫不丢。</p>
+      </div>
+      <div class="card-box">
+        <h3>远景战术牌（Zoom &lt; 65% 自动无感切换）</h3>
+        <p>外框固定 <code>220×118</code> 不变（连线和粒子绝不错位），收起全部小字，只留 <strong><code>62×62</code> 巨幅产出物图标 + 右上建筑倍率标 + <code>22px</code> 大字速率 + 全卡故障色底</strong>，缩到 30% 全景也比现在 100% 更大更醒目，而且省去大量 DOM 进一步提帧！</p>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function setZoom(z) {
+      const layer = document.getElementById('zoomLayer');
+      const stage = document.getElementById('stageBox');
+      const banner = document.getElementById('lodBanner');
+      const isMacro = z < 0.65;
+      stage.classList.toggle('is-macro', isMacro);
+      layer.style.transform = 'scale(' + z + ')';
+      document.getElementById('zoomClip').style.height = Math.ceil(layer.offsetHeight * z) + 'px';
+      document.getElementById('zSlider').value = Math.round(z * 100);
+      document.getElementById('zVal').textContent = Math.round(z * 100) + '%';
+      banner.innerHTML = isMacro
+        ? '<span>当前状态：<strong style="color:var(--accent-blue)">远景战术牌模式 (LOD Macro · zoom &lt; 65%)</strong> — 自动收起蚂蚁小字，切换为 62×62 巨幅产物图标 + 22px 粗体速率</span><span style="color:var(--fg-muted)">提示：拉高到 ≥65% 自动展开回完整键值表</span>'
+        : '<span>当前状态：<strong style="color:var(--accent-teal)">近景精密工程模式 (Detail · zoom ≥ 65%)</strong> — 完整展示配方切换、实时功耗与 10 格缓冲水位</span><span style="color:var(--fg-muted)">提示：缩小到 &lt;65% 自动变身巨幅图标战术牌</span>';
+
+      document.querySelectorAll('.controls .btn').forEach(btn => {
+        if (btn.textContent.includes(Math.round(z * 100) + '%')) btn.classList.add('active');
+        else if (btn.textContent.startsWith('[')) btn.classList.remove('active');
+      });
+    }
+    function toggleTheme() {
+      const root = document.documentElement;
+      root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    }
+    window.addEventListener('DOMContentLoaded', () => setZoom(0.38));
+  </script>
+</body>
+</html>

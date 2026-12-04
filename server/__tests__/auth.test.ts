@@ -1,0 +1,371 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { DatabaseSync } from 'node:sqlite';
+import type { Hono } from 'hono';
+import { createApp } from '../app.ts';
+import { SESSION_COOKIE_NAME, type AppEnv } from '../auth.ts';
+
+function extractSessionCookie(res: Response): string {
+  const setCookie = res.headers.get('set-cookie') ?? '';
+  const match = setCookie.match(
+    new RegExp(`${SESSION_COOKIE_NAME}=([^;]+)`),
+  );
+  return match ? `${SESSION_COOKIE_NAME}=${match[1]}` : '';
+}
+
+describe('Auth, Saves & Neighbors API (in-memory SQLite)', () => {
+  let app: Hono<AppEnv>;
+  let db: DatabaseSync;
+
+  beforeEach(() => {
+    const created = createApp({
+      dbPath: ':memory:',
+      serveStaticFiles: false,
+    });
+    app = created.app;
+    db = created.db;
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  it('registers a user without invite code, trims username, sets HttpOnly cookie, and authenticates /me', async () => {
+    const res = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: '  icarus_01  ',
+        password: 'password123',
+      }),
+    });
+
+    expect(res.status).toBe(201);
+    const setCookieHeader = res.headers.get('set-cookie') ?? '';
+    expect(setCookieHeader).toContain(`${SESSION_COOKIE_NAME}=`);
+    expect(setCookieHeader).toContain('HttpOnly');
+    expect(setCookieHeader).toContain('SameSite=Lax');
+    expect(setCookieHeader).toContain('Path=/');
+
+    const body = (await res.json()) as {
+      user: { id: number; username: string; createdAt: number };
+    };
+    expect(body.user.username).toBe('icarus_01');
+    expect(typeof body.user.id).toBe('number');
+    expect(typeof body.user.createdAt).toBe('number');
+
+    // Verify password is not stored in plaintext and session token is hashed
+    const storedUser = db
+      .prepare(`SELECT password_hash FROM users WHERE username = ?`)
+      .get('icarus_01') as { password_hash: string };
+    expect(storedUser.password_hash.startsWith('scrypt$')).toBe(true);
+    expect(storedUser.password_hash).not.toContain('password123');
+
+    const cookie = extractSessionCookie(res);
+    expect(cookie).not.toBe('');
+
+    const meRes = await app.request('/api/auth/me', {
+      headers: { Cookie: cookie },
+    });
+    expect(meRes.status).toBe(200);
+    const meBody = (await meRes.json()) as {
+      user: { id: number; username: string } | null;
+    };
+    expect(meBody.user?.username).toBe('icarus_01');
+  });
+
+  it('rejects invalid usernames and short passwords with 400', async () => {
+    const badUsernameRes = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'ab', password: 'password123' }),
+    });
+    expect(badUsernameRes.status).toBe(400);
+    const badUsernameBody = (await badUsernameRes.json()) as { error: string };
+    expect(badUsernameBody.error).toContain('3~24');
+
+    const badCharsRes = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'bad user!', password: 'password123' }),
+    });
+    expect(badCharsRes.status).toBe(400);
+
+    const shortPwdRes = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'valid_user', password: '123' }),
+    });
+    expect(shortPwdRes.status).toBe(400);
+    const shortPwdBody = (await shortPwdRes.json()) as { error: string };
+    expect(shortPwdBody.error).toContain('6');
+  });
+
+  it('blocks duplicate username registration with 409', async () => {
+    const first = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'alice-01', password: 'secret123' }),
+    });
+    expect(first.status).toBe(201);
+
+    const dup = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'alice-01', password: 'anotherPassword' }),
+    });
+    expect(dup.status).toBe(409);
+    const dupBody = (await dup.json()) as { error: string };
+    expect(dupBody.error).toContain('已');
+  });
+
+  it('rejects wrong password with 401 and accepts valid login', async () => {
+    await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'bob_ops', password: 'correct-password' }),
+    });
+
+    const wrongPwd = await app.request('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'bob_ops', password: 'wrong-password' }),
+    });
+    expect(wrongPwd.status).toBe(401);
+
+    const missingUser = await app.request('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'nobody', password: 'correct-password' }),
+    });
+    expect(missingUser.status).toBe(401);
+
+    const okLogin = await app.request('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'bob_ops', password: 'correct-password' }),
+    });
+    expect(okLogin.status).toBe(200);
+    const loginBody = (await okLogin.json()) as {
+      user: { username: string };
+    };
+    expect(loginBody.user.username).toBe('bob_ops');
+
+    const cookie = extractSessionCookie(okLogin);
+    const meRes = await app.request('/api/auth/me', {
+      headers: { Cookie: cookie },
+    });
+    expect(meRes.status).toBe(200);
+    expect(((await meRes.json()) as { user: { username: string } }).user.username).toBe(
+      'bob_ops',
+    );
+  });
+
+  it('invalidates session on logout', async () => {
+    const reg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'charlie', password: 'password123' }),
+    });
+    const cookie = extractSessionCookie(reg);
+
+    const logoutRes = await app.request('/api/auth/logout', {
+      method: 'POST',
+      headers: { Cookie: cookie },
+    });
+    expect(logoutRes.status).toBe(200);
+
+    const meAfterLogout = await app.request('/api/auth/me', {
+      headers: { Cookie: cookie },
+    });
+    expect(meAfterLogout.status).toBe(200);
+    const meBody = (await meAfterLogout.json()) as { user: unknown };
+    expect(meBody.user).toBeNull();
+  });
+
+  it('reads/writes user saves and serves read-only neighbor snapshots', async () => {
+    // Unauthenticated access should be blocked
+    const unauthSave = await app.request('/api/saves/me');
+    expect(unauthSave.status).toBe(401);
+
+    // Register Alice and save her snapshot
+    const aliceReg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'alice_star', password: 'password123' }),
+    });
+    const aliceCookie = extractSessionCookie(aliceReg);
+
+    const initialSaveRes = await app.request('/api/saves/me', {
+      headers: { Cookie: aliceCookie },
+    });
+    expect(initialSaveRes.status).toBe(200);
+    expect(((await initialSaveRes.json()) as { save: unknown }).save).toBeNull();
+
+    const sampleEnvelope = {
+      app: 'dsp-studio',
+      schemaVersion: 1,
+      createdAt: 1700000000000,
+      updatedAt: 1700000001000,
+      payload: {
+        boards: [{ id: 'b-1', code: '01', name: '母星·核心产线', createdAt: 1 }],
+        activeBoardId: 'b-1',
+        graphs: { 'b-1': { nodes: [], edges: [] } },
+      },
+    };
+    const sampleSummary = {
+      boardCount: 1,
+      totalPowerMw: 128.4,
+    };
+
+    const putRes = await app.request('/api/saves/me', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: aliceCookie,
+      },
+      body: JSON.stringify({
+        envelope: sampleEnvelope,
+        summary: sampleSummary,
+      }),
+    });
+    expect(putRes.status).toBe(200);
+
+    const readOwnRes = await app.request('/api/saves/me', {
+      headers: { Cookie: aliceCookie },
+    });
+    expect(readOwnRes.status).toBe(200);
+    const readOwnBody = (await readOwnRes.json()) as {
+      save: {
+        schemaVersion: number;
+        envelope: typeof sampleEnvelope;
+        summary: typeof sampleSummary;
+      };
+    };
+    expect(readOwnBody.save.schemaVersion).toBe(1);
+    expect(readOwnBody.save.envelope.payload.activeBoardId).toBe('b-1');
+    expect(readOwnBody.save.summary.totalPowerMw).toBe(128.4);
+
+    // Register Bob and inspect Alice as a read-only neighbor
+    const bobReg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'bob_visitor', password: 'password123' }),
+    });
+    const bobCookie = extractSessionCookie(bobReg);
+
+    const neighborsRes = await app.request('/api/neighbors', {
+      headers: { Cookie: bobCookie },
+    });
+    expect(neighborsRes.status).toBe(200);
+    const neighborsBody = (await neighborsRes.json()) as {
+      neighbors: Array<{
+        username: string;
+        hasSave: boolean;
+        summary: { totalPowerMw: number };
+      }>;
+    };
+    expect(neighborsBody.neighbors).toHaveLength(1);
+    expect(neighborsBody.neighbors[0]?.username).toBe('alice_star');
+    expect(neighborsBody.neighbors[0]?.hasSave).toBe(true);
+    expect(neighborsBody.neighbors[0]?.summary.totalPowerMw).toBe(128.4);
+
+    const visitRes = await app.request('/api/neighbors/alice_star/save', {
+      headers: { Cookie: bobCookie },
+    });
+    expect(visitRes.status).toBe(200);
+    const visitBody = (await visitRes.json()) as {
+      owner: { username: string };
+      readOnly: boolean;
+      save: {
+        schemaVersion: number;
+        envelope: typeof sampleEnvelope;
+        summary: typeof sampleSummary;
+      };
+    };
+    expect(visitBody.readOnly).toBe(true);
+    expect(visitBody.owner.username).toBe('alice_star');
+    expect(visitBody.save.envelope.app).toBe('dsp-studio');
+
+    const missingNeighbor = await app.request('/api/neighbors/ghost_op/save', {
+      headers: { Cookie: bobCookie },
+    });
+    expect(missingNeighbor.status).toBe(404);
+  });
+
+  it('stores rich V1 SaveSummary metrics and serves them to neighbor leaderboard without allowing cross-user writes', async () => {
+    const aliceReg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'dyson_alice', password: 'password123' }),
+    });
+    const aliceCookie = extractSessionCookie(aliceReg);
+
+    const bobReg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'dyson_bob', password: 'password123' }),
+    });
+    const bobCookie = extractSessionCookie(bobReg);
+
+    const v1Summary = {
+      powerGenMW: 28.5,
+      powerReqMW: 19.2,
+      solarSails: 1200,
+      dysonPowerMW: 43.2,
+      blueRate: 60.0,
+      redRate: 30.0,
+      techUnlocked: 11,
+      nodeCount: 42,
+      boardCount: 1,
+    };
+
+    const saveRes = await app.request('/api/saves/me', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: aliceCookie },
+      body: JSON.stringify({
+        schemaVersion: 2,
+        envelope: {
+          app: 'dsp-studio',
+          schemaVersion: 2,
+          createdAt: 1700000000000,
+          updatedAt: 1700000005000,
+          payload: {
+            boards: [{ id: 'board-mediterranean', code: '01', name: '地中海母星', createdAt: 1 }],
+            activeBoardId: 'board-mediterranean',
+            graphs: { 'board-mediterranean': { nodes: [], edges: [] } },
+          },
+        },
+        summary: v1Summary,
+      }),
+    });
+    expect(saveRes.status).toBe(200);
+
+    // Bob lists neighbors and sees Alice's V1 summary
+    const listRes = await app.request('/api/neighbors', {
+      headers: { Cookie: bobCookie },
+    });
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as {
+      neighbors: Array<{ username: string; summary: typeof v1Summary }>;
+    };
+    expect(listBody.neighbors[0]?.username).toBe('dyson_alice');
+    expect(listBody.neighbors[0]?.summary.solarSails).toBe(1200);
+    expect(listBody.neighbors[0]?.summary.techUnlocked).toBe(11);
+
+    // Bob fetches Alice's planet in readOnly mode; attempting PUT on neighbor route is rejected (404/405)
+    const visitRes = await app.request('/api/neighbors/dyson_alice/save', {
+      headers: { Cookie: bobCookie },
+    });
+    expect(visitRes.status).toBe(200);
+    const visitBody = (await visitRes.json()) as { readOnly: boolean; save: { schemaVersion: number } };
+    expect(visitBody.readOnly).toBe(true);
+    expect(visitBody.save.schemaVersion).toBe(2);
+
+    const illegalWrite = await app.request('/api/neighbors/dyson_alice/save', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: bobCookie },
+      body: JSON.stringify({ envelope: {} }),
+    });
+    expect(illegalWrite.status).toBeGreaterThanOrEqual(400);
+  });
+});

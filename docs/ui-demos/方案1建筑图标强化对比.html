@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DSP-Studio 方案一建筑图标强化：1A 双大槽对开 vs 1B 跨栏大铭牌坞</title>
+  <style>
+    :root[data-theme="light"] {
+      --bg-base: #eef2f6;
+      --bg-panel: #ffffff;
+      --bg-header: #f8fafc;
+      --bg-cell: #f1f5f9;
+      --bg-hover: #e2e8f0;
+      --border-subtle: #cbd5e1;
+      --border-strong: #94a3b8;
+      --fg-primary: #0f172a;
+      --fg-secondary: #475569;
+      --fg-muted: #64748b;
+      --accent-teal: #0d9488;
+      --accent-teal-soft: rgba(13, 148, 136, 0.12);
+      --accent-blue: #0284c7;
+      --accent-blue-soft: rgba(2, 132, 199, 0.12);
+      --accent-orange: #ea580c;
+      --accent-orange-soft: rgba(234, 88, 12, 0.12);
+      --accent-red: #dc2626;
+      --accent-red-soft: rgba(220, 38, 38, 0.12);
+      --cad-grid-minor: rgba(100, 116, 139, 0.16);
+      --cad-grid-major: rgba(100, 116, 139, 0.28);
+      --shadow-panel: 0 4px 12px rgba(15, 23, 42, 0.08);
+    }
+
+    :root[data-theme="dark"] {
+      --bg-base: #0b0e11;
+      --bg-panel: #11161c;
+      --bg-header: #161d26;
+      --bg-cell: #19222d;
+      --bg-hover: #212d3b;
+      --border-subtle: #243040;
+      --border-strong: #364960;
+      --fg-primary: #e2e8f0;
+      --fg-secondary: #94a3b8;
+      --fg-muted: #64748b;
+      --accent-teal: #2dd4bf;
+      --accent-teal-soft: rgba(45, 212, 191, 0.14);
+      --accent-blue: #38bdf8;
+      --accent-blue-soft: rgba(56, 189, 248, 0.14);
+      --accent-orange: #fb923c;
+      --accent-orange-soft: rgba(251, 146, 60, 0.14);
+      --accent-red: #f87171;
+      --accent-red-soft: rgba(248, 113, 113, 0.14);
+      --cad-grid-minor: rgba(56, 189, 248, 0.05);
+      --cad-grid-major: rgba(56, 189, 248, 0.11);
+      --shadow-panel: 0 10px 26px rgba(0, 0, 0, 0.48);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "JetBrains Mono", "SFMono-Regular", Consolas, "PingFang SC", "Microsoft YaHei", monospace;
+      background: var(--bg-base);
+      color: var(--fg-primary);
+      font-variant-numeric: tabular-nums;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .topbar {
+      height: 46px;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 0 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12px;
+    }
+    .controls { display: flex; align-items: center; gap: 6px; }
+    .btn {
+      font-family: inherit;
+      font-size: 11.5px;
+      padding: 4px 10px;
+      border-radius: 3px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-cell);
+      color: var(--fg-primary);
+      cursor: pointer;
+    }
+    .btn.active {
+      border-color: var(--accent-teal);
+      background: var(--accent-teal-soft);
+      color: var(--accent-teal);
+      font-weight: 700;
+    }
+
+    .main {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      max-width: 1240px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    .cad-stage {
+      background-color: var(--bg-base);
+      background-image:
+        linear-gradient(to right, var(--cad-grid-minor) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--cad-grid-minor) 1px, transparent 1px),
+        linear-gradient(to right, var(--cad-grid-major) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--cad-grid-major) 1px, transparent 1px);
+      background-size: 20px 20px, 20px 20px, 100px 100px, 100px 100px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 4px;
+      padding: 18px;
+      overflow-x: auto;
+    }
+    .zoom-clip { width: 100%; position: relative; }
+    .zoom-origin { transform-origin: top left; transition: transform 0.14s ease-out; width: max-content; }
+    .lane-label { font-size: 11.5px; font-weight: 700; color: var(--fg-secondary); margin-bottom: 10px; }
+    .pipeline { display: flex; align-items: center; margin-bottom: 26px; width: max-content; }
+    .pipeline:last-child { margin-bottom: 0; }
+
+    .belt { width: 40px; height: 2px; background: var(--accent-teal); color: var(--accent-teal); position: relative; flex-shrink: 0; }
+    .belt.warn { background: var(--accent-orange); color: var(--accent-orange); }
+    .belt.danger { background: var(--accent-red); color: var(--accent-red); }
+    .belt::after { content: ""; position: absolute; width: 6px; height: 6px; background: currentColor; top: -2px; left: 16px; }
+
+    .node-wrap { position: relative; flex-shrink: 0; }
+    .handle { position: absolute; width: 8px; height: 8px; background: var(--bg-panel); border: 2px solid var(--accent-blue); top: 50%; transform: translateY(-50%); z-index: 3; }
+    .handle.in { left: -5px; border-color: var(--accent-blue); }
+    .handle.out { right: -5px; border-color: var(--accent-teal); }
+    .handle.out-top { right: -5px; top: 38%; border-color: var(--accent-teal); }
+    .handle.out-bot { right: -5px; top: 72%; border-color: var(--accent-teal); }
+
+    .state-tag { font-size: 10px; padding: 1px 5px; border-radius: 2px; font-weight: 700; }
+    .tone-teal { color: var(--accent-teal); background: var(--accent-teal-soft); border: 1px solid var(--accent-teal); }
+    .tone-orange { color: var(--accent-orange); background: var(--accent-orange-soft); border: 1px solid var(--accent-orange); }
+    .tone-red { color: var(--accent-red); background: var(--accent-red-soft); border: 1px solid var(--accent-red); }
+
+    .seg-bar { display: grid; grid-template-columns: repeat(10, 1fr); gap: 2px; padding: 0 9px 7px; }
+    .seg { height: 4px; border-radius: 1px; background: var(--bg-cell); }
+    .seg.ok { background: var(--accent-teal); }
+    .seg.warn { background: var(--accent-orange); }
+    .seg.err { background: var(--accent-red); }
+
+    /* ========== 进化版 1A：「左机器 42px ➔ 右产物 46px」对称双大槽（端口流向对齐） ========== */
+    .n1a {
+      width: 244px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border-strong);
+      border-left: 3px solid var(--accent-teal);
+      border-radius: 4px;
+      box-shadow: var(--shadow-panel);
+      font-size: 11px;
+    }
+    .n1a.warn { border-color: var(--accent-orange); border-left-width: 3px; }
+    .n1a.err { border-color: var(--accent-red); border-left-width: 3px; }
+
+    .n1a-head {
+      background: var(--bg-header);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 4px 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 700;
+      font-size: 11px;
+    }
+    .n1a-body {
+      padding: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 7px;
+    }
+    .bldg-dock {
+      width: 50px;
+      height: 52px;
+      background: var(--bg-header);
+      border: 1px solid var(--border-subtle);
+      border-radius: 3px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      flex-shrink: 0;
+    }
+    .bldg-dock img { width: 40px; height: 40px; object-fit: contain; }
+    .mult-pill {
+      position: absolute;
+      bottom: -1px;
+      right: -1px;
+      font-size: 10px;
+      font-weight: 800;
+      padding: 0 4px;
+      border-radius: 2px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border-strong);
+      color: var(--fg-primary);
+    }
+
+    .mid-flow {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 2px;
+    }
+    .mid-name { font-size: 11.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+    .mid-rate { font-size: 15px; font-weight: 800; color: var(--accent-teal); line-height: 1.15; }
+    .mid-rate.warn { color: var(--accent-orange); }
+    .mid-rate.err { color: var(--accent-red); font-size: 13.5px; }
+    .mid-in { display: inline-flex; align-items: center; gap: 3px; font-size: 10px; color: var(--fg-muted); }
+    .mid-in img { width: 14px; height: 14px; object-fit: contain; }
+
+    .out-dock {
+      width: 54px;
+      height: 52px;
+      background: var(--accent-teal-soft);
+      border: 1px solid var(--accent-teal);
+      border-radius: 3px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .n1a.warn .out-dock { background: var(--accent-orange-soft); border-color: var(--accent-orange); }
+    .n1a.err .out-dock { background: var(--accent-red-soft); border-color: var(--accent-red); }
+    .out-dock img { width: 44px; height: 44px; object-fit: contain; }
+    .out-dock.dual-stack {
+      flex-direction: column;
+      height: 62px;
+      gap: 2px;
+      padding: 2px;
+    }
+    .out-dock.dual-stack img { width: 27px; height: 27px; }
+
+    /* ========== 进化版 1B：「左上 38px 独立建筑铭牌坞 + 主体 48px 超大产物舱」 ========== */
+    .n1b {
+      width: 236px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border-strong);
+      border-left: 3px solid var(--accent-teal);
+      border-radius: 4px;
+      box-shadow: var(--shadow-panel);
+      font-size: 11px;
+    }
+    .n1b.wide { width: 262px; }
+    .n1b.warn { border-color: var(--accent-orange); border-left-width: 3px; }
+    .n1b.err { border-color: var(--accent-red); border-left-width: 3px; }
+
+    .n1b-head {
+      background: var(--bg-header);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 5px 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .head-bldg-box {
+      width: 38px;
+      height: 38px;
+      background: var(--bg-cell);
+      border: 1px solid var(--border-strong);
+      border-radius: 3px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      flex-shrink: 0;
+    }
+    .head-bldg-box img { width: 32px; height: 32px; object-fit: contain; }
+    .head-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .head-row1 { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 11.5px; }
+    .head-row2 { display: flex; justify-content: space-between; font-size: 10px; color: var(--fg-muted); }
+
+    .n1b-body { padding: 8px 9px; display: flex; align-items: center; gap: 10px; }
+    .big-prod {
+      width: 54px;
+      height: 54px;
+      background: var(--bg-cell);
+      border: 1px solid var(--border-subtle);
+      border-radius: 3px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .big-prod img { width: 46px; height: 46px; object-fit: contain; }
+    .big-prod.dual { width: 84px; gap: 4px; }
+    .big-prod.dual img { width: 36px; height: 36px; }
+    .n1b-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .n1b-name { font-size: 12.5px; font-weight: 700; }
+    .n1b-rate { font-size: 17px; font-weight: 800; color: var(--accent-teal); line-height: 1.15; }
+    .n1b-rate.warn { color: var(--accent-orange); }
+    .n1b-rate.err { color: var(--accent-red); font-size: 15px; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div style="font-weight:700">SCHEME 01 进阶 // 强化「建筑图标」辨识度两版方案</div>
+    <div class="controls">
+      <button class="btn" onclick="setZoom(1)">[100% 近景]</button>
+      <button class="btn" onclick="setZoom(0.6)">[60% 中景]</button>
+      <button class="btn active" onclick="setZoom(0.45)">[45% 缩小鸟瞰]</button>
+      <input id="zSlider" type="range" min="32" max="100" value="45" oninput="setZoom(this.value/100)" style="width:90px" />
+      <span id="zVal" style="width:40px;font-weight:700;color:var(--accent-teal)">45%</span>
+      <button class="btn" onclick="toggleTheme()">切换深/浅色</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div class="cad-stage">
+      <div class="zoom-clip" id="zoomClip">
+        <div class="zoom-origin" id="zoomLayer" style="transform: scale(0.45);">
+          <!-- 1A -->
+          <div class="lane-label" style="color:var(--accent-teal)">进化版 1A // 「左机器 (40px) ➔ 中速率 ➔ 右产物 (44px)」双大槽流向对齐（输出物紧贴右侧出货口！）</div>
+          <div class="pipeline">
+            <div class="node-wrap">
+              <div class="handle out"></div>
+              <div class="n1a">
+                <div class="n1a-head"><span>采矿机 Mk.I</span><span class="state-tag tone-teal">RUN</span></div>
+                <div class="n1a-body">
+                  <div class="bldg-dock"><img src="../../public/icons/buildings/miner_mk1.png" alt="" /><span class="mult-pill">×1</span></div>
+                  <div class="mid-flow">
+                    <span class="mid-name">铁矿</span>
+                    <span class="mid-rate">30.0/m</span>
+                    <span class="mid-in">-420 kW ▸</span>
+                  </div>
+                  <div class="out-dock"><img src="../../public/icons/items/iron_ore.png" alt="" /></div>
+                </div>
+                <div class="seg-bar"><span class="seg ok"></span><span class="seg ok"></span><span class="seg ok"></span><span class="seg ok"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span></div>
+              </div>
+            </div>
+            <div class="belt"></div>
+            <div class="node-wrap">
+              <div class="handle in"></div><div class="handle out"></div>
+              <div class="n1a">
+                <div class="n1a-head"><span>电弧熔炉</span><span class="state-tag tone-teal">RUN</span></div>
+                <div class="n1a-body">
+                  <div class="bldg-dock"><img src="../../public/icons/buildings/arc_smelter.png" alt="" /><span class="mult-pill">×2</span></div>
+                  <div class="mid-flow">
+                    <span class="mid-name">铁块 ▾</span>
+                    <span class="mid-rate">120/m</span>
+                    <span class="mid-in"><img src="../../public/icons/items/iron_ore.png" alt="" />▸ -720kW</span>
+                  </div>
+                  <div class="out-dock"><img src="../../public/icons/items/iron_ingot.png" alt="" /></div>
+                </div>
+                <div class="seg-bar"><span class="seg ok"></span><span class="seg ok"></span><span class="seg ok"></span><span class="seg ok"></span><span class="seg ok"></span><span class="seg ok"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span></div>
+              </div>
+            </div>
+            <div class="belt warn"></div>
+            <div class="node-wrap">
+              <div class="handle in"></div><div class="handle out"></div>
+              <div class="n1a warn">
+                <div class="n1a-head"><span>矩阵研究站</span><span class="state-tag tone-orange">STARVED</span></div>
+                <div class="n1a-body">
+                  <div class="bldg-dock"><img src="../../public/icons/buildings/matrix_lab.png" alt="" /><span class="mult-pill">×4</span></div>
+                  <div class="mid-flow">
+                    <span class="mid-name">电磁矩阵 ▾</span>
+                    <span class="mid-rate warn">24.0/m</span>
+                    <span class="mid-in"><img src="../../public/icons/items/magnetic_coil.png" alt="" /><img src="../../public/icons/items/circuit_board.png" alt="" />▸</span>
+                  </div>
+                  <div class="out-dock"><img src="../../public/icons/items/em_matrix.png" alt="" /></div>
+                </div>
+                <div class="seg-bar"><span class="seg warn"></span><span class="seg warn"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span></div>
+              </div>
+            </div>
+            <div class="belt danger"></div>
+            <div class="node-wrap">
+              <div class="handle in"></div><div class="handle out-top"></div><div class="handle out-bot"></div>
+              <div class="n1a err">
+                <div class="n1a-head"><span>原油精炼厂</span><span class="state-tag tone-red">BLOCKED</span></div>
+                <div class="n1a-body">
+                  <div class="bldg-dock"><img src="../../public/icons/buildings/oil_refinery.png" alt="" /><span class="mult-pill">×2</span></div>
+                  <div class="mid-flow">
+                    <span class="mid-name">等离子精炼</span>
+                    <span class="mid-rate err">0.0/m 堵死</span>
+                    <span class="mid-in"><img src="../../public/icons/items/crude_oil.png" alt="" />▸ 双出口</span>
+                  </div>
+                  <div class="out-dock dual-stack">
+                    <img src="../../public/icons/items/refined_oil.png" alt="" title="上口：精炼油" />
+                    <img src="../../public/icons/items/hydrogen.png" alt="" title="下口：氢" />
+                  </div>
+                </div>
+                <div class="seg-bar"><span class="seg err"></span><span class="seg err"></span><span class="seg err"></span><span class="seg err"></span><span class="seg err"></span><span class="seg err"></span><span class="seg err"></span><span class="seg err"></span><span class="seg err"></span><span class="seg err"></span></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 1B -->
+          <div class="lane-label" style="color:var(--accent-blue)">进化版 1B // 「左上 38×38 独立建筑铭牌坞 + 主体 46px 产物大槽」（主次错落阶梯，功耗收进表头副行）</div>
+          <div class="pipeline">
+            <div class="node-wrap">
+              <div class="handle out"></div>
+              <div class="n1b">
+                <div class="n1b-head">
+                  <div class="head-bldg-box"><img src="../../public/icons/buildings/miner_mk1.png" alt="" /></div>
+                  <div class="head-meta">
+                    <div class="head-row1"><span>采矿机 Mk.I</span><span class="state-tag tone-teal">RUN</span></div>
+                    <div class="head-row2"><span>[MIN ×1]</span><span>-420 kW</span></div>
+                  </div>
+                </div>
+                <div class="n1b-body">
+                  <div class="big-prod"><img src="../../public/icons/items/iron_ore.png" alt="" /></div>
+                  <div class="n1b-info">
+                    <div class="n1b-name">铁矿采集</div>
+                    <div class="n1b-rate">30.0 /m</div>
+                    <div class="mid-in">天然矿脉直连</div>
+                  </div>
+                </div>
+                <div class="seg-bar"><span class="seg ok"></span><span class="seg ok"></span><span class="seg ok"></span><span class="seg ok"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span></div>
+              </div>
+            </div>
+            <div class="belt"></div>
+            <div class="node-wrap">
+              <div class="handle in"></div><div class="handle out"></div>
+              <div class="n1b">
+                <div class="n1b-head">
+                  <div class="head-bldg-box"><img src="../../public/icons/buildings/arc_smelter.png" alt="" /></div>
+                  <div class="head-meta">
+                    <div class="head-row1"><span>电弧熔炉 ×2</span><span class="state-tag tone-teal">RUN</span></div>
+                    <div class="head-row2"><span>[SML ×2]</span><span>-720 kW</span></div>
+                  </div>
+                </div>
+                <div class="n1b-body">
+                  <div class="big-prod"><img src="../../public/icons/items/iron_ingot.png" alt="" /></div>
+                  <div class="n1b-info">
+                    <div class="n1b-name">铁块 ▾</div>
+                    <div class="n1b-rate">120.0 /m</div>
+                    <div class="mid-in">原料: <img src="../../public/icons/items/iron_ore.png" alt="" /></div>
+                  </div>
+                </div>
+                <div class="seg-bar"><span class="seg ok"></span><span class="seg ok"></span><span class="seg ok"></span><span class="seg ok"></span><span class="seg ok"></span><span class="seg ok"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span></div>
+              </div>
+            </div>
+            <div class="belt warn"></div>
+            <div class="node-wrap">
+              <div class="handle in"></div><div class="handle out"></div>
+              <div class="n1b warn">
+                <div class="n1b-head">
+                  <div class="head-bldg-box"><img src="../../public/icons/buildings/matrix_lab.png" alt="" /></div>
+                  <div class="head-meta">
+                    <div class="head-row1"><span>研究站 ×4</span><span class="state-tag tone-orange">STARVED</span></div>
+                    <div class="head-row2"><span>[LAB ×4]</span><span>-1.92 MW</span></div>
+                  </div>
+                </div>
+                <div class="n1b-body">
+                  <div class="big-prod"><img src="../../public/icons/items/em_matrix.png" alt="" /></div>
+                  <div class="n1b-info">
+                    <div class="n1b-name">电磁矩阵 ▾</div>
+                    <div class="n1b-rate warn">24.0 /m</div>
+                    <div class="mid-in">原料: <img src="../../public/icons/items/magnetic_coil.png" alt="" /><img src="../../public/icons/items/circuit_board.png" alt="" /></div>
+                  </div>
+                </div>
+                <div class="seg-bar"><span class="seg warn"></span><span class="seg warn"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span><span class="seg"></span></div>
+              </div>
+            </div>
+            <div class="belt danger"></div>
+            <div class="node-wrap">
+              <div class="handle in"></div><div class="handle out-top"></div><div class="handle out-bot"></div>
+              <div class="n1b wide err">
+                <div class="n1b-head">
+                  <div class="head-bldg-box"><img src="../../public/icons/buildings/oil_refinery.png" alt="" /></div>
+                  <div class="head-meta">
+                    <div class="head-row1"><span>精炼厂 ×2</span><span class="state-tag tone-red">BLOCKED</span></div>
+                    <div class="head-row2"><span>[REF ×2]</span><span>-1.92 MW</span></div>
+                  </div>
+                </div>
+                <div class="n1b-body">
+                  <div class="big-prod dual">
+                    <img src="../../public/icons/items/refined_oil.png" alt="" />
+                    <img src="../../public/icons/items/hydrogen.png" alt="" />
+                  </div>
+                  <div class="n1b-info">
+                    <div class="n1b-name">等离子精炼 ▾</div>
+                    <div class="n1b-rate err">0.0 /m 满仓</div>
+                    <div class="mid-in">原料: <img src="../../public/icons/items/crude_oil.png" alt="" /></div>
+                  </div>
+                </div>
+                <div class="seg-bar"><span class="seg err"></span><span class="seg err"></span><span class="seg err"></span><span class="seg err"></span><span class="seg err"></span><span class="seg err"></span><span class="seg err"></span><span class="seg err"></span><span class="seg err"></span><span class="seg err"></span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function setZoom(z) {
+      const layer = document.getElementById('zoomLayer');
+      const clip = document.getElementById('zoomClip');
+      layer.style.transform = 'scale(' + z + ')';
+      clip.style.height = Math.ceil(layer.offsetHeight * z) + 'px';
+      document.getElementById('zSlider').value = Math.round(z * 100);
+      document.getElementById('zVal').textContent = Math.round(z * 100) + '%';
+      document.querySelectorAll('.controls .btn').forEach(btn => {
+        if (btn.textContent.includes(Math.round(z * 100) + '%')) btn.classList.add('active');
+        else if (btn.textContent.startsWith('[')) btn.classList.remove('active');
+      });
+    }
+    function toggleTheme() {
+      const root = document.documentElement;
+      root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    }
+    window.addEventListener('DOMContentLoaded', () => setZoom(0.45));
+  </script>
+</body>
+</html>

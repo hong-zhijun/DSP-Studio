@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="mc-copper" x1="14" y1="16" x2="50" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDBA74"/>
+      <stop offset="50%" stop-color="#EA580C"/>
+      <stop offset="100%" stop-color="#9A3412"/>
+    </linearGradient>
+    <linearGradient id="mc-iron" x1="12" y1="12" x2="52" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#94A3B8"/>
+      <stop offset="100%" stop-color="#334155"/>
+    </linearGradient>
+  </defs>
+  <!-- 外圈磁场光环 -->
+  <ellipse cx="32" cy="32" rx="26" ry="15" transform="rotate(-28 32 32)" stroke="#2DD4BF" stroke-width="1.5" stroke-dasharray="4 3" opacity="0.8"/>
+  <!-- 磁铁环底座 -->
+  <circle cx="32" cy="32" r="21" stroke="url(#mc-iron)" stroke-width="8"/>
+  <circle cx="32" cy="32" r="25" stroke="#475569" stroke-width="1.5"/>
+  <circle cx="32" cy="32" r="17" stroke="#CBD5E1" stroke-width="1.2"/>
+  <!-- 四组精密铜线绕组 -->
+  <rect x="27" y="5" width="10" height="11" rx="2" fill="url(#mc-copper)" stroke="#FED7AA" stroke-width="1"/>
+  <rect x="27" y="48" width="10" height="11" rx="2" fill="url(#mc-copper)" stroke="#FED7AA" stroke-width="1"/>
+  <rect x="5" y="27" width="11" height="10" rx="2" fill="url(#mc-copper)" stroke="#FED7AA" stroke-width="1"/>
+  <rect x="48" y="27" width="11" height="10" rx="2" fill="url(#mc-copper)" stroke="#FED7AA" stroke-width="1"/>
+  <!-- 铜丝纹理 -->
+  <line x1="30" y1="6" x2="30" y2="15" stroke="#7C2D12" stroke-width="1.2"/>
+  <line x1="34" y1="6" x2="34" y2="15" stroke="#7C2D12" stroke-width="1.2"/>
+  <line x1="30" y1="49" x2="30" y2="58" stroke="#7C2D12" stroke-width="1.2"/>
+  <line x1="34" y1="49" x2="34" y2="58" stroke="#7C2D12" stroke-width="1.2"/>
+  <!-- 中心电感核心 -->
+  <circle cx="32" cy="32" r="7" fill="#0F172A" stroke="#2DD4BF" stroke-width="2"/>
+  <circle cx="32" cy="32" r="3" fill="#5EEAD4"/>
+</svg>

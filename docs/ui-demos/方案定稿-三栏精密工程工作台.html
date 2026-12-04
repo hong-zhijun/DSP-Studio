@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DSP-Studio 融合定稿版：方案一三栏布局 × 方案三精密工程终端风</title>
+  <style>
+    :root[data-theme="light"] {
+      --bg-base: #eef2f6;
+      --bg-panel: #ffffff;
+      --bg-header: #f8fafc;
+      --bg-cell: #f1f5f9;
+      --bg-hover: #e2e8f0;
+      --border: #cbd5e1;
+      --border-strong: #94a3b8;
+      --fg-primary: #0f172a;
+      --fg-secondary: #475569;
+      --fg-muted: #64748b;
+      --cad-grid: rgba(100, 116, 139, 0.16);
+      --cad-major: rgba(100, 116, 139, 0.28);
+      --teal: #0d9488;
+      --teal-soft: rgba(13, 148, 136, 0.12);
+      --blue: #0284c7;
+      --blue-soft: rgba(2, 132, 199, 0.12);
+      --orange: #ea580c;
+      --orange-soft: rgba(234, 88, 12, 0.12);
+      --wire: #94a3b8;
+      --shadow: 0 4px 12px rgba(15, 23, 42, 0.06);
+    }
+
+    :root[data-theme="dark"] {
+      --bg-base: #0b0e11;
+      --bg-panel: #11161c;
+      --bg-header: #161d26;
+      --bg-cell: #19222d;
+      --bg-hover: #212d3b;
+      --border: #243040;
+      --border-strong: #364960;
+      --fg-primary: #e2e8f0;
+      --fg-secondary: #94a3b8;
+      --fg-muted: #64748b;
+      --cad-grid: rgba(56, 189, 248, 0.05);
+      --cad-major: rgba(56, 189, 248, 0.11);
+      --teal: #2dd4bf;
+      --teal-soft: rgba(45, 212, 191, 0.14);
+      --blue: #38bdf8;
+      --blue-soft: rgba(56, 189, 248, 0.14);
+      --orange: #fb923c;
+      --orange-soft: rgba(251, 146, 60, 0.14);
+      --wire: #2d3e52;
+      --shadow: 0 10px 26px rgba(0, 0, 0, 0.48);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "JetBrains Mono", "SFMono-Regular", Consolas, "PingFang SC", "Microsoft YaHei", monospace;
+      background: var(--bg-base);
+      color: var(--fg-primary);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      user-select: none;
+      transition: background 0.2s, color 0.2s;
+    }
+
+    /* 顶部三段式工作栏（方案一结构 + 方案三工程风） */
+    .topbar {
+      height: 44px;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      font-size: 12px;
+      z-index: 20;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-mark {
+      padding: 2px 7px;
+      background: var(--teal-soft);
+      border: 1px solid var(--teal);
+      color: var(--teal);
+      font-weight: 700;
+      border-radius: 3px;
+      letter-spacing: 0.04em;
+    }
+    .planet-tabs {
+      display: flex;
+      gap: 4px;
+      background: var(--bg-base);
+      padding: 3px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+    }
+    .p-tab {
+      padding: 4px 11px;
+      font-size: 11.5px;
+      color: var(--fg-secondary);
+      border-radius: 3px;
+      cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .p-tab.active {
+      background: var(--bg-cell);
+      color: var(--teal);
+      border-color: var(--border-strong);
+      font-weight: 600;
+    }
+    .top-metrics {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 11.5px;
+    }
+    .chip {
+      padding: 4px 9px;
+      background: var(--bg-cell);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn {
+      padding: 4px 10px;
+      background: var(--bg-cell);
+      border: 1px solid var(--border-strong);
+      color: var(--fg-primary);
+      font-family: inherit;
+      font-size: 11.5px;
+      border-radius: 3px;
+      cursor: pointer;
+    }
+    .btn:hover { background: var(--bg-hover); border-color: var(--teal); }
+
+    /* 主体经典三栏：左组件库 + 中画布 + 右遥测检视栏 */
+    .workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 224px 1fr 286px;
+      overflow: hidden;
+    }
+
+    /* 左侧建筑与节点库 */
+    .sidebar-left {
+      background: var(--bg-panel);
+      border-right: 1px solid var(--border);
+      padding: 12px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      overflow-y: auto;
+    }
+    .filter-input {
+      padding: 6px 9px;
+      background: var(--bg-base);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      color: var(--fg-muted);
+      font-size: 11px;
+    }
+    .sec-title {
+      font-size: 10.5px;
+      color: var(--fg-muted);
+      letter-spacing: 0.05em;
+      margin-bottom: 6px;
+      display: flex;
+      justify-content: space-between;
+    }
+    .unit-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 9px;
+      background: var(--bg-header);
+      border: 1px solid var(--border);
+      border-left: 2px solid var(--border-strong);
+      border-radius: 3px;
+      margin-bottom: 5px;
+      font-size: 11.5px;
+      cursor: grab;
+      transition: all 0.12s;
+    }
+    .unit-item:hover {
+      border-color: var(--teal);
+      border-left-color: var(--teal);
+      background: var(--bg-cell);
+      transform: translateX(2px);
+    }
+    .unit-code {
+      font-size: 10px;
+      padding: 1px 5px;
+      background: var(--bg-base);
+      border: 1px solid var(--border);
+      color: var(--fg-secondary);
+      border-radius: 2px;
+    }
+
+    /* 中央 CAD 工程方格画布 */
+    .canvas-stage {
+      position: relative;
+      background-color: var(--bg-base);
+      background-image:
+        linear-gradient(var(--cad-grid) 1px, transparent 1px),
+        linear-gradient(90deg, var(--cad-grid) 1px, transparent 1px),
+        linear-gradient(var(--cad-major) 1px, transparent 1px),
+        linear-gradient(90deg, var(--cad-major) 1px, transparent 1px);
+      background-size: 20px 20px, 20px 20px, 100px 100px, 100px 100px;
+      overflow: hidden;
+    }
+    #edgeCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    /* 方案三风格：精密工程表格节点卡片 */
+    .eng-node {
+      position: absolute;
+      width: 222px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      box-shadow: var(--shadow);
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .eng-node.selected {
+      border-color: var(--teal);
+      box-shadow: 0 0 0 2px var(--teal-soft), var(--shadow);
+    }
+    .eng-head {
+      background: var(--bg-header);
+      border-bottom: 1px solid var(--border);
+      padding: 6px 9px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 700;
+    }
+    .state-tag {
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 2px;
+    }
+    .state-tag.teal { background: var(--teal-soft); color: var(--teal); }
+    .state-tag.blue { background: var(--blue-soft); color: var(--blue); }
+    .state-tag.orange { background: var(--orange-soft); color: var(--orange); }
+
+    .eng-body {
+      padding: 8px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .kv {
+      display: flex;
+      justify-content: space-between;
+      color: var(--fg-secondary);
+    }
+    .kv b { color: var(--fg-primary); font-weight: 600; }
+    .buf-bar {
+      display: grid;
+      grid-template-columns: repeat(10, 1fr);
+      gap: 2px;
+      margin-top: 3px;
+    }
+    .seg { height: 4px; background: var(--bg-cell); }
+    .seg.teal { background: var(--teal); }
+    .seg.blue { background: var(--blue); }
+    .seg.orange { background: var(--orange); }
+
+    /* 方形工程接线端子 */
+    .port {
+      position: absolute;
+      width: 8px; height: 8px;
+      background: var(--bg-panel);
+      border: 2px solid var(--teal);
+      top: 50%;
+      transform: translateY(-50%);
+    }
+    .port.in { left: -5px; border-color: var(--blue); }
+    .port.out { right: -5px; }
+
+    .canvas-toolbar {
+      position: absolute;
+      left: 14px;
+      bottom: 14px;
+      display: flex;
+      gap: 5px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      padding: 4px;
+      border-radius: 4px;
+      box-shadow: var(--shadow);
+    }
+
+    /* 右侧常驻工程遥测与检视栏 */
+    .sidebar-right {
+      background: var(--bg-panel);
+      border-left: 1px solid var(--border);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      overflow-y: auto;
+    }
+    .mod-box {
+      background: var(--bg-header);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 10px;
+    }
+    .mod-head {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--fg-secondary);
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 6px;
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+    }
+    .sphere-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    #cadSphere {
+      width: 112px;
+      height: 112px;
+      flex-shrink: 0;
+    }
+  </style>
+</head>
+<body>
+  <!-- 顶部栏 -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">DSP//STUDIO</span>
+      <span style="color:var(--fg-muted);font-size:11px;">WORKER: 60.0Hz (0.3ms)</span>
+    </div>
+
+    <div class="planet-tabs">
+      <div class="p-tab active">[01] 母星 · 核心产线</div>
+      <div class="p-tab">[02] 戈壁星 · 硅钛矿区</div>
+      <div class="p-tab">[03] 轨道发射阵列</div>
+      <div class="p-tab">[+] 新建画布</div>
+    </div>
+
+    <div class="top-metrics">
+      <div class="chip">
+        <span>⚡ GRID</span>
+        <strong style="color:var(--teal)">842 / 1,200 MW</strong>
+      </div>
+      <div class="chip">
+        <span>🟦 矩阵</span>
+        <strong style="color:var(--blue)">180.0 /m</strong>
+      </div>
+      <button class="btn" onclick="toggleTheme()" id="themeBtn">[LIGHT / 浅色]</button>
+    </div>
+  </header>
+
+  <!-- 三栏工作区 -->
+  <main class="workspace">
+    <!-- 左栏：组件面板 -->
+    <aside class="sidebar-left">
+      <div class="filter-input">FILTER // 搜索建筑或配方...</div>
+
+      <div>
+        <div class="sec-title"><span>01 // 资源采集</span><span>04</span></div>
+        <div class="unit-item"><span>采矿机 Mk.I</span><span class="unit-code">SRC</span></div>
+        <div class="unit-item"><span>大型采矿机</span><span class="unit-code">ADV</span></div>
+        <div class="unit-item"><span>原油萃取站</span><span class="unit-code">OIL</span></div>
+      </div>
+
+      <div>
+        <div class="sec-title"><span>02 // 冶炼与制造</span><span>05</span></div>
+        <div class="unit-item"><span>电弧熔炉</span><span class="unit-code">1→1</span></div>
+        <div class="unit-item"><span>制造台 Mk.III</span><span class="unit-code">ASM</span></div>
+        <div class="unit-item"><span>原油精炼厂</span><span class="unit-code">1→2</span></div>
+        <div class="unit-item"><span>微型粒子对撞机</span><span class="unit-code">COL</span></div>
+      </div>
+
+      <div>
+        <div class="sec-title"><span>03 // 物流与戴森球</span><span>04</span></div>
+        <div class="unit-item"><span>四向优先分流器</span><span class="unit-code">SPL</span></div>
+        <div class="unit-item"><span>星际物流运输站</span><span class="unit-code">ILS</span></div>
+        <div class="unit-item"><span>电磁轨道弹射器</span><span class="unit-code">EMR</span></div>
+        <div class="unit-item"><span>垂直发射井</span><span class="unit-code">SILO</span></div>
+      </div>
+    </aside>
+
+    <!-- 中栏：CAD 工程画布 -->
+    <section class="canvas-stage" id="stage">
+      <canvas id="edgeCanvas"></canvas>
+
+      <!-- 节点 1 -->
+      <div class="eng-node" id="nd1" style="left: 44px; top: 75px;">
+        <div class="eng-head">
+          <span>[MINER] 铁矿脉簇 #01</span>
+          <span class="state-tag blue">100%</span>
+        </div>
+        <div class="eng-body">
+          <div class="kv"><span>产出物</span><b>铁矿石</b></div>
+          <div class="kv"><span>实时吞吐</span><b style="color:var(--blue)">360.0 /m</b></div>
+          <div class="buf-bar">
+            <div class="seg blue"></div><div class="seg blue"></div><div class="seg blue"></div>
+            <div class="seg blue"></div><div class="seg blue"></div><div class="seg blue"></div>
+            <div class="seg blue"></div><div class="seg blue"></div><div class="seg"></div><div class="seg"></div>
+          </div>
+        </div>
+        <div class="port out"></div>
+      </div>
+
+      <!-- 节点 2 -->
+      <div class="eng-node" id="nd2" style="left: 44px; top: 280px;">
+        <div class="eng-head">
+          <span>[ILS-SUB] 跨星球拉取</span>
+          <span class="state-tag teal">SYNC</span>
+        </div>
+        <div class="eng-body">
+          <div class="kv"><span>订阅频道</span><b>钛合金 / 量子芯片</b></div>
+          <div class="kv"><span>拉取速率</span><b style="color:var(--teal)">120.0 /m</b></div>
+          <div class="buf-bar">
+            <div class="seg teal"></div><div class="seg teal"></div><div class="seg teal"></div>
+            <div class="seg teal"></div><div class="seg teal"></div><div class="seg teal"></div>
+            <div class="seg teal"></div><div class="seg teal"></div><div class="seg teal"></div><div class="seg"></div>
+          </div>
+        </div>
+        <div class="port out"></div>
+      </div>
+
+      <!-- 节点 3：选中态 -->
+      <div class="eng-node selected" id="nd3" style="left: 365px; top: 165px;">
+        <div class="port in"></div>
+        <div class="eng-head">
+          <span>[ASM-MK3 ×6] 戴森球组件</span>
+          <span class="state-tag teal">RUN</span>
+        </div>
+        <div class="eng-body">
+          <div class="kv"><span>增产喷涂</span><b style="color:var(--orange)">MK.III (+25%)</b></div>
+          <div class="kv"><span>输出速率</span><b style="color:var(--teal)">90.0 /m</b></div>
+          <div class="kv"><span>阵列功耗</span><b>16.20 MW</b></div>
+          <div class="buf-bar">
+            <div class="seg teal"></div><div class="seg teal"></div><div class="seg teal"></div>
+            <div class="seg teal"></div><div class="seg teal"></div><div class="seg teal"></div>
+            <div class="seg teal"></div><div class="seg"></div><div class="seg"></div><div class="seg"></div>
+          </div>
+        </div>
+        <div class="port out"></div>
+      </div>
+
+      <!-- 节点 4 -->
+      <div class="eng-node" id="nd4" style="left: 685px; top: 165px;">
+        <div class="port in"></div>
+        <div class="eng-head">
+          <span>[SILO ×6] 垂直发射井</span>
+          <span class="state-tag orange">FIRING</span>
+        </div>
+        <div class="eng-body">
+          <div class="kv"><span>目标壳层</span><b>ORBIT #02</b></div>
+          <div class="kv"><span>发射速率</span><b style="color:var(--orange)">30.0 枚/m</b></div>
+          <div class="kv"><span>阵列功耗</span><b>108.0 MW</b></div>
+          <div class="buf-bar">
+            <div class="seg orange"></div><div class="seg orange"></div><div class="seg orange"></div>
+            <div class="seg orange"></div><div class="seg orange"></div><div class="seg"></div>
+            <div class="seg"></div><div class="seg"></div><div class="seg"></div><div class="seg"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="canvas-toolbar">
+        <button class="btn">[+]</button>
+        <button class="btn">[-]</button>
+        <button class="btn">[1:1]</button>
+        <button class="btn">[📦 封装为子模块]</button>
+      </div>
+    </section>
+
+    <!-- 右栏：CAD 戴森球遥测 + 电网波形 + 节点属性 -->
+    <aside class="sidebar-right">
+      <!-- 戴森球遥测 -->
+      <div class="mod-box">
+        <div class="mod-head">
+          <span>DYSON SHELL // 戴森球遥测</span>
+          <span style="color:var(--teal)">ONLINE</span>
+        </div>
+        <div class="sphere-row">
+          <canvas id="cadSphere"></canvas>
+          <div style="flex:1;font-size:11px;display:flex;flex-direction:column;gap:6px;">
+            <div class="kv"><span>太阳帆云</span><b style="color:var(--orange)">24,600</b></div>
+            <div class="kv"><span>结构点数</span><b style="color:var(--teal)">48,920</b></div>
+            <div class="kv"><span>细胞点数</span><b style="color:var(--blue)">312.4k</b></div>
+            <div class="kv"><span>总发电量</span><b style="color:var(--teal)">12.84 GW</b></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 电网示波器 -->
+      <div class="mod-box">
+        <div class="mod-head">
+          <span>POWER GRID // 电网实时波形</span>
+          <span style="color:var(--blue)">70.1%</span>
+        </div>
+        <canvas id="waveCanvas" style="width:100%;height:72px;display:block;"></canvas>
+      </div>
+
+      <!-- 选中节点检视器 -->
+      <div class="mod-box">
+        <div class="mod-head">
+          <span>INSPECTOR // 节点参数配置</span>
+          <span style="color:var(--orange)">#ND-03</span>
+        </div>
+        <div style="font-size:11.5px;display:flex;flex-direction:column;gap:7px;">
+          <div class="kv"><span>建筑类型</span><b>制造台 Mk.III</b></div>
+          <div class="kv"><span>合成配方</span><b style="color:var(--blue)">戴森球组件</b></div>
+          <div class="kv"><span>并联数量</span><b>× 6 台</b></div>
+          <div class="kv"><span>增产策略</span><b style="color:var(--orange)">额外产出 (+25%)</b></div>
+          <div class="kv"><span>上游带宽</span><b>极速带 (1800/m)</b></div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    function toggleTheme() {
+      const root = document.documentElement;
+      const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      document.getElementById('themeBtn').textContent = next === 'dark' ? '[LIGHT / 浅色]' : '[DARK / 深色]';
+    }
+
+    const eCanvas = document.getElementById('edgeCanvas');
+    const eCtx = eCanvas.getContext('2d');
+    const wCanvas = document.getElementById('waveCanvas');
+    const wCtx = wCanvas.getContext('2d');
+    const sCanvas = document.getElementById('cadSphere');
+    const sCtx = sCanvas.getContext('2d');
+
+    const links = [
+      { a: 'nd1', b: 'nd3', color: '#38bdf8', tag: 'MK.II 360/m' },
+      { a: 'nd2', b: 'nd3', color: '#2dd4bf', tag: 'MK.III 120/m' },
+      { a: 'nd3', b: 'nd4', color: '#fb923c', tag: '组件 90/m' }
+    ];
+
+    function pointOnPoly(pts, t) {
+      let total = 0;
+      const lens = [];
+      for (let i = 0; i < pts.length - 1; i++) {
+        const d = Math.hypot(pts[i+1].x - pts[i].x, pts[i+1].y - pts[i].y);
+        lens.push(d);
+        total += d;
+      }
+      let target = t * total;
+      for (let i = 0; i < lens.length; i++) {
+        if (target <= lens[i] || i === lens.length - 1) {
+          const r = lens[i] === 0 ? 0 : target / lens[i];
+          return {
+            x: pts[i].x + (pts[i+1].x - pts[i].x) * r,
+            y: pts[i].y + (pts[i+1].y - pts[i].y) * r
+          };
+        }
+        target -= lens[i];
+      }
+      return pts[0];
+    }
+
+    let k = 0;
+    function loop() {
+      const st = document.getElementById('stage').getBoundingClientRect();
+      eCanvas.width = st.width; eCanvas.height = st.height;
+      eCtx.clearRect(0, 0, st.width, st.height);
+      const wire = getComputedStyle(document.documentElement).getPropertyValue('--wire').trim();
+
+      // 直角工程折线 + 脉冲货物方块
+      links.forEach((lk, idx) => {
+        const ra = document.getElementById(lk.a).getBoundingClientRect();
+        const rb = document.getElementById(lk.b).getBoundingClientRect();
+        const x1 = ra.right - st.left, y1 = ra.top - st.top + ra.height / 2;
+        const x2 = rb.left - st.left, y2 = rb.top - st.top + rb.height / 2;
+        const mx = (x1 + x2) / 2;
+        const pts = [{x:x1, y:y1}, {x:mx, y:y1}, {x:mx, y:y2}, {x:x2, y:y2}];
+
+        eCtx.beginPath();
+        eCtx.moveTo(x1, y1);
+        eCtx.lineTo(mx, y1);
+        eCtx.lineTo(mx, y2);
+        eCtx.lineTo(x2, y2);
+        eCtx.strokeStyle = wire;
+        eCtx.lineWidth = 2;
+        eCtx.stroke();
+
+        for (let i = 0; i < 4; i++) {
+          const p = pointOnPoly(pts, ((k * 0.0065) + i * 0.25 + idx * 0.08) % 1);
+          eCtx.fillStyle = lk.color;
+          eCtx.fillRect(p.x - 3, p.y - 3, 6, 6);
+        }
+
+        eCtx.font = '10px monospace';
+        eCtx.fillStyle = lk.color;
+        eCtx.fillText(lk.tag, x1 + 14, y1 - 8);
+      });
+
+      // 右侧电网波形
+      const wr = wCanvas.getBoundingClientRect();
+      wCanvas.width = wr.width; wCanvas.height = wr.height;
+      wCtx.clearRect(0, 0, wr.width, wr.height);
+      wCtx.strokeStyle = '#2dd4bf';
+      wCtx.setLineDash([4, 4]);
+      wCtx.beginPath(); wCtx.moveTo(0, 16); wCtx.lineTo(wr.width, 16); wCtx.stroke();
+      wCtx.setLineDash([]);
+      wCtx.strokeStyle = '#38bdf8';
+      wCtx.lineWidth = 1.6;
+      wCtx.beginPath();
+      for (let x = 0; x < wr.width; x += 4) {
+        const y = 38 + Math.sin(x * 0.06 + k * 0.07) * 7 + Math.cos(x * 0.14 - k * 0.04) * 3.5;
+        if (x === 0) wCtx.moveTo(x, y); else wCtx.lineTo(x, y);
+      }
+      wCtx.stroke();
+
+      // 右侧 CAD 十字准星戴森球
+      sCanvas.width = 112; sCanvas.height = 112;
+      sCtx.clearRect(0, 0, 112, 112);
+      sCtx.strokeStyle = 'rgba(45, 212, 191, 0.45)';
+      sCtx.lineWidth = 1;
+      sCtx.beginPath();
+      sCtx.arc(56, 56, 40, 0, Math.PI * 2);
+      sCtx.moveTo(8, 56); sCtx.lineTo(104, 56);
+      sCtx.moveTo(56, 8); sCtx.lineTo(56, 104);
+      sCtx.stroke();
+      for (let i = 0; i < 5; i++) {
+        const rx = Math.abs(Math.cos(k * 0.012 + i * 0.62)) * 40;
+        sCtx.beginPath();
+        sCtx.ellipse(56, 56, Math.max(2, rx), 40, 0, 0, Math.PI * 2);
+        sCtx.stroke();
+      }
+      for (let i = 0; i < 16; i++) {
+        const a = k * 0.02 + (i * Math.PI * 2) / 16;
+        sCtx.fillStyle = '#fb923c';
+        sCtx.fillRect(56 + Math.cos(a) * 47 - 1, 56 + Math.sin(a) * 16 - 1, 2.2, 2.2);
+      }
+
+      k++;
+      requestAnimationFrame(loop);
+    }
+    loop();
+  </script>
+</body>
+</html>

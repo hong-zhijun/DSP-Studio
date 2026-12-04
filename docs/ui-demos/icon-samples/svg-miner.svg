@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="mn-body" x1="14" y1="10" x2="50" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#64748B"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="mn-drill" x1="24" y1="36" x2="40" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2DD4BF"/>
+      <stop offset="100%" stop-color="#0F766E"/>
+    </linearGradient>
+  </defs>
+  <!-- 支撑机械腿 -->
+  <path d="M18 34 L10 52 L16 52 L22 38" fill="#334155" stroke="#94A3B8" stroke-width="1.3" stroke-linejoin="round"/>
+  <path d="M46 34 L54 52 L48 52 L42 38" fill="#334155" stroke="#94A3B8" stroke-width="1.3" stroke-linejoin="round"/>
+  <!-- 顶部工业机舱 -->
+  <rect x="16" y="10" width="32" height="24" rx="3" fill="url(#mn-body)" stroke="#CBD5E1" stroke-width="1.6"/>
+  <!-- 警示肩甲色带 -->
+  <rect x="16" y="10" width="32" height="5" rx="1.5" fill="#F59E0B"/>
+  <!-- 状态指示窗 -->
+  <rect x="22" y="20" width="20" height="8" rx="1.5" fill="#0F172A" stroke="#2DD4BF" stroke-width="1.3"/>
+  <circle cx="27" cy="24" r="2" fill="#2DD4BF"/>
+  <rect x="32" y="22.5" width="7" height="3" rx="1" fill="#38BDF8"/>
+  <!-- 等离子旋转钻头 -->
+  <polygon points="23,34 41,34 36,56 28,56" fill="url(#mn-drill)" stroke="#99F6E4" stroke-width="1.4" stroke-linejoin="round"/>
+  <line x1="25" y1="40" x2="39" y2="43" stroke="#0F172A" stroke-width="1.6"/>
+  <line x1="27" y1="47" x2="37" y2="50" stroke="#0F172A" stroke-width="1.6"/>
+  <!-- 底部采掘电弧粒子 -->
+  <circle cx="24" cy="57" r="1.8" fill="#FBBF24"/>
+  <circle cx="40" cy="57" r="1.8" fill="#FBBF24"/>
+  <circle cx="32" cy="59" r="2.2" fill="#5EEAD4"/>
+</svg>
