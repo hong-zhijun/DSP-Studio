@@ -37,6 +37,7 @@ import {
   type SolarSystemPlanetTemplate,
 } from '@/data/starterPlanet';
 import {
+  MAX_RESEARCH_QUEUE,
   TECH_BY_ID,
   TECH_TREE_LIST,
   getLogisticsBonusMultiplier,
@@ -125,21 +126,23 @@ export function Topbar({
         ? 'amber'
         : 'teal';
 
+  const researchQueue = global.researchQueue ?? [];
   const activeTech = global.activeTechId ? TECH_BY_ID[global.activeTechId] : null;
   const victoryUnlocked = isVictoryUnlocked(global.unlockedTechIds);
   const miningBonus = getMiningBonusMultiplier(global.unlockedTechIds);
   const logisticsBonus = getLogisticsBonusMultiplier(global.unlockedTechIds);
-  const activeTechPct = (() => {
-    if (!activeTech) return 0;
-    const emCost = activeTech.cost.em_matrix ?? 0;
-    const enCost = activeTech.cost.energy_matrix ?? 0;
-    const stCost = activeTech.cost.structure_matrix ?? 0;
-    const infCost = activeTech.cost.information_matrix ?? 0;
-    const grCost = activeTech.cost.gravity_matrix ?? 0;
-    const unCost = activeTech.cost.universe_matrix ?? 0;
+  const getTechProgressPct = (techId: TechId): number => {
+    const tech = TECH_BY_ID[techId];
+    if (!tech) return 0;
+    const emCost = tech.cost.em_matrix ?? 0;
+    const enCost = tech.cost.energy_matrix ?? 0;
+    const stCost = tech.cost.structure_matrix ?? 0;
+    const infCost = tech.cost.information_matrix ?? 0;
+    const grCost = tech.cost.gravity_matrix ?? 0;
+    const unCost = tech.cost.universe_matrix ?? 0;
     const total = emCost + enCost + stCost + infCost + grCost + unCost;
     if (total <= 0) return 100;
-    const prog = global.techProgress[activeTech.id];
+    const prog = global.techProgress[tech.id];
     const done =
       Math.min(emCost, prog?.em_matrix ?? 0) +
       Math.min(enCost, prog?.energy_matrix ?? 0) +
@@ -148,7 +151,75 @@ export function Topbar({
       Math.min(grCost, prog?.gravity_matrix ?? 0) +
       Math.min(unCost, prog?.universe_matrix ?? 0);
     return Math.round((done / total) * 100);
-  })();
+  };
+  const activeTechPct = activeTech ? getTechProgressPct(activeTech.id) : 0;
+  const queuedFollowupCount = Math.max(0, researchQueue.length - 1);
+  const displayQueueIds: TechId[] =
+    researchQueue.length > 0
+      ? researchQueue
+      : activeTech
+        ? [activeTech.id]
+        : [];
+  const activeTechTooltip = activeTech ? (
+    <div className="space-y-1 text-[11px] tabular-nums">
+      <div className="flex items-center justify-between gap-3 border-b border-subtle pb-1 text-[10.5px] font-semibold text-fg-muted">
+        <span>
+          RESEARCH QUEUE ({displayQueueIds.length}/{MAX_RESEARCH_QUEUE})
+        </span>
+        <span className="text-fg-secondary">点击打开科技树</span>
+      </div>
+      <div className="space-y-0.5">
+        {displayQueueIds.map((techId, idx) => {
+          const item = TECH_BY_ID[techId];
+          if (!item) return null;
+          const pct = getTechProgressPct(techId);
+          const isHead = idx === 0;
+          return (
+            <div
+              key={techId}
+              className="flex items-center justify-between gap-3 leading-snug"
+            >
+              <span className="min-w-0 truncate">
+                <span
+                  className={cn(
+                    'mr-1 font-bold',
+                    isHead ? 'text-teal' : 'text-quantum',
+                  )}
+                >
+                  #{idx + 1}
+                </span>
+                <span className="mr-1 text-fg-muted">[{item.code}]</span>
+                <span
+                  className={cn(
+                    isHead
+                      ? 'font-semibold text-fg-primary'
+                      : 'text-fg-secondary',
+                  )}
+                >
+                  {item.name}
+                </span>
+              </span>
+              {isHead || pct > 0 ? (
+                <span
+                  className={cn(
+                    'shrink-0 font-semibold',
+                    isHead ? 'text-sky' : 'text-fg-muted',
+                  )}
+                >
+                  {pct}%
+                </span>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  ) : (
+    <div className="text-[11px] tabular-nums">
+      科研队列为空 · 已解锁 {global.unlockedTechIds.length}/
+      {TECH_TREE_LIST.length} 项科技（点击打开星际科技树）
+    </div>
+  );
 
   const handleSelectSolarPlanet = (planet: SolarSystemPlanetTemplate) => {
     if (planet.slot > maxUnlockedSlot) {
@@ -616,20 +687,27 @@ export function Topbar({
           ) : null}
 
           {/* Active Tech Capsule */}
-          <AppButton
-            size="xs"
-            variant={activeTech ? 'primary' : 'default'}
-            onClick={onOpenTechTree}
-            className="max-w-[164px] gap-1 tabular-nums"
-            title="打开星际科技树"
-          >
-            <FlaskConical className="h-3 w-3 shrink-0" />
-            <span className="truncate">
-              {activeTech
-                ? `${activeTech.name} ${activeTechPct}%`
-                : `科技 ${global.unlockedTechIds.length}/${TECH_TREE_LIST.length}`}
-            </span>
-          </AppButton>
+          <AppTooltip side="bottom" content={activeTechTooltip}>
+            <AppButton
+              size="xs"
+              variant={activeTech ? 'primary' : 'default'}
+              onClick={onOpenTechTree}
+              className="max-w-[196px] gap-1 tabular-nums"
+              aria-label="打开星际科技树"
+            >
+              <FlaskConical className="h-3 w-3 shrink-0" />
+              <span className="min-w-0 truncate">
+                {activeTech
+                  ? `${activeTech.name} ${activeTechPct}%`
+                  : `科技 ${global.unlockedTechIds.length}/${TECH_TREE_LIST.length}`}
+              </span>
+              {activeTech && queuedFollowupCount > 0 ? (
+                <span className="shrink-0 rounded-[2px] border border-quantum/40 bg-quantum-soft px-1 py-[0.5px] text-[10px] font-bold leading-none text-quantum tabular-nums">
+                  +{queuedFollowupCount}
+                </span>
+              ) : null}
+            </AppButton>
+          </AppTooltip>
 
           {/* Galaxy Neighbors Button */}
           <AppButton
