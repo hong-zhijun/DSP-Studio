@@ -28,12 +28,17 @@ import {
 import {
   INITIAL_UNLOCKED_TECHS,
   TECH_BY_ID,
+  buildEnqueuedResearchQueue,
   canResearchTech,
   getBackpackSlotLimit,
   getLogisticsBonusMultiplier,
   getMiningBonusMultiplier,
+  getRequiredTechMatrices,
   getUnlockedRecipes,
   isReceiverPhotonUnlocked,
+  normalizeResearchQueue,
+  removeTechAndDependentsFromQueue,
+  reorderResearchQueue as reorderTechQueue,
   type TechId,
 } from '@/data/techTree';
 import type { LogisticsSlotConfig } from '@/types';
@@ -97,6 +102,7 @@ interface NodeSimState {
   logisticsLoadRatio: number;
   activeDrones: number;
   activeVessels: number;
+  missingMatrices: ItemId[];
 }
 
 interface EdgeSimState {
@@ -246,6 +252,13 @@ function buildInitialNodeState(
 
   if (prev && prev.recipeKey === key) {
     syncVehicleCounts(node, prev);
+    if (
+      (node.buildingId !== 'matrix_lab' && node.buildingId !== 'matrix_lab_mk2') ||
+      node.labMode !== 'research' ||
+      !node.enabled
+    ) {
+      prev.missingMatrices = [];
+    }
     return prev;
   }
 
@@ -556,6 +569,7 @@ function buildInitialNodeState(
     logisticsLoadRatio: prev?.logisticsLoadRatio ?? 0,
     activeDrones: prev?.activeDrones ?? 0,
     activeVessels: prev?.activeVessels ?? 0,
+    missingMatrices: [],
   };
 }
 
@@ -605,6 +619,7 @@ export class FixedTimestepEngine {
   private craftQueue: ManualCraftJob[] = [];
   private craftJobSeq = 1;
   private unlockedTechIds: TechId[] = [...INITIAL_UNLOCKED_TECHS];
+  private researchQueue: TechId[] = ['thermal_power'];
   private activeTechId: TechId | null = 'thermal_power';
   private techProgress: Record<string, TechProgressEntry> = {};
   private solarSails = 0;
@@ -733,10 +748,23 @@ export class FixedTimestepEngine {
         this.unlockedTechIds = [...INITIAL_UNLOCKED_TECHS];
       }
 
-      this.activeTechId =
-        engineState.activeTechId && TECH_BY_ID[engineState.activeTechId]
-          ? engineState.activeTechId
-          : null;
+      if (Array.isArray(engineState.researchQueue)) {
+        this.researchQueue = normalizeResearchQueue(
+          engineState.researchQueue,
+          this.unlockedTechIds,
+        );
+      } else if (
+        engineState.activeTechId &&
+        TECH_BY_ID[engineState.activeTechId]
+      ) {
+        this.researchQueue = normalizeResearchQueue(
+          [engineState.activeTechId],
+          this.unlockedTechIds,
+        );
+      } else {
+        this.researchQueue = [];
+      }
+      this.activeTechId = this.researchQueue[0] ?? null;
 
       this.techProgress = {};
       if (engineState.techProgress && typeof engineState.techProgress === 'object') {
@@ -783,6 +811,7 @@ export class FixedTimestepEngine {
       this.warehouse = cloneStarterWarehouse();
       this.craftQueue = [];
       this.unlockedTechIds = [...INITIAL_UNLOCKED_TECHS];
+      this.researchQueue = ['thermal_power'];
       this.activeTechId = 'thermal_power';
       this.techProgress = {};
       this.solarSails = 0;
@@ -1017,12 +1046,89 @@ export class FixedTimestepEngine {
 
   setActiveTech(techId: TechId | null): void {
     if (techId === null) {
-      this.activeTechId = null;
+      this.clearResearchQueue();
       return;
     }
-    if (canResearchTech(techId, this.unlockedTechIds)) {
-      this.activeTechId = techId;
+    this.enqueueTech(techId, 'prepend');
+  }
+
+  private clearResearchMissingMatrices(): void {
+    for (const state of this.nodeStates.values()) {
+      if (state.missingMatrices.length > 0) {
+        state.missingMatrices = [];
+      }
     }
+  }
+
+  enqueueTech(
+    techId: TechId,
+    mode: 'append' | 'prepend' = 'append',
+  ): { nextQueue: TechId[]; addedTechIds: TechId[]; truncated: boolean } {
+    const prevActive = this.activeTechId;
+    const result = buildEnqueuedResearchQueue(
+      techId,
+      this.researchQueue,
+      this.unlockedTechIds,
+      mode,
+    );
+    this.researchQueue = result.nextQueue;
+    this.activeTechId = this.researchQueue[0] ?? null;
+    if (this.activeTechId !== prevActive) {
+      this.clearResearchMissingMatrices();
+    }
+    return result;
+  }
+
+  removeTechFromQueue(
+    techId: TechId,
+  ): { nextQueue: TechId[]; removedTechIds: TechId[] } {
+    const prevActive = this.activeTechId;
+    const result = removeTechAndDependentsFromQueue(
+      techId,
+      this.researchQueue,
+      this.unlockedTechIds,
+    );
+    this.researchQueue = result.nextQueue;
+    this.activeTechId = this.researchQueue[0] ?? null;
+    if (this.activeTechId !== prevActive) {
+      this.clearResearchMissingMatrices();
+    }
+    return result;
+  }
+
+  reorderResearchQueue(
+    techId: TechId,
+    direction: 'up' | 'down' | 'top',
+  ): { nextQueue: TechId[]; moved: boolean } {
+    const prevActive = this.activeTechId;
+    const result = reorderTechQueue(
+      techId,
+      this.researchQueue,
+      this.unlockedTechIds,
+      direction,
+    );
+    if (result.moved) {
+      this.researchQueue = result.nextQueue;
+      this.activeTechId = this.researchQueue[0] ?? null;
+      if (this.activeTechId !== prevActive) {
+        this.clearResearchMissingMatrices();
+      }
+    }
+    return result;
+  }
+
+  clearResearchQueue(): void {
+    this.researchQueue = [];
+    this.activeTechId = null;
+    this.clearResearchMissingMatrices();
+  }
+
+  getResearchQueue(): TechId[] {
+    return [...this.researchQueue];
+  }
+
+  getActiveTechId(): TechId | null {
+    return this.activeTechId;
   }
 
   private getBoardSolarMultiplier(boardId: string): number {
@@ -1580,6 +1686,7 @@ export class FixedTimestepEngine {
         state.powerKw = 0;
         state.status = 'HALT';
         state.smoothedOutputPerMin = 0;
+        state.missingMatrices = [];
         continue;
       }
 
@@ -2314,6 +2421,7 @@ export class FixedTimestepEngine {
           if (node.labMode === 'research') {
             this.stepResearchLab(node, state, dtSec, eta, emaAlpha, recordCons);
           } else {
+            state.missingMatrices = [];
             const produced = this.stepProcessor(
               node,
               state,
@@ -3310,6 +3418,45 @@ export class FixedTimestepEngine {
     return producedMap;
   }
 
+  private completeActiveTech(techId: TechId, progress: TechProgressEntry): void {
+    const tech = TECH_BY_ID[techId];
+    if (!tech) return;
+
+    const costYellow = tech.cost.structure_matrix ?? 0;
+    const costPurple = tech.cost.information_matrix ?? 0;
+    const costGreen = tech.cost.gravity_matrix ?? 0;
+    const costWhite = tech.cost.universe_matrix ?? 0;
+
+    progress.em_matrix = tech.cost.em_matrix;
+    progress.energy_matrix = tech.cost.energy_matrix;
+    if (costYellow > 0) progress.structure_matrix = costYellow;
+    if (costPurple > 0) progress.information_matrix = costPurple;
+    if (costGreen > 0) progress.gravity_matrix = costGreen;
+    if (costWhite > 0) progress.universe_matrix = costWhite;
+
+    const newlyUnlocked = !this.unlockedTechIds.includes(techId);
+    if (newlyUnlocked) {
+      this.unlockedTechIds.push(techId);
+    }
+
+    this.researchQueue = normalizeResearchQueue(
+      this.researchQueue.filter((id) => id !== techId),
+      this.unlockedTechIds,
+    );
+    this.activeTechId = this.researchQueue[0] ?? null;
+
+    if (newlyUnlocked) {
+      this.pendingTechUnlocks.push({
+        techId,
+        techName: tech.name,
+        nextTechId: this.activeTechId,
+        nextTechName: this.activeTechId
+          ? (TECH_BY_ID[this.activeTechId]?.name ?? null)
+          : null,
+      });
+    }
+  }
+
   private stepResearchLab(
     node: InternalSimNode,
     state: NodeSimState,
@@ -3318,8 +3465,22 @@ export class FixedTimestepEngine {
     emaAlpha: number,
     recordCons: (boardId: string, itemId: ItemId, amount: number) => void,
   ): void {
+    // 1. Keep activeTechId strictly bound to queue head
+    if (
+      !this.activeTechId ||
+      this.activeTechId !== (this.researchQueue[0] ?? null) ||
+      !canResearchTech(this.activeTechId, this.unlockedTechIds)
+    ) {
+      this.researchQueue = normalizeResearchQueue(
+        this.researchQueue,
+        this.unlockedTechIds,
+      );
+      this.activeTechId = this.researchQueue[0] ?? null;
+    }
+
     const techId = this.activeTechId;
     if (!techId || !canResearchTech(techId, this.unlockedTechIds)) {
+      state.missingMatrices = [];
       state.status = 'IDLE';
       state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
       return;
@@ -3337,47 +3498,103 @@ export class FixedTimestepEngine {
         universe_matrix: 0,
       });
 
-    const speedMult = BUILDINGS_BY_ID[node.buildingId]?.speedMultiplier ?? 1;
-    const maxRate =
-      RESEARCH_RATE_PER_LAYER_PER_SEC * speedMult * node.stackCount * eta * dtSec;
-    let consumed = 0;
+    // 2. Collect remaining demand set S
+    const remainingChannels: Array<{
+      handleId: (typeof MATRIX_RESEARCH_CHANNELS)[number]['handleId'];
+      itemId: (typeof MATRIX_RESEARCH_CHANNELS)[number]['itemId'];
+      remaining: number;
+    }> = [];
 
     for (const ch of MATRIX_RESEARCH_CHANNELS) {
       const targetCost = tech.cost[ch.itemId] ?? 0;
       const done = progress[ch.itemId] ?? 0;
       const remaining = Math.max(0, targetCost - done);
-      if (remaining <= 0) continue;
-
-      const slot = state.inputs[ch.handleId];
-      let take = 0;
-      if (slot && slot.amount > 0.00001) {
-        take = Math.min(remaining, slot.amount, maxRate);
-        slot.amount -= take;
-        if (slot.amount <= 0.00001) slot.amount = 0;
-      } else {
-        take = this.pullMatrixFromStorages(
-          node.boardId,
-          ch.itemId,
-          Math.min(remaining, maxRate),
-        );
-      }
-
-      if (take > 0) {
-        progress[ch.itemId] = done + take;
-        consumed += take;
-        recordCons(node.boardId, ch.itemId, take);
+      if (remaining > 1e-4) {
+        remainingChannels.push({
+          handleId: ch.handleId,
+          itemId: ch.itemId,
+          remaining,
+        });
       }
     }
 
-    const instPerMin = (consumed / dtSec) * 60;
-    state.smoothedOutputPerMin += (instPerMin - state.smoothedOutputPerMin) * emaAlpha;
+    if (remainingChannels.length === 0) {
+      state.missingMatrices = [];
+      this.completeActiveTech(techId, progress);
+      state.status = this.activeTechId ? 'RUN' : 'IDLE';
+      return;
+    }
 
-    if (consumed > 0) {
-      state.status = eta < 0.99 ? 'LOW_PWR' : 'RUN';
-    } else {
+    // 3. Strict synchronized starvation check BEFORE power eta check
+    //    (Zero consumption across ALL channels if any required matrix is missing)
+    const missing: ItemId[] = [];
+    for (const ch of remainingChannels) {
+      const avail = state.inputs[ch.handleId]?.amount ?? 0;
+      if (avail <= 1e-5) {
+        missing.push(ch.itemId);
+      }
+    }
+
+    if (missing.length > 0) {
+      state.missingMatrices = missing;
       state.status = 'STARVED';
+      state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
+      return;
     }
 
+    // 4. All required matrices present: clear missing flag, check power, consume proportionally
+    state.missingMatrices = [];
+
+    if (eta <= 0.001) {
+      state.status = 'LOW_PWR';
+      state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
+      return;
+    }
+
+    let rMax = 0;
+    for (const ch of remainingChannels) {
+      if (ch.remaining > rMax) {
+        rMax = ch.remaining;
+      }
+    }
+
+    const speedMult = BUILDINGS_BY_ID[node.buildingId]?.speedMultiplier ?? 1;
+    const maxRate =
+      RESEARCH_RATE_PER_LAYER_PER_SEC * speedMult * node.stackCount * eta * dtSec;
+
+    let maxUByStock = Infinity;
+    for (const ch of remainingChannels) {
+      const avail = state.inputs[ch.handleId]?.amount ?? 0;
+      const weight = ch.remaining / rMax;
+      maxUByStock = Math.min(maxUByStock, avail / weight);
+    }
+
+    const deltaU = Math.min(maxRate, rMax, maxUByStock);
+    let totalConsumed = 0;
+
+    if (deltaU > 0) {
+      for (const ch of remainingChannels) {
+        const slot = state.inputs[ch.handleId];
+        if (!slot) continue;
+        const weight = ch.remaining / rMax;
+        const take = Math.min(slot.amount, ch.remaining, deltaU * weight);
+        if (take <= 0) continue;
+
+        slot.amount = Math.max(0, slot.amount - take);
+        if (slot.amount <= 1e-5) slot.amount = 0;
+
+        const done = progress[ch.itemId] ?? 0;
+        progress[ch.itemId] = done + take;
+        recordCons(node.boardId, ch.itemId, take);
+        totalConsumed += take;
+      }
+    }
+
+    const instPerMin = (totalConsumed / dtSec) * 60;
+    state.smoothedOutputPerMin += (instPerMin - state.smoothedOutputPerMin) * emaAlpha;
+    state.status = eta < 0.99 ? 'LOW_PWR' : 'RUN';
+
+    // 5. Unlock settlement & seamless transition to next queued tech
     const costYellow = tech.cost.structure_matrix ?? 0;
     const costPurple = tech.cost.information_matrix ?? 0;
     const costGreen = tech.cost.gravity_matrix ?? 0;
@@ -3390,68 +3607,8 @@ export class FixedTimestepEngine {
       (progress.gravity_matrix ?? 0) >= costGreen - 1e-4 &&
       (progress.universe_matrix ?? 0) >= costWhite - 1e-4
     ) {
-      progress.em_matrix = tech.cost.em_matrix;
-      progress.energy_matrix = tech.cost.energy_matrix;
-      if (costYellow > 0) progress.structure_matrix = costYellow;
-      if (costPurple > 0) progress.information_matrix = costPurple;
-      if (costGreen > 0) progress.gravity_matrix = costGreen;
-      if (costWhite > 0) progress.universe_matrix = costWhite;
-      if (!this.unlockedTechIds.includes(techId)) {
-        this.unlockedTechIds.push(techId);
-        this.pendingTechUnlocks.push({ techId, techName: tech.name });
-      }
-      this.activeTechId = null;
+      this.completeActiveTech(techId, progress);
     }
-  }
-
-  private pullMatrixFromStorages(
-    boardId: string,
-    itemId:
-      | 'em_matrix'
-      | 'energy_matrix'
-      | 'structure_matrix'
-      | 'information_matrix'
-      | 'gravity_matrix'
-      | 'universe_matrix',
-    maxTake: number,
-  ): number {
-    let remaining = maxTake;
-    let totalTaken = 0;
-    for (const candidate of this.simNodes.values()) {
-      if (remaining <= 0.00001) break;
-      if (
-        candidate.boardId !== boardId ||
-        (candidate.buildingId !== 'storage_mk1' &&
-          candidate.buildingId !== 'storage_mk2') ||
-        !candidate.enabled
-      ) {
-        continue;
-      }
-      const st = this.nodeStates.get(candidate.id);
-      const avail = st?.storage[itemId] ?? 0;
-      if (st && avail > 0.00001) {
-        const take = Math.min(avail, remaining);
-        const left = avail - take;
-        if (left <= 0.00001) {
-          delete st.storage[itemId];
-        } else {
-          st.storage[itemId] = left;
-        }
-        remaining -= take;
-        totalTaken += take;
-      }
-    }
-    if (remaining > 0.00001) {
-      const inWarehouse = this.warehouse[itemId] ?? 0;
-      if (inWarehouse > 0.00001) {
-        const take = Math.min(inWarehouse, remaining);
-        const left = inWarehouse - take;
-        this.warehouse[itemId] = left <= 0.00001 ? 0 : left;
-        remaining -= take;
-        totalTaken += take;
-      }
-    }
-    return totalTaken;
   }
 
   private canTargetAcceptItem(
@@ -3708,6 +3865,23 @@ export class FixedTimestepEngine {
       }
       return Math.min(1, Math.max(0, state.powerKw / RAY_RECEIVER_MAX_OUT_KW));
     }
+    if (
+      (node.buildingId === 'matrix_lab' || node.buildingId === 'matrix_lab_mk2') &&
+      node.labMode === 'research'
+    ) {
+      const activeTech = this.activeTechId ? TECH_BY_ID[this.activeTechId] : undefined;
+      const required = activeTech ? getRequiredTechMatrices(activeTech) : [];
+      if (required.length > 0) {
+        let sum = 0;
+        for (const spec of required) {
+          const slot = state.inputs[spec.handleId];
+          if (slot) {
+            sum += slot.amount / Math.max(1, slot.capacity);
+          }
+        }
+        return Math.min(1, sum / required.length);
+      }
+    }
     const outSlots = Object.values(state.outputs);
     if (outSlots.length > 0) {
       let maxRatio = 0;
@@ -3911,6 +4085,9 @@ export class FixedTimestepEngine {
             }
           : {}),
         ...(logisticsStorage ? { logisticsStorage } : {}),
+        ...(state.missingMatrices.length > 0
+          ? { missingResearchMatrices: [...state.missingMatrices] }
+          : {}),
         activeTick: this.tickCount,
       };
 
@@ -4029,6 +4206,7 @@ export class FixedTimestepEngine {
         craftQueue: craftQueueCopy,
         unlockedTechIds: [...this.unlockedTechIds],
         activeTechId: this.activeTechId,
+        researchQueue: [...this.researchQueue],
         techProgress: progressCopy,
         waveformSample: Number(waveformSample.toFixed(3)),
         waveformGenRatio: Number(waveformGenRatio.toFixed(3)),
@@ -4134,6 +4312,7 @@ export class FixedTimestepEngine {
       })),
       unlockedTechIds: [...this.unlockedTechIds],
       activeTechId: this.activeTechId,
+      researchQueue: [...this.researchQueue],
       techProgress: progressCopy,
       solarSails: Number(this.solarSails.toFixed(3)),
       dysonStructurePoints: Number(this.dysonStructurePoints.toFixed(3)),

@@ -220,4 +220,63 @@ describe('Persistence SaveEnvelope & Migration Pipeline', () => {
     expect(e1?.data?.billedSegments).toBeGreaterThanOrEqual(1);
     expect(e1?.data?.paidCost?.iron_ingot).toBeGreaterThanOrEqual(2);
   });
+
+  it('round-trips engineState.researchQueue and preserves legacy activeTechId-only saves cleanly', () => {
+    const withQueuePayload: WorkspaceSavePayload = {
+      ...samplePayload(),
+      engineState: {
+        tickCount: 120,
+        simTimeSec: 2,
+        savedAtMs: 10000,
+        speed: 1,
+        materials: { iron_ingot: 50 },
+        unlockedTechIds: ['basic_industry'],
+        activeTechId: 'thermal_power',
+        researchQueue: ['thermal_power', 'fluid_optics', 'plasma_refining'],
+        techProgress: {},
+        solarSails: 0,
+        nodeStates: {},
+      },
+    };
+
+    const envelope = createSaveEnvelope(withQueuePayload, 20000);
+    const parsed = parseImportedSaveJson(serializeSaveEnvelope(envelope));
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.envelope.payload.engineState?.researchQueue).toEqual([
+        'thermal_power',
+        'fluid_optics',
+        'plasma_refining',
+      ]);
+      expect(parsed.envelope.payload.engineState?.activeTechId).toBe(
+        'thermal_power',
+      );
+    }
+
+    const legacyPayload: WorkspaceSavePayload = {
+      ...samplePayload(),
+      engineState: {
+        tickCount: 60,
+        simTimeSec: 1,
+        savedAtMs: 9000,
+        speed: 1,
+        materials: { iron_ingot: 50 },
+        unlockedTechIds: ['basic_industry'],
+        activeTechId: 'fluid_optics',
+        techProgress: {},
+        solarSails: 0,
+        nodeStates: {},
+      },
+    };
+    const legacyParsed = parseImportedSaveJson(
+      serializeSaveEnvelope(createSaveEnvelope(legacyPayload, 15000)),
+    );
+    expect(legacyParsed.ok).toBe(true);
+    if (legacyParsed.ok) {
+      expect(legacyParsed.envelope.payload.engineState?.researchQueue).toBeUndefined();
+      expect(legacyParsed.envelope.payload.engineState?.activeTechId).toBe(
+        'fluid_optics',
+      );
+    }
+  });
 });

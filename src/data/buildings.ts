@@ -591,7 +591,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'vertical',
     accent: 'blue',
     buildCost: { iron_ingot: 6, copper_ingot: 4, circuit_board: 4, magnetic_coil: 4 },
-    description: '支持垂直堆叠；可切换六色矩阵合成（蓝/红/黄/紫/绿/白）或科技研究上传模式（20/m/层）。',
+    description: '支持垂直堆叠；可切换六色矩阵合成（蓝/红/黄/紫/绿/白）或科研上传模式（20/m/层，需由传送带接入必需矩阵并按课题配比同步消耗）。',
   },
   {
     id: 'matrix_lab_mk2',
@@ -610,7 +610,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
       quantum_chip: 4,
       strange_matter: 2,
     },
-    description: '高阶自演化矩阵设施，支持垂直堆叠；六色矩阵合成速度 2.50x，科技研究上传速率 50/m/层。',
+    description: '高阶自演化矩阵设施，支持垂直堆叠；六色矩阵合成速度 2.50x，科研上传速率 50/m/层（需由传送带接入必需矩阵并按课题配比同步消耗）。',
   },
   {
     id: 'em_rail_ejector',

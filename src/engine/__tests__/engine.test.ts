@@ -35,14 +35,22 @@ import {
   ensureUnlockedPlanetBoards,
 } from '@/data/starterPlanet';
 import {
+  MATRIX_ITEM_IDS,
+  MAX_RESEARCH_QUEUE,
   TECH_BY_ID,
   TECH_TREE_LIST,
+  buildEnqueuedResearchQueue,
+  computeTechPrerequisiteChain,
   getBackpackSlotLimit,
   getLogisticsBonusMultiplier,
   getMaxUnlockedPlanetSlot,
   getMiningBonusMultiplier,
+  getRequiredTechMatrices,
   isReceiverPhotonUnlocked,
   isVictoryUnlocked,
+  normalizeResearchQueue,
+  removeTechAndDependentsFromQueue,
+  reorderResearchQueue,
   type TechId,
 } from '@/data/techTree';
 import type { BlueprintModuleSpec } from '@/types';
@@ -328,14 +336,25 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     expect(recovered.nodes.m1.status).toBe('RUN');
   });
 
-  it('unlocks technology in matrix_lab research mode and emits TECH_UNLOCKED notice', () => {
+  it('unlocks technology in matrix_lab research mode via belt-fed matrices and emits TECH_UNLOCKED notice', () => {
     const graph: EngineGraphSnapshot = {
       activeBoardId: 'b1',
       nodes: [
         { id: 'pod', boardId: 'b1', buildingId: 'landing_pod', enabled: true, stackCount: 1 },
+        { id: 'str-blue', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
         { id: 'lab-res', boardId: 'b1', buildingId: 'matrix_lab', enabled: true, stackCount: 2, labMode: 'research' },
       ],
-      edges: [],
+      edges: [
+        {
+          id: 'e-blue-lab',
+          boardId: 'b1',
+          source: 'str-blue',
+          sourceHandle: 'out-0',
+          target: 'lab-res',
+          targetHandle: 'in-0',
+          beltTier: 1,
+        },
+      ],
     };
 
     const engine = new FixedTimestepEngine({ tickRateHz: 60 });
@@ -343,8 +362,12 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
       graph,
       makeEngineState({
         activeTechId: 'thermal_power', // costs 80 em_matrix (2x scaled for vanilla recipe speed)
-        warehouse: { em_matrix: 90 },
         nodeStates: {
+          'str-blue': {
+            inputs: {},
+            outputs: {},
+            storage: { em_matrix: 60 },
+          },
           'lab-res': {
             inputs: { 'in-0': { itemId: 'em_matrix', amount: 40 } },
             outputs: {},
@@ -1478,15 +1501,20 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
         },
         solarSails: 100,
         warehouse: {
-          em_matrix: 20,
-          energy_matrix: 20,
-          structure_matrix: 20,
-          information_matrix: 20,
           stone_ore: 50,
         },
         nodeStates: {
           fus1: { inputs: { 'in-0': { itemId: 'deuteron_fuel_rod', amount: 20 } }, outputs: {} },
           fus2: { inputs: { 'in-0': { itemId: 'deuteron_fuel_rod', amount: 20 } }, outputs: {} },
+          'lab-res': {
+            inputs: {
+              'in-0': { itemId: 'em_matrix', amount: 20 },
+              'in-1': { itemId: 'energy_matrix', amount: 20 },
+              'in-2': { itemId: 'structure_matrix', amount: 20 },
+              'in-3': { itemId: 'information_matrix', amount: 20 },
+            },
+            outputs: {},
+          },
           silo: { inputs: { 'in-0': { itemId: 'small_carrier_rocket', amount: 10 } }, outputs: {} },
         },
       }),
@@ -1864,9 +1892,19 @@ describe('FixedTimestepEngine (DSP-Studio V3 Endgame & Upgrade Chains)', () => {
         { id: 'lab-grn', boardId: 'b1', buildingId: 'matrix_lab_mk2', enabled: true, stackCount: 1, labMode: 'craft', recipeId: 'matrix_green' },
         { id: 'lab-wht', boardId: 'b1', buildingId: 'matrix_lab_mk2', enabled: true, stackCount: 1, labMode: 'craft', recipeId: 'matrix_white' },
         { id: 'lab-res', boardId: 'b1', buildingId: 'matrix_lab_mk2', enabled: true, stackCount: 4, labMode: 'research' },
-        { id: 'st2-wht', boardId: 'b1', buildingId: 'storage_mk2', enabled: true, stackCount: 1 },
+        { id: 'st2-wht', boardId: 'b1', buildingId: 'storage_mk2', enabled: true, stackCount: 1, portOutFilters: { 'out-0': 'universe_matrix' } },
       ],
-      edges: [],
+      edges: [
+        {
+          id: 'e-wht-lab',
+          boardId: 'b1',
+          source: 'st2-wht',
+          sourceHandle: 'out-0',
+          target: 'lab-res',
+          targetHandle: 'in-5',
+          beltTier: 2,
+        },
+      ],
     };
 
     const engine = new FixedTimestepEngine({ tickRateHz: 60 });
@@ -1961,5 +1999,410 @@ describe('FixedTimestepEngine (DSP-Studio V3 Endgame & Upgrade Chains)', () => {
       spend: {},
       refund: {},
     });
+  });
+});
+
+describe('FixedTimestepEngine (DSP-Studio V4 Vanilla Sync Research & Queue)', () => {
+  it('computes required matrices, prerequisite chains, queue normalization, cascading removal, and topological reorder', () => {
+    expect(MAX_RESEARCH_QUEUE).toBe(16);
+    expect(MATRIX_ITEM_IDS).toEqual([
+      'em_matrix',
+      'energy_matrix',
+      'structure_matrix',
+      'information_matrix',
+      'gravity_matrix',
+      'universe_matrix',
+    ]);
+
+    // Required matrices strictly ordered in-0..in-5 with cost > 0
+    expect(getRequiredTechMatrices(TECH_BY_ID.vertical_logistics_1)).toEqual([
+      { itemId: 'em_matrix', handleId: 'in-0', cost: 400 },
+      { itemId: 'energy_matrix', handleId: 'in-1', cost: 200 },
+    ]);
+    expect(getRequiredTechMatrices(TECH_BY_ID.mission_accomplished)).toEqual([
+      { itemId: 'universe_matrix', handleId: 'in-5', cost: 4000 },
+    ]);
+
+    // Multi-tier prerequisite chain in topological + ascending order
+    const chain = computeTechPrerequisiteChain('vertical_logistics_1', [
+      'basic_industry',
+    ]);
+    expect(chain).toEqual([
+      'fluid_optics',
+      'plasma_refining',
+      'energy_matrix_tech',
+      'vertical_logistics_1',
+    ]);
+    expect(
+      computeTechPrerequisiteChain('basic_industry', ['basic_industry']),
+    ).toEqual([]);
+
+    // normalizeResearchQueue removes invalid, unlocked, duplicates, and unsatisfied prereqs
+    const normalized = normalizeResearchQueue(
+      [
+        'basic_industry',
+        'plasma_refining', // prereq fluid_optics not yet in queue -> dropped!
+        'fluid_optics',
+        'fluid_optics', // duplicate -> dropped
+        'plasma_refining', // now valid!
+        'thermal_power',
+      ],
+      ['basic_industry'],
+    );
+    expect(normalized).toEqual([
+      'fluid_optics',
+      'plasma_refining',
+      'thermal_power',
+    ]);
+
+    // buildEnqueuedResearchQueue append & prepend + truncation at MAX_RESEARCH_QUEUE
+    const appended = buildEnqueuedResearchQueue(
+      'energy_matrix_tech',
+      ['thermal_power'],
+      ['basic_industry'],
+      'append',
+    );
+    expect(appended.nextQueue).toEqual([
+      'thermal_power',
+      'fluid_optics',
+      'plasma_refining',
+      'energy_matrix_tech',
+    ]);
+    expect(appended.addedTechIds).toEqual([
+      'fluid_optics',
+      'plasma_refining',
+      'energy_matrix_tech',
+    ]);
+    expect(appended.truncated).toBe(false);
+
+    const prepended = buildEnqueuedResearchQueue(
+      'plasma_refining',
+      ['thermal_power'],
+      ['basic_industry'],
+      'prepend',
+    );
+    expect(prepended.nextQueue).toEqual([
+      'fluid_optics',
+      'plasma_refining',
+      'thermal_power',
+    ]);
+
+    const huge = buildEnqueuedResearchQueue(
+      'mission_accomplished',
+      [],
+      ['basic_industry'],
+      'append',
+    );
+    expect(huge.truncated).toBe(true);
+    expect(huge.nextQueue.length).toBe(MAX_RESEARCH_QUEUE);
+    expect(huge.nextQueue[0]).toBe('fluid_optics');
+
+    // removeTechAndDependentsFromQueue cascades downstream queued dependents
+    const removed = removeTechAndDependentsFromQueue(
+      'fluid_optics',
+      ['thermal_power', 'fluid_optics', 'plasma_refining', 'energy_matrix_tech'],
+      ['basic_industry'],
+    );
+    expect(removed.nextQueue).toEqual(['thermal_power']);
+    expect(removed.removedTechIds).toEqual([
+      'fluid_optics',
+      'plasma_refining',
+      'energy_matrix_tech',
+    ]);
+
+    // reorderResearchQueue enforces topological order
+    const base = ['thermal_power', 'fluid_optics', 'plasma_refining'] as TechId[];
+    // Cannot move plasma_refining above its prerequisite fluid_optics
+    expect(
+      reorderResearchQueue('plasma_refining', base, ['basic_industry'], 'up'),
+    ).toEqual({ nextQueue: base, moved: false });
+    // Cannot move fluid_optics below its dependent plasma_refining
+    expect(
+      reorderResearchQueue('fluid_optics', base, ['basic_industry'], 'down'),
+    ).toEqual({ nextQueue: base, moved: false });
+    // Cannot top-move plasma_refining when its chain [fluid_optics, plasma_refining] is already at front
+    expect(
+      reorderResearchQueue(
+        'plasma_refining',
+        ['fluid_optics', 'plasma_refining'],
+        ['basic_industry'],
+        'top',
+      ),
+    ).toEqual({
+      nextQueue: ['fluid_optics', 'plasma_refining'],
+      moved: false,
+    });
+    // Can move independent fluid_optics up above thermal_power
+    expect(
+      reorderResearchQueue('fluid_optics', base, ['basic_industry'], 'up'),
+    ).toEqual({
+      nextQueue: ['fluid_optics', 'thermal_power', 'plasma_refining'],
+      moved: true,
+    });
+    // Can top-move ready fluid_optics to index 0
+    expect(
+      reorderResearchQueue('fluid_optics', base, ['basic_industry'], 'top'),
+    ).toEqual({
+      nextQueue: ['fluid_optics', 'thermal_power', 'plasma_refining'],
+      moved: true,
+    });
+  });
+
+  it('consumes multi-color matrices strictly in cost ratio, halts all consumption when any required color is missing, and computes accurate required-slot bufferRatio', () => {
+    const unlocked: TechId[] = [
+      'basic_industry',
+      'thermal_power',
+      'fluid_optics',
+      'plasma_refining',
+      'energy_matrix_tech',
+    ];
+
+    // vertical_logistics_1 costs 400 em_matrix : 200 energy_matrix (exact 2:1 ratio)
+    const graph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        { id: 'pod', boardId: 'b1', buildingId: 'landing_pod', enabled: true, stackCount: 1 },
+        { id: 'str-b', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1, storageOutFilter: 'em_matrix' },
+        { id: 'str-r', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1, storageOutFilter: 'energy_matrix' },
+        { id: 'lab', boardId: 'b1', buildingId: 'matrix_lab', enabled: true, stackCount: 1, labMode: 'research' },
+      ],
+      edges: [
+        { id: 'e-b', boardId: 'b1', source: 'str-b', sourceHandle: 'out-0', target: 'lab', targetHandle: 'in-0', beltTier: 1 },
+        { id: 'e-r', boardId: 'b1', source: 'str-r', sourceHandle: 'out-0', target: 'lab', targetHandle: 'in-1', beltTier: 1 },
+      ],
+    };
+
+    const engine = new FixedTimestepEngine({ tickRateHz: 60 });
+    engine.initFromSnapshot(
+      graph,
+      makeEngineState({
+        unlockedTechIds: unlocked,
+        researchQueue: ['vertical_logistics_1'],
+        activeTechId: 'vertical_logistics_1',
+        // Almost done: 380/400 blue (20 left) and 190/200 red (10 left) -> exact 2:1 ratio
+        techProgress: {
+          vertical_logistics_1: { em_matrix: 380, energy_matrix: 190 },
+        },
+        nodeStates: {
+          // Only blue matrices present; red storage & slot are EMPTY
+          'str-b': { inputs: {}, outputs: {}, storage: { em_matrix: 50 } },
+          'str-r': { inputs: {}, outputs: {}, storage: {} },
+          lab: {
+            inputs: { 'in-0': { itemId: 'em_matrix', amount: 20 } },
+            outputs: {},
+          },
+        },
+      }),
+      1,
+    );
+
+    // Phase 1: Missing energy_matrix -> lab MUST be STARVED, report missingResearchMatrices: ['energy_matrix'], and consume 0 blue!
+    for (let i = 0; i < 600; i++) engine.stepOnce(1 / 60);
+    const starvedTel = engine.getTelemetrySnapshot();
+    expect(starvedTel.nodes.lab.status).toBe('STARVED');
+    expect(starvedTel.nodes.lab.missingResearchMatrices).toEqual(['energy_matrix']);
+    expect(starvedTel.global.techProgress.vertical_logistics_1.em_matrix).toBe(380);
+    expect(starvedTel.global.techProgress.vertical_logistics_1.energy_matrix).toBe(190);
+    // Required slots are in-0 (20/20 = 1.0) and in-1 (0/20 = 0.0) -> bufferRatio = 0.50 (not diluted by in-2..in-5!)
+    expect(starvedTel.nodes.lab.bufferRatio).toBeCloseTo(0.5, 2);
+    const blueInLab =
+      starvedTel.nodes.lab.inputBuffers.find((b) => b.handleId === 'in-0')?.amount ?? 0;
+    expect(blueInLab).toBe(20);
+
+    // Phase 2: Deliver red matrices via belt to in-1 -> synchronized 20/m blue + 10/m red consumption!
+    engine.initFromSnapshot(
+      graph,
+      makeEngineState({
+        unlockedTechIds: unlocked,
+        researchQueue: ['vertical_logistics_1'],
+        activeTechId: 'vertical_logistics_1',
+        techProgress: {
+          vertical_logistics_1: { em_matrix: 380, energy_matrix: 190 },
+        },
+        nodeStates: {
+          'str-b': { inputs: {}, outputs: {}, storage: { em_matrix: 50 } },
+          'str-r': { inputs: {}, outputs: {}, storage: { energy_matrix: 50 } },
+          lab: {
+            inputs: {
+              'in-0': { itemId: 'em_matrix', amount: 20 },
+              'in-1': { itemId: 'energy_matrix', amount: 20 },
+            },
+            outputs: {},
+          },
+        },
+      }),
+      1,
+    );
+
+    // After 30 seconds (1800 ticks): 1-layer lab consumes exactly 10 blue (20/m) and 5 red (10/m)
+    for (let i = 0; i < 1800; i++) engine.stepOnce(1 / 60);
+    const midTel = engine.getTelemetrySnapshot();
+    expect(midTel.nodes.lab.status).toBe('RUN');
+    expect(midTel.nodes.lab.missingResearchMatrices).toBeUndefined();
+    expect(midTel.global.techProgress.vertical_logistics_1.em_matrix).toBeCloseTo(390, 1);
+    expect(midTel.global.techProgress.vertical_logistics_1.energy_matrix).toBeCloseTo(195, 1);
+    expect(midTel.global.itemRates.em_matrix?.consPerMin).toBeCloseTo(20, 0);
+    expect(midTel.global.itemRates.energy_matrix?.consPerMin).toBeCloseTo(10, 0);
+
+    // After another 32 seconds (1920 ticks): both reach 400 and 200 together and unlock!
+    for (let i = 0; i < 1920; i++) engine.stepOnce(1 / 60);
+    expect(engine.getUnlockedTechIds()).toContain('vertical_logistics_1');
+    const doneTel = engine.getTelemetrySnapshot();
+    expect(doneTel.global.techProgress.vertical_logistics_1.em_matrix).toBe(400);
+    expect(doneTel.global.techProgress.vertical_logistics_1.energy_matrix).toBe(200);
+  });
+
+  it('strictly forbids wireless matrix pulling from unconnected storage_mk1, storage_mk2, or backpack warehouse', () => {
+    const graph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        { id: 'pod', boardId: 'b1', buildingId: 'landing_pod', enabled: true, stackCount: 1 },
+        { id: 'str1', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+        { id: 'str2', boardId: 'b1', buildingId: 'storage_mk2', enabled: true, stackCount: 1 },
+        { id: 'lab', boardId: 'b1', buildingId: 'matrix_lab', enabled: true, stackCount: 2, labMode: 'research' },
+      ],
+      // Zero belt connections to lab!
+      edges: [],
+    };
+
+    const engine = new FixedTimestepEngine({ tickRateHz: 60 });
+    engine.initFromSnapshot(
+      graph,
+      makeEngineState({
+        unlockedTechIds: ['basic_industry'],
+        researchQueue: ['thermal_power'],
+        activeTechId: 'thermal_power',
+        warehouse: { em_matrix: 200, energy_matrix: 100 },
+        nodeStates: {
+          str1: { inputs: {}, outputs: {}, storage: { em_matrix: 120 } },
+          str2: { inputs: {}, outputs: {}, storage: { em_matrix: 180 } },
+        },
+      }),
+      1,
+    );
+
+    for (let i = 0; i < 600; i++) engine.stepOnce(1 / 60);
+
+    const tel = engine.getTelemetrySnapshot();
+    expect(tel.nodes.lab.status).toBe('STARVED');
+    expect(tel.nodes.lab.missingResearchMatrices).toEqual(['em_matrix']);
+    expect(tel.global.techProgress.thermal_power?.em_matrix ?? 0).toBe(0);
+    // All unconnected containers & backpack remain completely untouched
+    expect(
+      tel.nodes.str1.storageSummary?.find((s) => s.itemId === 'em_matrix')?.amount,
+    ).toBe(120);
+    expect(
+      tel.nodes.str2.storageSummary?.find((s) => s.itemId === 'em_matrix')?.amount,
+    ).toBe(180);
+    expect(tel.global.warehouse.em_matrix).toBe(200);
+  });
+
+  it('supports research queue full lifecycle, seamless auto-advance on unlock, snapshot persistence, and legacy activeTechId fallback', () => {
+    const graph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        { id: 'pod', boardId: 'b1', buildingId: 'landing_pod', enabled: true, stackCount: 1 },
+        { id: 'str-b', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1, storageOutFilter: 'em_matrix' },
+        { id: 'lab', boardId: 'b1', buildingId: 'matrix_lab', enabled: true, stackCount: 2, labMode: 'research' },
+      ],
+      edges: [
+        { id: 'e-b', boardId: 'b1', source: 'str-b', sourceHandle: 'out-0', target: 'lab', targetHandle: 'in-0', beltTier: 1 },
+      ],
+    };
+
+    const engine = new FixedTimestepEngine({ tickRateHz: 60 });
+    engine.initFromSnapshot(
+      graph,
+      makeEngineState({
+        unlockedTechIds: ['basic_industry'],
+        activeTechId: 'thermal_power',
+        // thermal_power almost complete: only 5 em_matrix remaining
+        techProgress: {
+          thermal_power: { em_matrix: 75, energy_matrix: 0 },
+        },
+        nodeStates: {
+          'str-b': { inputs: {}, outputs: {}, storage: { em_matrix: 100 } },
+          lab: { inputs: { 'in-0': { itemId: 'em_matrix', amount: 40 } }, outputs: {} },
+        },
+      }),
+      1,
+    );
+
+    // Legacy snapshot without researchQueue falls back to [activeTechId]
+    expect(engine.getResearchQueue()).toEqual(['thermal_power']);
+    expect(engine.getActiveTechId()).toBe('thermal_power');
+
+    // Enqueue multi-tier plasma_refining -> automatically appends fluid_optics then plasma_refining
+    const enq = engine.enqueueTech('plasma_refining', 'append');
+    expect(enq.addedTechIds).toEqual(['fluid_optics', 'plasma_refining']);
+    expect(engine.getResearchQueue()).toEqual([
+      'thermal_power',
+      'fluid_optics',
+      'plasma_refining',
+    ]);
+
+    // Invalid reorder rejected
+    expect(engine.reorderResearchQueue('plasma_refining', 'up').moved).toBe(false);
+
+    // Run 20 seconds (1200 ticks):
+    // 2-layer lab runs at 40/min -> finishes remaining 5 of thermal_power in 7.5s,
+    // immediately unlocks thermal_power with nextTechId='fluid_optics', and keeps researching fluid_optics!
+    for (let i = 0; i < 1200; i++) engine.stepOnce(1 / 60);
+
+    const notices = engine.drainTechUnlockNotices();
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toEqual({
+      techId: 'thermal_power',
+      techName: '火力发电',
+      nextTechId: 'fluid_optics',
+      nextTechName: '流体与光学',
+    });
+    expect(engine.getUnlockedTechIds()).toContain('thermal_power');
+    expect(engine.getActiveTechId()).toBe('fluid_optics');
+    expect(engine.getResearchQueue()).toEqual(['fluid_optics', 'plasma_refining']);
+
+    const tel = engine.getTelemetrySnapshot();
+    expect(tel.global.researchQueue).toEqual(['fluid_optics', 'plasma_refining']);
+    // ~12.5 seconds spent on fluid_optics at 40/min => ~8.3 em_matrix already researched!
+    expect(tel.global.techProgress.fluid_optics.em_matrix).toBeGreaterThan(7);
+
+    // Removing fluid_optics cascades removal of dependent plasma_refining
+    const rem = engine.removeTechFromQueue('fluid_optics');
+    expect(rem.removedTechIds).toEqual(['fluid_optics', 'plasma_refining']);
+    expect(engine.getResearchQueue()).toEqual([]);
+    expect(engine.getActiveTechId()).toBeNull();
+
+    // Re-queue and verify exportStateSnapshot <-> initFromSnapshot round-trip
+    engine.enqueueTech('energy_matrix_tech', 'append');
+    expect(engine.getResearchQueue()).toEqual([
+      'fluid_optics',
+      'plasma_refining',
+      'energy_matrix_tech',
+    ]);
+    const exported = engine.exportStateSnapshot(99999);
+    expect(exported.researchQueue).toEqual([
+      'fluid_optics',
+      'plasma_refining',
+      'energy_matrix_tech',
+    ]);
+
+    const restored = new FixedTimestepEngine({ tickRateHz: 60 });
+    restored.initFromSnapshot(graph, exported, 1);
+    expect(restored.getResearchQueue()).toEqual([
+      'fluid_optics',
+      'plasma_refining',
+      'energy_matrix_tech',
+    ]);
+    expect(restored.getActiveTechId()).toBe('fluid_optics');
+
+    // Legacy snapshot with activeTechId: null and no researchQueue restores empty queue
+    const legacyNull = new FixedTimestepEngine({ tickRateHz: 60 });
+    legacyNull.initFromSnapshot(
+      graph,
+      makeEngineState({ activeTechId: null }),
+      1,
+    );
+    expect(legacyNull.getResearchQueue()).toEqual([]);
+    expect(legacyNull.getActiveTechId()).toBeNull();
   });
 });

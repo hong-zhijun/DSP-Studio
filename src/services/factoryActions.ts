@@ -30,14 +30,19 @@ import {
 import { RECIPES_BY_ID, type RecipeId } from '@/data/recipes';
 import { GAS_GIANT_BOARD_ID } from '@/data/starterPlanet';
 import {
+  MAX_RESEARCH_QUEUE,
   TECH_BY_ID,
   TECH_TREE_LIST,
+  buildEnqueuedResearchQueue,
+  canResearchTech,
   getMaxBeltTier,
   getMaxStackCount,
   getRequiredTechForBuilding,
   getRequiredTechForRecipe,
   getUnlockedBuildings,
   getUnlockedRecipes,
+  removeTechAndDependentsFromQueue,
+  reorderResearchQueue,
   type TechId,
 } from '@/data/techTree';
 import { fetchNeighborSave, uploadMySave } from '@/services/api/savesApi';
@@ -1038,10 +1043,176 @@ export function transferFromBackpackToStorage(
 
 export function selectActiveTech(techId: TechId | null): void {
   if (useAuthStore.getState().visitorMode.active) {
-    toast.warning('只读观摩模式无法切换科研目标');
+    toast.warning('只读观摩模式无法修改科研队列');
     return;
   }
-  engineClient.send({ type: 'SET_ACTIVE_TECH', techId });
+  if (techId === null) {
+    clearResearchQueue();
+    return;
+  }
+  enqueueResearchTech(techId, 'prepend');
+}
+
+export function enqueueResearchTech(
+  techId: TechId,
+  mode: 'append' | 'prepend' = 'append',
+): void {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式无法修改科研队列');
+    return;
+  }
+
+  const tech = TECH_BY_ID[techId];
+  if (!tech) return;
+
+  const global = useRuntimeStore.getState().global;
+  if (global.unlockedTechIds.includes(techId)) {
+    toast.info(`科技「${tech.name}」已完成研究`);
+    return;
+  }
+
+  const res = buildEnqueuedResearchQueue(
+    techId,
+    global.researchQueue,
+    global.unlockedTechIds,
+    mode,
+  );
+  engineClient.send({ type: 'ENQUEUE_TECH', techId, mode });
+
+  const addedPrereqs = res.addedTechIds.filter((id) => id !== techId);
+  const pos = res.nextQueue.indexOf(techId);
+  const formatNames = (ids: readonly TechId[]): string =>
+    ids.map((id) => TECH_BY_ID[id]?.name ?? id).join(' → ');
+
+  if (res.truncated) {
+    if (pos === -1) {
+      toast.warning(`科研队列已达上限 (${MAX_RESEARCH_QUEUE} 项)`, {
+        description:
+          res.addedTechIds.length > 0
+            ? `已按前置顺序先排入 ${res.addedTechIds.length} 项前置科技，完整前置链超出 ${MAX_RESEARCH_QUEUE} 项上限。`
+            : `请先移出部分排队科技后再排入「${tech.name}」。`,
+      });
+    } else {
+      toast.warning(
+        `已排入「${tech.name}」，但队列已截断至上限 ${MAX_RESEARCH_QUEUE} 项`,
+        addedPrereqs.length > 0
+          ? { description: `连带排入前置：${formatNames(addedPrereqs)}` }
+          : undefined,
+      );
+    }
+    return;
+  }
+
+  if (mode === 'prepend') {
+    const headName = res.nextQueue[0]
+      ? (TECH_BY_ID[res.nextQueue[0]]?.name ?? res.nextQueue[0])
+      : tech.name;
+    if (addedPrereqs.length > 0) {
+      toast.success(
+        `已插队排入「${tech.name}」及 ${addedPrereqs.length} 项前置`,
+        {
+          description: `当前优先研究：${headName}（连带前置：${formatNames(addedPrereqs)}）`,
+        },
+      );
+    } else if (res.nextQueue[0] === techId) {
+      toast.success(`已置顶优先研究：${tech.name}`);
+    } else {
+      toast.success(`已将「${tech.name}」依赖链提至队首`, {
+        description: `当前优先研究：${headName}`,
+      });
+    }
+    return;
+  }
+
+  if (res.addedTechIds.length === 0) {
+    if (pos >= 0) {
+      toast.info(`「${tech.name}」已在科研队列 #${pos + 1}`);
+    }
+    return;
+  }
+
+  if (addedPrereqs.length > 0) {
+    toast.success(`已连带前置排入科研队列 (${res.addedTechIds.length} 项)`, {
+      description: `按序排入：${formatNames(res.addedTechIds)}`,
+    });
+  } else if (res.nextQueue.length === 1) {
+    toast.success(`已开始研究：${tech.name}`);
+  } else {
+    toast.success(`已加入科研队列 #${pos + 1}：${tech.name}`);
+  }
+}
+
+export function removeResearchQueueTech(techId: TechId): void {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式无法修改科研队列');
+    return;
+  }
+
+  const global = useRuntimeStore.getState().global;
+  const res = removeTechAndDependentsFromQueue(
+    techId,
+    global.researchQueue,
+    global.unlockedTechIds,
+  );
+  if (res.removedTechIds.length === 0) return;
+
+  engineClient.send({ type: 'REMOVE_TECH_FROM_QUEUE', techId });
+
+  const targetName = TECH_BY_ID[techId]?.name ?? techId;
+  const cascaded = res.removedTechIds.filter((id) => id !== techId);
+  if (cascaded.length > 0) {
+    const names = cascaded.map((id) => TECH_BY_ID[id]?.name ?? id).join('、');
+    toast.info(`已移出「${targetName}」及 ${cascaded.length} 项后置依赖`, {
+      description: `一并移出：${names}`,
+    });
+  } else {
+    toast.info(`已从科研队列移出：${targetName}`);
+  }
+}
+
+export function reorderResearchQueueTech(
+  techId: TechId,
+  direction: 'up' | 'down' | 'top',
+): void {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式无法调整科研队列');
+    return;
+  }
+
+  const global = useRuntimeStore.getState().global;
+  const res = reorderResearchQueue(
+    techId,
+    global.researchQueue,
+    global.unlockedTechIds,
+    direction,
+  );
+  if (!res.moved) {
+    toast.warning('无法调整该科技顺序', {
+      description: '目标位置会破坏前置科技依赖顺序，或已处于边界位置。',
+    });
+    return;
+  }
+
+  engineClient.send({ type: 'REORDER_RESEARCH_QUEUE', techId, direction });
+
+  if (direction === 'top') {
+    const techName = TECH_BY_ID[techId]?.name ?? techId;
+    toast.success(
+      canResearchTech(techId, global.unlockedTechIds)
+        ? `已置顶优先研究：${techName}`
+        : `已将「${techName}」及其前置链移至队首`,
+    );
+  }
+}
+
+export function clearResearchQueue(): void {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式无法清空科研队列');
+    return;
+  }
+  if (useRuntimeStore.getState().global.researchQueue.length === 0) return;
+  engineClient.send({ type: 'CLEAR_RESEARCH_QUEUE' });
+  toast.info('已清空科研队列');
 }
 
 export async function syncSaveToCloudNow(silent = false): Promise<boolean> {

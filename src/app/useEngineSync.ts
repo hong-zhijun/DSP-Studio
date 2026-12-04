@@ -112,6 +112,10 @@ export function useEngineSync(): void {
                 description:
                   '恭喜完成主脑戴森球终极工程使命！全星系采集 2.5× 与物流机船运力 2.0× 已全面激活！',
               });
+            } else if (event.notice.nextTechName) {
+              toast.success(`科技研究完成：${event.notice.techName}`, {
+                description: `已解锁全新建筑与配方，队列已自动切入下一项研究：${event.notice.nextTechName}。`,
+              });
             } else {
               toast.success(`科技研究完成：${event.notice.techName}`, {
                 description: '已解锁全新建筑与配方，可在科技树中选择下一项研究。',

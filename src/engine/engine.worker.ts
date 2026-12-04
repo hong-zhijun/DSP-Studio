@@ -66,6 +66,38 @@ function handleCommand(cmd: EngineCommand): void {
         });
         break;
       }
+      case 'ENQUEUE_TECH': {
+        engine.enqueueTech(cmd.techId, cmd.mode);
+        emit({
+          type: 'TICK_TELEMETRY',
+          telemetry: engine.getTelemetrySnapshot(),
+        });
+        break;
+      }
+      case 'REMOVE_TECH_FROM_QUEUE': {
+        engine.removeTechFromQueue(cmd.techId);
+        emit({
+          type: 'TICK_TELEMETRY',
+          telemetry: engine.getTelemetrySnapshot(),
+        });
+        break;
+      }
+      case 'REORDER_RESEARCH_QUEUE': {
+        engine.reorderResearchQueue(cmd.techId, cmd.direction);
+        emit({
+          type: 'TICK_TELEMETRY',
+          telemetry: engine.getTelemetrySnapshot(),
+        });
+        break;
+      }
+      case 'CLEAR_RESEARCH_QUEUE': {
+        engine.clearResearchQueue();
+        emit({
+          type: 'TICK_TELEMETRY',
+          telemetry: engine.getTelemetrySnapshot(),
+        });
+        break;
+      }
       case 'ADJUST_MATERIALS': {
         engine.adjustMaterials(cmd.deltas);
         emit({

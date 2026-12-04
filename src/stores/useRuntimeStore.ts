@@ -74,6 +74,7 @@ const INITIAL_GLOBAL: GlobalTelemetryMetrics = {
   craftQueue: [],
   unlockedTechIds: [...INITIAL_UNLOCKED_TECHS],
   activeTechId: 'thermal_power',
+  researchQueue: ['thermal_power'],
   techProgress: {},
   waveformSample: 0,
   waveformGenRatio: 1,

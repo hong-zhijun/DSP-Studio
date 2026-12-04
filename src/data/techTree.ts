@@ -757,3 +757,284 @@ export function canResearchTech(
   if (unlocked.has(techId)) return false;
   return tech.prerequisites.every((req) => unlocked.has(req));
 }
+
+export const MAX_RESEARCH_QUEUE = 16;
+
+export const MATRIX_ITEM_IDS = [
+  'em_matrix',
+  'energy_matrix',
+  'structure_matrix',
+  'information_matrix',
+  'gravity_matrix',
+  'universe_matrix',
+] as const;
+
+export type MatrixItemId = (typeof MATRIX_ITEM_IDS)[number];
+
+export interface RequiredMatrixSpec {
+  itemId: MatrixItemId;
+  handleId: 'in-0' | 'in-1' | 'in-2' | 'in-3' | 'in-4' | 'in-5';
+  cost: number;
+}
+
+const MATRIX_HANDLE_IDS = [
+  'in-0',
+  'in-1',
+  'in-2',
+  'in-3',
+  'in-4',
+  'in-5',
+] as const;
+
+export function getRequiredTechMatrices(tech: TechDef): RequiredMatrixSpec[] {
+  const result: RequiredMatrixSpec[] = [];
+  for (let i = 0; i < MATRIX_ITEM_IDS.length; i++) {
+    const itemId = MATRIX_ITEM_IDS[i];
+    const cost = tech.cost[itemId] ?? 0;
+    if (cost > 0) {
+      result.push({
+        itemId,
+        handleId: MATRIX_HANDLE_IDS[i],
+        cost,
+      });
+    }
+  }
+  return result;
+}
+
+export function computeTechPrerequisiteChain(
+  targetTechId: TechId,
+  unlockedTechIds: readonly TechId[],
+): TechId[] {
+  const targetTech = TECH_BY_ID[targetTechId];
+  if (!targetTech) return [];
+
+  const unlocked = new Set<TechId>(unlockedTechIds);
+  if (unlocked.has(targetTechId)) return [];
+
+  // Recursively collect all locked prerequisite ancestors plus targetTechId itself
+  const needed = new Set<TechId>();
+  const stack: TechId[] = [targetTechId];
+  while (stack.length > 0) {
+    const currentId = stack.pop()!;
+    if (needed.has(currentId) || unlocked.has(currentId)) continue;
+    const def = TECH_BY_ID[currentId];
+    if (!def) continue;
+    needed.add(currentId);
+    for (const req of def.prerequisites) {
+      if (!unlocked.has(req) && !needed.has(req)) {
+        stack.push(req);
+      }
+    }
+  }
+
+  // Kahn topological sort with ascending tech.order tie-breaking
+  const inDegree = new Map<TechId, number>();
+  const dependents = new Map<TechId, TechId[]>();
+
+  for (const id of needed) {
+    const def = TECH_BY_ID[id];
+    let deg = 0;
+    for (const req of def.prerequisites) {
+      if (needed.has(req)) {
+        deg += 1;
+        const list = dependents.get(req) ?? [];
+        list.push(id);
+        dependents.set(req, list);
+      }
+    }
+    inDegree.set(id, deg);
+  }
+
+  const ready: TechId[] = [];
+  for (const [id, deg] of inDegree.entries()) {
+    if (deg === 0) ready.push(id);
+  }
+
+  const compareOrder = (a: TechId, b: TechId): number =>
+    (TECH_BY_ID[a]?.order ?? 0) - (TECH_BY_ID[b]?.order ?? 0);
+
+  ready.sort(compareOrder);
+
+  const ordered: TechId[] = [];
+  while (ready.length > 0) {
+    const nextId = ready.shift()!;
+    ordered.push(nextId);
+    const children = dependents.get(nextId);
+    if (!children) continue;
+    let addedReady = false;
+    for (const childId of children) {
+      const nextDeg = (inDegree.get(childId) ?? 1) - 1;
+      inDegree.set(childId, nextDeg);
+      if (nextDeg === 0) {
+        ready.push(childId);
+        addedReady = true;
+      }
+    }
+    if (addedReady) {
+      ready.sort(compareOrder);
+    }
+  }
+
+  return ordered;
+}
+
+export function normalizeResearchQueue(
+  rawQueue: readonly TechId[],
+  unlockedTechIds: readonly TechId[],
+  maxLen = MAX_RESEARCH_QUEUE,
+): TechId[] {
+  const limit = Math.max(0, Math.floor(maxLen));
+  if (limit === 0 || rawQueue.length === 0) return [];
+
+  const unlocked = new Set<TechId>(unlockedTechIds);
+  const accepted: TechId[] = [];
+  const acceptedSet = new Set<TechId>();
+
+  for (const techId of rawQueue) {
+    if (accepted.length >= limit) break;
+    const def = TECH_BY_ID[techId];
+    if (!def) continue;
+    if (unlocked.has(techId) || acceptedSet.has(techId)) continue;
+    const prereqsMet = def.prerequisites.every(
+      (req) => unlocked.has(req) || acceptedSet.has(req),
+    );
+    if (!prereqsMet) continue;
+    accepted.push(techId);
+    acceptedSet.add(techId);
+  }
+
+  return accepted;
+}
+
+export function buildEnqueuedResearchQueue(
+  targetTechId: TechId,
+  currentQueue: readonly TechId[],
+  unlockedTechIds: readonly TechId[],
+  mode: 'append' | 'prepend' = 'append',
+): { nextQueue: TechId[]; addedTechIds: TechId[]; truncated: boolean } {
+  const baseQueue = normalizeResearchQueue(
+    currentQueue,
+    unlockedTechIds,
+    MAX_RESEARCH_QUEUE,
+  );
+  const chain = computeTechPrerequisiteChain(targetTechId, unlockedTechIds);
+  if (chain.length === 0) {
+    return { nextQueue: baseQueue, addedTechIds: [], truncated: false };
+  }
+
+  const rawCandidate =
+    mode === 'prepend' ? [...chain, ...baseQueue] : [...baseQueue, ...chain];
+
+  // Dedupe keeping first occurrence, then validate full topological order before truncation
+  const deduped: TechId[] = [];
+  const seen = new Set<TechId>();
+  for (const id of rawCandidate) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      deduped.push(id);
+    }
+  }
+
+  const fullValid = normalizeResearchQueue(
+    deduped,
+    unlockedTechIds,
+    Number.MAX_SAFE_INTEGER,
+  );
+  const truncated = fullValid.length > MAX_RESEARCH_QUEUE;
+  const nextQueue = fullValid.slice(0, MAX_RESEARCH_QUEUE);
+
+  const baseSet = new Set<TechId>(baseQueue);
+  const addedTechIds = nextQueue.filter((id) => !baseSet.has(id));
+
+  return { nextQueue, addedTechIds, truncated };
+}
+
+export function removeTechAndDependentsFromQueue(
+  targetTechId: TechId,
+  currentQueue: readonly TechId[],
+  unlockedTechIds: readonly TechId[],
+): { nextQueue: TechId[]; removedTechIds: TechId[] } {
+  const baseQueue = normalizeResearchQueue(
+    currentQueue,
+    unlockedTechIds,
+    MAX_RESEARCH_QUEUE,
+  );
+  if (!baseQueue.includes(targetTechId)) {
+    return { nextQueue: baseQueue, removedTechIds: [] };
+  }
+
+  const withoutTarget = baseQueue.filter((id) => id !== targetTechId);
+  const nextQueue = normalizeResearchQueue(
+    withoutTarget,
+    unlockedTechIds,
+    MAX_RESEARCH_QUEUE,
+  );
+  const nextSet = new Set<TechId>(nextQueue);
+  const removedTechIds = baseQueue.filter((id) => !nextSet.has(id));
+
+  return { nextQueue, removedTechIds };
+}
+
+export function reorderResearchQueue(
+  techId: TechId,
+  currentQueue: readonly TechId[],
+  unlockedTechIds: readonly TechId[],
+  direction: 'up' | 'down' | 'top',
+): { nextQueue: TechId[]; moved: boolean } {
+  const baseQueue = normalizeResearchQueue(
+    currentQueue,
+    unlockedTechIds,
+    MAX_RESEARCH_QUEUE,
+  );
+  const idx = baseQueue.indexOf(techId);
+  if (idx === -1) {
+    return { nextQueue: [...baseQueue], moved: false };
+  }
+
+  let candidate: TechId[];
+  if (direction === 'up') {
+    if (idx === 0) {
+      return { nextQueue: [...baseQueue], moved: false };
+    }
+    candidate = [...baseQueue];
+    [candidate[idx - 1], candidate[idx]] = [candidate[idx], candidate[idx - 1]];
+  } else if (direction === 'down') {
+    if (idx === baseQueue.length - 1) {
+      return { nextQueue: [...baseQueue], moved: false };
+    }
+    candidate = [...baseQueue];
+    [candidate[idx], candidate[idx + 1]] = [candidate[idx + 1], candidate[idx]];
+  } else {
+    if (canResearchTech(techId, unlockedTechIds)) {
+      if (idx === 0) {
+        return { nextQueue: [...baseQueue], moved: false };
+      }
+      candidate = [techId, ...baseQueue.filter((id) => id !== techId)];
+    } else {
+      candidate = buildEnqueuedResearchQueue(
+        techId,
+        baseQueue,
+        unlockedTechIds,
+        'prepend',
+      ).nextQueue;
+    }
+  }
+
+  // Verify topological validity & exact element preservation
+  const validated = normalizeResearchQueue(
+    candidate,
+    unlockedTechIds,
+    MAX_RESEARCH_QUEUE,
+  );
+  if (validated.length !== baseQueue.length) {
+    return { nextQueue: [...baseQueue], moved: false };
+  }
+
+  const unchanged = validated.every((id, i) => id === baseQueue[i]);
+  if (unchanged) {
+    return { nextQueue: [...baseQueue], moved: false };
+  }
+
+  return { nextQueue: validated, moved: true };
+}

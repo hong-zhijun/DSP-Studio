@@ -109,6 +109,7 @@ export interface NodeRuntimeMetrics {
   activeDrones?: number;
   activeVessels?: number;
   logisticsStorage?: Partial<Record<ItemId, number>>;
+  missingResearchMatrices?: ItemId[];
   activeTick: number;
 }
 
@@ -197,6 +198,7 @@ export interface GlobalTelemetryMetrics {
   craftQueue: ManualCraftJob[];
   unlockedTechIds: TechId[];
   activeTechId: TechId | null;
+  researchQueue: TechId[];
   techProgress: Record<string, TechProgressEntry>;
   waveformSample: number;
   waveformGenRatio: number;
@@ -233,6 +235,7 @@ export interface EngineStateSnapshot {
   craftQueue?: ManualCraftJob[];
   unlockedTechIds: TechId[];
   activeTechId: TechId | null;
+  researchQueue?: TechId[];
   techProgress: Record<string, TechProgressEntry>;
   solarSails: number;
   dysonStructurePoints?: number;
@@ -243,6 +246,8 @@ export interface EngineStateSnapshot {
 export interface TechUnlockedNotice {
   techId: TechId;
   techName: string;
+  nextTechId?: TechId | null;
+  nextTechName?: string | null;
 }
 
 /**
@@ -270,6 +275,23 @@ export type EngineCommand =
   | {
       type: 'SET_ACTIVE_TECH';
       techId: TechId | null;
+    }
+  | {
+      type: 'ENQUEUE_TECH';
+      techId: TechId;
+      mode?: 'append' | 'prepend';
+    }
+  | {
+      type: 'REMOVE_TECH_FROM_QUEUE';
+      techId: TechId;
+    }
+  | {
+      type: 'REORDER_RESEARCH_QUEUE';
+      techId: TechId;
+      direction: 'up' | 'down' | 'top';
+    }
+  | {
+      type: 'CLEAR_RESEARCH_QUEUE';
     }
   | {
       type: 'ADJUST_MATERIALS';
