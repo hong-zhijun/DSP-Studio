@@ -1,15 +1,25 @@
 import {
-  Handle,
   Position,
   useUpdateNodeInternals,
   type Node,
   type NodeProps,
 } from '@xyflow/react';
-import { memo, useEffect } from 'react';
+import { RotateCw, Trash2 } from 'lucide-react';
+import { memo, useEffect, useMemo } from 'react';
+import {
+  AppContextMenu,
+  toast,
+  type AppMenuEntry,
+} from '@/components/ui';
 import { cn } from '@/lib/cn';
-import { useNodeRuntime } from '@/stores';
+import {
+  demolishNodeWithRefund,
+  tryBatchRotateNodes,
+} from '@/services/factoryActions';
+import { useAuthStore, useGraphStore, useNodeRuntime } from '@/stores';
 import type { FactoryNodeData, NodeRotation } from '@/types';
-import { normalizeNodeRotation } from '../rotation';
+import { EngineeringHandle } from '../components/EngineeringHandle';
+import { getRotationSpec, normalizeNodeRotation } from '../rotation';
 
 function getJunctionHandles(rotation: NodeRotation): {
   mainIn: Position;
@@ -60,72 +70,121 @@ export const BeltJunctionNode = memo(function BeltJunctionNode({
   selected,
 }: NodeProps<Node<FactoryNodeData>>) {
   const runtime = useNodeRuntime(id);
+  const isVisitor = useAuthStore((s) => s.visitorMode.active);
   const updateNodeInternals = useUpdateNodeInternals();
   const rotation = normalizeNodeRotation(data.rotation);
+  const rotationSpec = getRotationSpec(rotation);
   const dirs = getJunctionHandles(rotation);
 
   useEffect(() => {
     updateNodeInternals(id);
   }, [id, rotation, updateNodeInternals]);
 
+  const menuItems = useMemo<AppMenuEntry[]>(() => {
+    if (isVisitor) {
+      return [
+        { type: 'label', id: 'jnc-ro', label: 'READ-ONLY // JNC' },
+        {
+          id: 'jnc-inspect',
+          label: '在检视面板查看详情',
+          onSelect: () => useGraphStore.getState().setSelectedNodeId(id),
+        },
+      ];
+    }
+
+    return [
+      { type: 'label', id: 'jnc-hdr', label: 'BELT // 顺路并带接头' },
+      {
+        id: 'jnc-rotate',
+        label: `顺时针旋转 90° (${rotationSpec.shortLabel})`,
+        icon: <RotateCw className="h-3.5 w-3.5 text-teal" />,
+        shortcut: 'R',
+        onSelect: () => {
+          tryBatchRotateNodes([id], true);
+        },
+      },
+      { type: 'separator', id: 'jnc-sep' },
+      {
+        id: 'jnc-delete',
+        label: '拆除并带接头及关联支带',
+        icon: <Trash2 className="h-3.5 w-3.5" />,
+        shortcut: 'Del',
+        danger: true,
+        onSelect: () => {
+          if (demolishNodeWithRefund(id)) {
+            toast.warning('已拆除并带接头并退还关联传送带材料');
+          }
+        },
+      },
+    ];
+  }, [id, isVisitor, rotationSpec.shortLabel]);
+
   const status = runtime?.status ?? 'IDLE';
   const isBlocked = status === 'BLOCKED';
   const isFlowing = status === 'SYNC' || status === 'RUN';
 
   return (
-    <div
-      title={`顺路并带接头 · 实时 ${(runtime?.throughputPerMin ?? 0).toFixed(0)}/m（按 R 旋转 · Del 拆除）`}
-      className={cn(
-        'relative flex h-[20px] w-[20px] items-center justify-center rounded-[2px] border-[1.5px] bg-panel shadow-panel transition-colors',
-        selected
-          ? 'border-teal ring-2 ring-teal/35'
-          : isBlocked
-            ? 'border-danger'
-            : isFlowing
-              ? 'border-teal/80'
-              : 'border-strong hover:border-teal',
-      )}
-    >
-      {/* Subtle center directional core */}
-      <span
+    <AppContextMenu items={menuItems}>
+      <div
+        onContextMenu={(e) => {
+          e.stopPropagation();
+          useGraphStore.getState().setSelectedNodeId(id);
+        }}
+        title={`顺路并带接头 · 实时 ${(runtime?.throughputPerMin ?? 0).toFixed(0)}/m（按 R 旋转 · Del 拆除）`}
         className={cn(
-          'h-[6px] w-[6px] rounded-[1px]',
-          isBlocked
-            ? 'bg-danger'
-            : isFlowing
-              ? 'bg-teal'
-              : 'bg-fg-muted/70',
+          'relative flex h-[20px] w-[20px] items-center justify-center rounded-[2px] border-[1.5px] bg-panel shadow-panel transition-colors',
+          selected
+            ? 'border-teal ring-2 ring-teal/35'
+            : isBlocked
+              ? 'border-danger'
+              : isFlowing
+                ? 'border-teal/80'
+                : 'border-strong hover:border-teal',
         )}
-      />
+      >
+        {/* Subtle center directional core */}
+        <span
+          className={cn(
+            'h-[6px] w-[6px] rounded-[1px]',
+            isBlocked
+              ? 'bg-danger'
+              : isFlowing
+                ? 'bg-teal'
+                : 'bg-fg-muted/70',
+          )}
+        />
 
-      <Handle
-        id="in-0"
-        type="target"
-        position={dirs.mainIn}
-        title="主干直行输入（优先）"
-        className="!h-[7px] !w-[7px] !rounded-[1px] !border !border-sky !bg-panel"
-      />
-      <Handle
-        id="in-1"
-        type="target"
-        position={dirs.side1}
-        title="侧向并带输入 #1"
-        className="!h-[7px] !w-[7px] !rounded-[1px] !border !border-sky/80 !bg-panel"
-      />
-      <Handle
-        id="in-2"
-        type="target"
-        position={dirs.side2}
-        title="侧向并带输入 #2"
-        className="!h-[7px] !w-[7px] !rounded-[1px] !border !border-sky/80 !bg-panel"
-      />
-      <Handle
-        id="out-0"
-        type="source"
-        position={dirs.mainOut}
-        title="合流主干输出"
-        className="!h-[7px] !w-[7px] !rounded-[1px] !border !border-teal !bg-panel"
-      />
-    </div>
+        <EngineeringHandle
+          id="in-0"
+          direction="in"
+          position={dirs.mainIn}
+          size="sm"
+          title="主干直行输入（优先）"
+        />
+        <EngineeringHandle
+          id="in-1"
+          direction="in"
+          position={dirs.side1}
+          size="sm"
+          title="侧向并带输入 #1"
+          className="!border-sky/80"
+        />
+        <EngineeringHandle
+          id="in-2"
+          direction="in"
+          position={dirs.side2}
+          size="sm"
+          title="侧向并带输入 #2"
+          className="!border-sky/80"
+        />
+        <EngineeringHandle
+          id="out-0"
+          direction="out"
+          position={dirs.mainOut}
+          size="sm"
+          title="合流主干输出"
+        />
+      </div>
+    </AppContextMenu>
   );
 });

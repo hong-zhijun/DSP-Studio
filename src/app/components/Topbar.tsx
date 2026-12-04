@@ -33,7 +33,6 @@ import {
 } from '@/components/ui';
 import {
   SOLAR_SYSTEM_PLANETS,
-  ensureUnlockedPlanetBoards,
   type SolarSystemPlanetTemplate,
 } from '@/data/starterPlanet';
 import {
@@ -47,9 +46,11 @@ import {
   type TechId,
 } from '@/data/techTree';
 import { cn } from '@/lib/cn';
-import { engineClient } from '@/services/engineClient';
 import {
   clearBoardWithRefund,
+  demolishBoardWithRefund,
+  flushCloudSaveBeforeLogout,
+  resetWorkspaceToStarterPlanet,
   returnToOwnPlanet,
   syncSaveToCloudNow,
 } from '@/services/factoryActions';
@@ -102,7 +103,6 @@ export function Topbar({
   const boards = useGraphStore((s) => s.boards);
   const activeBoardId = useGraphStore((s) => s.activeBoardId);
   const setActiveBoard = useGraphStore((s) => s.setActiveBoard);
-  const removeBoard = useGraphStore((s) => s.removeBoard);
 
   const workerConnected = useRuntimeStore((s) => s.workerConnected);
   const tickRateHz = useRuntimeStore((s) => s.tickRateHz);
@@ -242,21 +242,12 @@ export function Topbar({
       return;
     }
 
-    const ensured = ensureUnlockedPlanetBoards(
-      graphState.boards,
-      graphState.graphs,
-      global.unlockedTechIds,
-    );
+    useGraphStore.getState().syncUnlockedPlanets(global.unlockedTechIds);
+    const refreshed = useGraphStore.getState();
     const targetBoard =
-      ensured.boards.find(
+      refreshed.boards.find(
         (b) => b.id === planet.id || b.planetSlot === planet.slot,
       ) ?? existing;
-
-    useGraphStore.setState((s) => ({
-      boards: ensured.boards,
-      graphs: ensured.graphs,
-      revision: s.revision + 1,
-    }));
 
     if (targetBoard) {
       setActiveBoard(targetBoard.id);
@@ -272,8 +263,7 @@ export function Topbar({
       confirmText: '确认删除',
       message: `确定移除历史扩展画布 "${boardName}" 及其内部所有节点和连线吗？`,
     });
-    if (ok) {
-      removeBoard(boardId);
+    if (ok && demolishBoardWithRefund(boardId)) {
       toast.warning('已移除扩展画布', { description: boardName });
     }
   };
@@ -297,7 +287,7 @@ export function Topbar({
       id: 'm-telemetry',
       label: '打开全局遥测抽屉',
       icon: <Activity className="h-3.5 w-3.5" />,
-      shortcut: 'Alt+T',
+      shortcut: 'P',
       onSelect: onOpenTelemetry,
     },
     {
@@ -345,14 +335,9 @@ export function Topbar({
                   '将重置整个工作区与科技进度为初始 [01] 地中海母星开局状态。',
               }).then((ok) => {
                 if (ok) {
-                  useGraphStore.getState().resetStarterPlanet();
-                  engineClient.send({
-                    type: 'INIT_SNAPSHOT',
-                    snapshot: useGraphStore.getState().toEngineSnapshot(),
-                    speed: 1,
-                    nowMs: Date.now(),
+                  void resetWorkspaceToStarterPlanet().then(() => {
+                    toast.info('已重置为初始地中海母星');
                   });
-                  toast.info('已重置为初始地中海母星');
                 }
               });
             },
@@ -382,11 +367,13 @@ export function Topbar({
       icon: <LogOut className="h-3.5 w-3.5" />,
       danger: true,
       onSelect: () => {
-        void logout().then(() => {
+        void (async () => {
+          await flushCloudSaveBeforeLogout();
+          await logout();
           toast.info('已退出登录', {
             description: '本地会话凭证已清除。',
           });
-        });
+        })();
       },
     },
   ];

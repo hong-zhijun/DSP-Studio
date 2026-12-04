@@ -9,21 +9,22 @@ import {
   toast,
   useConfirm,
 } from '@/components/ui';
-import { engineClient } from '@/services/engineClient';
-import { syncSaveToCloudNow } from '@/services/factoryActions';
+import { TECH_TREE_LIST } from '@/data/techTree';
+import {
+  exportWorkspaceJsonNow,
+  rehydrateWorkspaceFromSave,
+  resetWorkspaceToStarterPlanet,
+  saveWorkspaceLocallyNow,
+  syncSaveToCloudNow,
+} from '@/services/factoryActions';
 import {
   CURRENT_SCHEMA_VERSION,
   SAVE_APP_ID,
-  clearWorkspaceFromIndexedDB,
-  createSaveEnvelope,
-  downloadSaveEnvelopeJson,
   parseImportedSaveJson,
-  saveWorkspaceToIndexedDB,
 } from '@/services/persistence';
 import {
   useAuthStore,
   useGraphStore,
-  usePreferencesStore,
   useRuntimeStore,
 } from '@/stores';
 
@@ -46,7 +47,6 @@ export function StorageDialog({ open, onOpenChange }: StorageDialogProps) {
   const lastCloudSyncedAt = useAuthStore((s) => s.lastCloudSyncedAt);
   const boards = useGraphStore((s) => s.boards);
   const graphs = useGraphStore((s) => s.graphs);
-  const createdAt = useGraphStore((s) => s.createdAt);
   const lastSavedAt = useGraphStore((s) => s.lastSavedAt);
   const global = useRuntimeStore((s) => s.global);
 
@@ -75,15 +75,12 @@ export function StorageDialog({ open, onOpenChange }: StorageDialogProps) {
     }
     setBusy(true);
     try {
-      const engineState = await engineClient.requestSavePayload(1200);
-      const payload = useGraphStore
-        .getState()
-        .toSavePayload(engineState ?? undefined);
-      const envelope = await saveWorkspaceToIndexedDB(payload, createdAt);
-      useGraphStore.getState().markSaved(envelope.updatedAt);
-      toast.success('本地快照已写入 IndexedDB', {
-        description: `Schema v${envelope.schemaVersion} · ${boards.length} 星球 / ${totalNodes} 节点`,
-      });
+      const saved = await saveWorkspaceLocallyNow();
+      if (saved) {
+        toast.success('本地快照已写入 IndexedDB', {
+          description: `Schema v${CURRENT_SCHEMA_VERSION} · ${boards.length} 星球 / ${totalNodes} 节点`,
+        });
+      }
     } catch (err) {
       toast.error('写入本地存档失败', {
         description: err instanceof Error ? err.message : String(err),
@@ -96,15 +93,12 @@ export function StorageDialog({ open, onOpenChange }: StorageDialogProps) {
   const handleExportJson = async () => {
     setBusy(true);
     try {
-      const engineState = await engineClient.requestSavePayload(1200);
-      const payload = useGraphStore
-        .getState()
-        .toSavePayload(engineState ?? undefined);
-      const envelope = createSaveEnvelope(payload, createdAt);
-      downloadSaveEnvelopeJson(envelope);
-      toast.success('已导出 JSON 存档文件', {
-        description: `含 ${boards.length} 个星球、科技树与引擎运行态快照`,
-      });
+      const exported = await exportWorkspaceJsonNow();
+      if (exported) {
+        toast.success('已导出 JSON 存档文件', {
+          description: `含 ${boards.length} 个星球、科技树与引擎运行态快照`,
+        });
+      }
     } catch (err) {
       toast.error('导出失败', {
         description: err instanceof Error ? err.message : String(err),
@@ -136,18 +130,9 @@ export function StorageDialog({ open, onOpenChange }: StorageDialogProps) {
     if (!ok) return;
 
     const { envelope } = parsed;
-    useGraphStore.getState().hydrateFromSave(envelope.payload, {
+    await rehydrateWorkspaceFromSave(envelope.payload, {
       createdAt: envelope.createdAt,
       updatedAt: envelope.updatedAt,
-    });
-    await saveWorkspaceToIndexedDB(envelope.payload, envelope.createdAt);
-
-    engineClient.send({
-      type: 'INIT_SNAPSHOT',
-      snapshot: useGraphStore.getState().toEngineSnapshot(),
-      engineState: envelope.payload.engineState,
-      speed: usePreferencesStore.getState().simulationSpeed,
-      nowMs: Date.now(),
     });
 
     toast.success('已成功导入存档', {
@@ -171,14 +156,7 @@ export function StorageDialog({ open, onOpenChange }: StorageDialogProps) {
     });
     if (!ok) return;
 
-    await clearWorkspaceFromIndexedDB();
-    useGraphStore.getState().resetStarterPlanet();
-    engineClient.send({
-      type: 'INIT_SNAPSHOT',
-      snapshot: useGraphStore.getState().toEngineSnapshot(),
-      speed: usePreferencesStore.getState().simulationSpeed,
-      nowMs: Date.now(),
-    });
+    await resetWorkspaceToStarterPlanet();
     toast.warning('已重置为初始地中海母星');
     onOpenChange(false);
   };
@@ -209,7 +187,7 @@ export function StorageDialog({ open, onOpenChange }: StorageDialogProps) {
           />
           <KvRow
             label="科技 / 太阳帆"
-            value={`${global.unlockedTechIds.length}/12 · ${global.dysonSolarSails} 枚`}
+            value={`${global.unlockedTechIds.length}/${TECH_TREE_LIST.length} · ${global.dysonSolarSails} 枚`}
             tone="orange"
           />
           <KvRow label="最近云端同步" value={formatTimestamp(lastCloudSyncedAt)} tone="teal" />

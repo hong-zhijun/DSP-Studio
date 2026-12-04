@@ -165,7 +165,7 @@ function hashString01(str: string): number {
 
 function getNodeTopAnchor(nodeInternal: InternalNode): { x: number; y: number } {
   const abs = nodeInternal.internals.positionAbsolute;
-  const w = nodeInternal.measured?.width ?? 272;
+  const w = nodeInternal.measured?.width ?? 256;
   const h = nodeInternal.measured?.height ?? 120;
   return {
     x: abs.x + w / 2,
@@ -374,6 +374,20 @@ export function ParticleFlowOverlay() {
     let lastTime = performance.now();
     let elapsedSec = 0;
 
+    // Per-edge polyline geometry cache keyed by edge.id to avoid per-frame SVG parsing
+    const geomCache = new Map<
+      string,
+      {
+        sx: number;
+        sy: number;
+        sp: string;
+        tx: number;
+        ty: number;
+        tp: string;
+        geom: PolylineGeometry;
+      }
+    >();
+
     const renderFrame = (now: number) => {
       const dtSec = Math.min((now - lastTime) / 1000, 0.1);
       lastTime = now;
@@ -411,6 +425,14 @@ export function ParticleFlowOverlay() {
         const iconAlpha = Math.max(0, Math.min(1, (zoom - 0.58) / 0.14));
         const showChevrons = zoom >= 0.36;
 
+        // Prune stale geometry cache entries when edges were deleted/switched
+        if (geomCache.size > edges.length + 64) {
+          const liveIds = new Set(edges.map((e) => e.id));
+          for (const cachedId of geomCache.keys()) {
+            if (!liveIds.has(cachedId)) geomCache.delete(cachedId);
+          }
+        }
+
         for (let eIdx = 0; eIdx < edges.length; eIdx++) {
           const edge = edges[eIdx];
           const srcNode = nodeLookup.get(edge.source);
@@ -428,9 +450,44 @@ export function ParticleFlowOverlay() {
             edge.targetHandle,
           );
 
-          const geom = buildSmoothStepGeometry(start, end);
+          // Fast endpoint AABB pre-cull before smoothstep SVG path generation
+          const preMinX = (start.x < end.x ? start.x : end.x) - 300;
+          const preMaxX = (start.x > end.x ? start.x : end.x) + 300;
+          const preMinY = (start.y < end.y ? start.y : end.y) - 300;
+          const preMaxY = (start.y > end.y ? start.y : end.y) + 300;
+          if (
+            preMaxX < viewMinX ||
+            preMinX > viewMaxX ||
+            preMaxY < viewMinY ||
+            preMinY > viewMaxY
+          ) {
+            continue;
+          }
 
-          // O(1) viewport AABB cull
+          let cached = geomCache.get(edge.id);
+          if (
+            !cached ||
+            cached.sx !== start.x ||
+            cached.sy !== start.y ||
+            cached.sp !== start.position ||
+            cached.tx !== end.x ||
+            cached.ty !== end.y ||
+            cached.tp !== end.position
+          ) {
+            cached = {
+              sx: start.x,
+              sy: start.y,
+              sp: start.position,
+              tx: end.x,
+              ty: end.y,
+              tp: end.position,
+              geom: buildSmoothStepGeometry(start, end),
+            };
+            geomCache.set(edge.id, cached);
+          }
+          const geom = cached.geom;
+
+          // O(1) exact viewport AABB cull
           if (
             geom.maxX < viewMinX ||
             geom.minX > viewMaxX ||
@@ -458,6 +515,9 @@ export function ParticleFlowOverlay() {
           const isBlocked = Boolean(edgeMetric?.blocked);
           const isOverloaded = !isBlocked && utilization > 0.92;
           const isActive = Boolean(edgeMetric?.active);
+          const isPausedWithCargo =
+            speed === 0 && (edgeMetric?.flowRatePerMin ?? 0) > 0.05;
+          const hasCargo = isActive || isPausedWithCargo;
           const isSelected = Boolean(edge.selected);
 
           const itemId = edgeMetric?.itemId ?? edgeData?.itemId ?? null;
@@ -469,7 +529,7 @@ export function ParticleFlowOverlay() {
 
           // Case A: Underground tunnel span — subtle dashed pulses only (SVG draws dashed engineering path)
           if (isUnderground) {
-            if (isActive || isBlocked) {
+            if (hasCargo || isBlocked) {
               const spacing = 46;
               const offset = isBlocked
                 ? 14
@@ -488,7 +548,7 @@ export function ParticleFlowOverlay() {
 
           // Case B: Vein-to-extractor coupling — lightweight extraction pulses (no conveyor rails)
           if (isVeinCoupling) {
-            if (isActive || isBlocked) {
+            if (hasCargo || isBlocked) {
               const spacing = 34;
               const offset = isBlocked
                 ? 12
@@ -534,14 +594,14 @@ export function ParticleFlowOverlay() {
             showChevrons,
           );
 
-          // Draw flowing cargo items / pulses along belt
-          if (!isActive && !isBlocked) continue;
+          // Draw flowing cargo items / pulses along belt (freeze in place when paused)
+          if (!hasCargo && !isBlocked) continue;
 
           // Cargo spacing tightens subtly under higher utilization or jam
           const spacing = isBlocked
             ? 24
             : Math.max(24, 42 - utilization * 14);
-          const speedMult = isActive ? 0.55 + utilization * 0.45 : 0;
+          const speedMult = hasCargo ? 0.55 + utilization * 0.45 : 0;
           const cargoOffset = isBlocked
             ? 14
             : (elapsedSec * tierStyle.speedPxPerSec * speedMult + eIdx * 13) %
@@ -554,11 +614,11 @@ export function ParticleFlowOverlay() {
             if (d < 10) continue;
             const pt = sampleGeometryAtDistance(geom, d);
 
-            // Far-zoom solid square pulse (or fallback while icon loads)
+            // Far-zoom solid square pulse (6x6 per AGENTS.md spec, or fallback while icon loads)
             if (iconAlpha < 0.99 || !icon) {
               ctx.globalAlpha = icon ? 1 - iconAlpha : 1;
               ctx.fillStyle = itemColor;
-              ctx.fillRect(pt.x - 3.5, pt.y - 3.5, 7, 7);
+              ctx.fillRect(pt.x - 3, pt.y - 3, 6, 6);
             }
 
             // Near-zoom real pre-decoded item icon on crisp engineering tray

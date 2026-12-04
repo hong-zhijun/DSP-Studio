@@ -153,17 +153,18 @@ export function CanvasToolbar() {
                   </div>
                 }
               >
-                <button
-                  type="button"
+                <AppButton
+                  size="xs"
+                  variant="ghost"
                   onClick={() => handleSelectBeltTier(spec.tier)}
                   className={cn(
-                    'flex cursor-pointer items-center gap-1 rounded-[2px] border px-1.5 py-0.5 font-mono text-[10.5px] font-bold leading-none tabular-nums transition-colors',
+                    'h-auto rounded-[2px] px-1.5 py-0.5 text-[10.5px] font-bold leading-none tabular-nums',
                     selected
                       ? spec.tier === 3
-                        ? 'border-sky bg-sky-soft text-sky'
+                        ? 'border-sky bg-sky-soft text-sky hover:bg-sky-soft'
                         : spec.tier === 2
-                          ? 'border-teal bg-teal-soft text-teal'
-                          : 'border-amber bg-amber-soft text-amber'
+                          ? 'border-teal bg-teal-soft text-teal hover:bg-teal-soft'
+                          : 'border-amber bg-amber-soft text-amber hover:bg-amber-soft'
                       : unlocked
                         ? 'border-transparent text-fg-secondary hover:border-subtle hover:bg-hover hover:text-fg-primary'
                         : 'border-transparent text-fg-muted opacity-55 hover:opacity-80',
@@ -179,7 +180,7 @@ export function CanvasToolbar() {
                   />
                   <span>{spec.code}</span>
                   {!unlocked ? <Lock className="h-2.5 w-2.5" /> : null}
-                </button>
+                </AppButton>
               </AppTooltip>
             );
           })}
@@ -209,14 +210,15 @@ export function CanvasToolbar() {
           <Minus className="h-3.5 w-3.5" />
         </IconButton>
 
-        <AppButton
-          size="xs"
-          onClick={handleResetZoom}
-          title="重置缩放至 100%"
-          className="min-w-[52px] tabular-nums"
-        >
-          {Math.round(zoom * 100)}%
-        </AppButton>
+        <AppTooltip side="top" content="重置缩放至 100%">
+          <AppButton
+            size="xs"
+            onClick={handleResetZoom}
+            className="min-w-[52px] tabular-nums"
+          >
+            {Math.round(zoom * 100)}%
+          </AppButton>
+        </AppTooltip>
 
         <IconButton
           size="xs"
@@ -306,7 +308,7 @@ export function CanvasToolbar() {
           size="xs"
           variant={selectedNodeIds.length >= 2 ? 'primary' : 'default'}
           onClick={handleOpenPack}
-          className="gap-1"
+          className="gap-1 tabular-nums"
         >
           <Package className="h-3 w-3 text-quantum" />
           <span>

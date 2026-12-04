@@ -17,6 +17,7 @@ import { memo, useEffect, useMemo, useState } from 'react';
 import { StorageTransferDialog } from '@/app/components/StorageTransferDialog';
 import { RecipePickerPopover } from '@/components/RecipePickerPopover';
 import {
+  AppButton,
   AppContextMenu,
   AppTooltip,
   GameIcon,
@@ -42,16 +43,20 @@ import { RECIPES_BY_ID, getRecipesForBuilding } from '@/data/recipes';
 import { isFixedTerrainBuilding } from '@/data/starterPlanet';
 import {
   TECH_BY_ID,
+  getMiningBonusMultiplier,
   getRequiredTechForBuilding,
   getUnlockedBuildings,
   getUnlockedRecipes,
+  isReceiverPhotonUnlocked,
 } from '@/data/techTree';
 import type { EngineNodeStatus } from '@/engine/protocol';
 import { cn } from '@/lib/cn';
 import {
   demolishNodeWithRefund,
   handMineResource,
+  tryBatchRotateNodes,
   tryDuplicateNode,
+  tryUpdateNodeConfig,
   tryUpgradeNodeBuilding,
 } from '@/services/factoryActions';
 import {
@@ -70,7 +75,6 @@ import {
 import {
   getRotationSpec,
   normalizeNodeRotation,
-  stepNodeRotation,
 } from '../rotation';
 
 const TONE_TEXT_CLASS: Record<SemanticTone, string> = {
@@ -173,7 +177,6 @@ function formatLogisticsModeCode(mode?: 'supply' | 'demand' | 'storage'): {
 
 function formatCompactStock(val: number): string {
   const n = Math.floor(val);
-  if (n >= 10000) return `${(n / 1000).toFixed(1)}k`;
   if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
   return String(n);
 }
@@ -213,9 +216,12 @@ export const FactoryNode = memo(function FactoryNode({
   const rotationSpec = getRotationSpec(rotation);
   const canRotate = ports.inputs.length > 0 || ports.outputs.length > 0;
 
+  const inputPortSig = ports.inputs.map((p) => p.id).join(',');
+  const outputPortSig = ports.outputs.map((p) => p.id).join(',');
+
   useEffect(() => {
     updateNodeInternals(id);
-  }, [id, rotation, ports.inputs.length, ports.outputs.length, updateNodeInternals]);
+  }, [id, data.buildingId, rotation, inputPortSig, outputPortSig, updateNodeInternals]);
 
   const status: EngineNodeStatus =
     runtime?.status ?? (data.enabled ? 'IDLE' : 'HALT');
@@ -223,8 +229,14 @@ export const FactoryNode = memo(function FactoryNode({
   const faultTone = resolveFaultTone(status);
   const bufferRatio = runtime?.bufferRatio ?? 0;
   const throughput = runtime?.throughputPerMin ?? 0;
+  const isRuntimeDrivenGenerator =
+    data.buildingId === 'thermal_power_plant' ||
+    data.buildingId === 'mini_fusion_plant' ||
+    data.buildingId === 'artificial_star' ||
+    data.buildingId === 'ray_receiver';
   const powerKw =
-    runtime?.powerKw ?? buildingDef.powerKw * (data.stackCount || 1);
+    runtime?.powerKw ??
+    (isRuntimeDrivenGenerator ? 0 : buildingDef.powerKw * (data.stackCount || 1));
   const stackCount = Math.max(1, data.stackCount || 1);
 
   const buildingRecipes = useMemo(
@@ -336,11 +348,7 @@ export const FactoryNode = memo(function FactoryNode({
         icon: <RotateCw className="h-3.5 w-3.5 text-teal" />,
         shortcut: 'R',
         onSelect: () => {
-          const store = useGraphStore.getState();
-          store.pushHistorySnapshot();
-          store.updateNodeData(id, {
-            rotation: stepNodeRotation(rotation, 90),
-          });
+          tryBatchRotateNodes([id], true);
         },
       });
     }
@@ -364,12 +372,11 @@ export const FactoryNode = memo(function FactoryNode({
         icon: <Power className="h-3.5 w-3.5" />,
         shortcut: 'Space',
         onSelect: () => {
-          useGraphStore
-            .getState()
-            .updateNodeData(id, { enabled: !data.enabled });
-          toast.info(data.enabled ? '设施已停机' : '设施已启动', {
-            description: data.label,
-          });
+          if (tryUpdateNodeConfig(id, { enabled: !data.enabled })) {
+            toast.info(data.enabled ? '设施已停机' : '设施已启动', {
+              description: data.label,
+            });
+          }
         },
       });
     }
@@ -424,9 +431,10 @@ export const FactoryNode = memo(function FactoryNode({
     data.buildingId,
     data.enabled,
     data.label,
+    data.tunnelPairId,
+    data.tunnelRole,
     id,
     isVisitor,
-    rotation,
     rotationSpec.shortLabel,
     unlockedBuildings,
   ]);
@@ -496,7 +504,9 @@ export const FactoryNode = memo(function FactoryNode({
       : undefined;
   const rayReceiverHasLens = (rayReceiverLensBuf?.amount ?? 0) > 0.0001;
   const rayReceiverIsPhoton =
-    data.buildingId === 'ray_receiver' && data.receiverMode === 'photon';
+    data.buildingId === 'ray_receiver' &&
+    data.receiverMode === 'photon' &&
+    isReceiverPhotonUnlocked(unlockedTechIds);
 
   const extractorItemId: ItemId | null =
     data.buildingId === 'miner_mk1' ||
@@ -668,15 +678,15 @@ export const FactoryNode = memo(function FactoryNode({
             </div>
           </div>
           {canHandMine ? (
-            <button
-              type="button"
+            <AppButton
+              size="xs"
               onClick={(e) => {
                 e.stopPropagation();
                 if (handMineResource(res.id, 5)) {
                   setMinePulse((c) => c + 1);
                 }
               }}
-              className="nodrag nopan flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[3px] border border-strong bg-cell px-2 py-1 text-[11.5px] font-semibold text-fg-primary transition-colors hover:border-teal hover:bg-teal-soft hover:text-teal active:scale-[0.98]"
+              className="nodrag nopan w-full gap-1.5 text-[11.5px] font-semibold hover:bg-teal-soft hover:text-teal active:scale-[0.98]"
             >
               <Pickaxe className="h-3.5 w-3.5 text-teal" />
               <span>手采 +5</span>
@@ -685,7 +695,7 @@ export const FactoryNode = memo(function FactoryNode({
                   (已采 {minePulse * 5})
                 </span>
               ) : null}
-            </button>
+            </AppButton>
           ) : null}
         </div>
       );
@@ -1159,10 +1169,14 @@ export const FactoryNode = memo(function FactoryNode({
       );
     }
 
-    // 5d. Orbital Collector (md: 210px, H2 240/m + D2 40/m + built-in interstellar supply)
+    // 5d. Orbital Collector (md: 210px, H2 240/m + D2 40/m scaled by mining bonus + built-in interstellar supply)
     if (data.buildingId === 'orbital_collector') {
       const h2Stock = Math.floor(runtime?.logisticsStorage?.hydrogen ?? 0);
       const d2Stock = Math.floor(runtime?.logisticsStorage?.deuterium ?? 0);
+      const miningBonus = getMiningBonusMultiplier(unlockedTechIds);
+      const h2Rate = Math.round(240 * miningBonus);
+      const d2Rate = Math.round(40 * miningBonus);
+      const isOrbitalStarved = status === 'STARVED';
       return (
         <div className="flex w-full flex-col gap-1.5">
           <div className="flex w-full items-center gap-2">
@@ -1185,9 +1199,15 @@ export const FactoryNode = memo(function FactoryNode({
               />
             </div>
             <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-              <span className="truncate text-[10.5px] font-bold text-quantum">
-                氢 240/m · 重氢 40/m
-              </span>
+              {isOrbitalStarved ? (
+                <span className="truncate text-[10.5px] font-bold text-amber">
+                  待接入气巨轨道点
+                </span>
+              ) : (
+                <span className="truncate text-[10.5px] font-bold text-quantum tabular-nums">
+                  氢 {h2Rate}/m · 重氢 {d2Rate}/m
+                </span>
+              )}
               <div className="flex items-center gap-1 text-[10px] text-fg-secondary tabular-nums">
                 <StateTag tone="purple">星际供应</StateTag>
                 <span className="truncate font-semibold text-sky">
@@ -1515,15 +1535,16 @@ export const FactoryNode = memo(function FactoryNode({
 
     // 7. Thermal Power Plant (md: 210px)
     if (data.buildingId === 'thermal_power_plant') {
+      const isThermalFiring = powerKw > 0.5 && Boolean(fuelItem);
       return (
         <div className="flex w-full items-center gap-2">
           <div
             className={cn(
               'flex h-11 w-11 shrink-0 items-center justify-center rounded-[3px] border bg-cell',
-              fuelItem ? 'border-amber/50' : 'border-danger/50',
+              isThermalFiring ? 'border-amber/50' : 'border-danger/50',
             )}
           >
-            {fuelItem ? (
+            {isThermalFiring && fuelItem ? (
               <GameIcon
                 kind="item"
                 id={fuelItem.id}
@@ -1540,15 +1561,17 @@ export const FactoryNode = memo(function FactoryNode({
             <span
               className={cn(
                 'truncate text-[11px] font-semibold leading-tight',
-                fuelItem ? 'text-amber' : 'text-danger',
+                isThermalFiring ? 'text-amber' : 'text-danger',
               )}
             >
-              {fuelItem ? `燃烧: ${fuelItem.name}` : '待接入燃料'}
+              {isThermalFiring && fuelItem
+                ? `燃烧: ${fuelItem.name}`
+                : '待接入燃料'}
             </span>
             <span
               className={cn(
                 'text-[15.5px] font-extrabold leading-tight tabular-nums',
-                powerKw > 0 ? 'text-teal' : 'text-amber',
+                isThermalFiring ? 'text-teal' : 'text-amber',
               )}
             >
               {formatPowerKw(powerKw)}
@@ -1715,12 +1738,11 @@ export const FactoryNode = memo(function FactoryNode({
                 open={recipePickerOpen}
                 onOpenChange={setRecipePickerOpen}
                 onSelect={(r) => {
-                  useGraphStore
-                    .getState()
-                    .updateNodeData(id, { recipeId: r.id });
-                  toast.info('已切换配方', {
-                    description: `${data.label} → ${r.name}`,
-                  });
+                  if (tryUpdateNodeConfig(id, { recipeId: r.id })) {
+                    toast.info('已切换配方', {
+                      description: `${data.label} → ${r.name}`,
+                    });
+                  }
                 }}
               />
             )}
@@ -1814,14 +1836,15 @@ export const FactoryNode = memo(function FactoryNode({
       );
     }
 
-    // 11. Matrix Lab / Self-Evolution Lab — 6-Color Research Mode (xl: 272px)
+    // 11. Matrix Lab / Self-Evolution Lab — 6-Color Research Mode (xl: 256px)
     if (isMatrixLab && data.labMode === 'research') {
       const activeTech = activeTechId ? TECH_BY_ID[activeTechId] : null;
       const missingList = runtime?.missingResearchMatrices ?? [];
       const missingSet = new Set<ItemId>(missingList);
       const perStackRate = Math.round(20 * buildingDef.speedMultiplier);
       const isSyncStarved =
-        runtime?.status === 'STARVED' && missingList.length > 0;
+        (runtime?.status === 'STARVED' || runtime?.status === 'IDLE') &&
+        missingList.length > 0;
       const missingChannels = isSyncStarved
         ? RESEARCH_MATRIX_CHANNELS.filter((ch) => missingSet.has(ch.id))
         : [];
@@ -1833,7 +1856,7 @@ export const FactoryNode = memo(function FactoryNode({
             : '';
       const missingDetailTitle =
         missingChannels.length > 0
-          ? `同步缺料停机，请从左侧传送带接入：${missingChannels
+          ? `同步缺料停机，请从${rotationSpec.inputSideLabel}传送带接入：${missingChannels
               .map((ch) => `${ch.name}[${ch.handleId}]`)
               .join('、')}`
           : undefined;
@@ -1869,16 +1892,19 @@ export const FactoryNode = memo(function FactoryNode({
               const buf =
                 runtime?.inputBuffers.find((b) => b.handleId === ch.handleId) ??
                 runtime?.inputBuffers[idx];
-              const buffered = Math.floor(buf?.amount ?? 0);
+              const rawAmount = buf?.amount ?? 0;
+              const hasStock = rawAmount > 0.01;
+              const stockDisplay =
+                rawAmount >= 1 ? String(Math.floor(rawAmount)) : '<1';
               const costVal = activeTech
                 ? (activeTech.cost[ch.id as keyof typeof activeTech.cost] ?? 0)
                 : 0;
               const required = Boolean(activeTech && costVal > 0);
               const isMissing = required && missingSet.has(ch.id);
               const slotTitle = isMissing
-                ? `${ch.name} · 缺料停机（请从左侧 ${ch.handleId} 接入传送带）`
-                : buffered > 0
-                  ? `${ch.name} [${ch.handleId}] · 缓冲 ${buffered}`
+                ? `${ch.name} · 缺料停机（请从${rotationSpec.inputSideLabel} ${ch.handleId} 接入传送带）`
+                : hasStock
+                  ? `${ch.name} [${ch.handleId}] · 缓冲 ${stockDisplay}`
                   : required
                     ? `${ch.name} [${ch.handleId}] · 课题必需 · 缓冲 0`
                     : `${ch.name} [${ch.handleId}] · 当前课题无需`;
@@ -1889,7 +1915,7 @@ export const FactoryNode = memo(function FactoryNode({
                   title={slotTitle}
                   className={cn(
                     'flex flex-col items-center justify-center rounded-[2px] border py-0.5 tabular-nums',
-                    buffered > 0
+                    hasStock
                       ? 'border-teal/55 bg-teal-soft/35'
                       : isMissing
                         ? 'border-danger bg-danger-soft text-danger'
@@ -1909,7 +1935,7 @@ export const FactoryNode = memo(function FactoryNode({
                   <span
                     className={cn(
                       'text-[9px] leading-tight',
-                      buffered > 0
+                      hasStock
                         ? 'font-bold text-fg-secondary'
                         : isMissing
                           ? 'font-extrabold text-danger'
@@ -1918,7 +1944,7 @@ export const FactoryNode = memo(function FactoryNode({
                             : 'font-bold text-fg-muted',
                     )}
                   >
-                    {buffered > 0 ? buffered : isMissing ? '!' : required ? '0' : '-'}
+                    {hasStock ? stockDisplay : isMissing ? '!' : required ? '0' : '-'}
                   </span>
                 </div>
               );
@@ -2092,7 +2118,9 @@ export const FactoryNode = memo(function FactoryNode({
           <div className="flex flex-wrap gap-1.5">
             {activeRecipe.inputs.map((slot, idx) => {
               const item = ITEMS_BY_ID[slot.itemId];
-              const buf = runtime?.inputBuffers[idx];
+              const buf =
+                runtime?.inputBuffers.find((b) => b.handleId === `in-${idx}`) ??
+                runtime?.inputBuffers[idx];
               const hasStock = (buf?.amount ?? 0) > 0.05;
               const needRate = (slot.amount * rateScale).toFixed(0);
               return (
@@ -2225,12 +2253,13 @@ export const FactoryNode = memo(function FactoryNode({
         </div>
       </AppContextMenu>
 
-      {data.buildingId === 'storage_mk1' ||
-      data.buildingId === 'storage_mk2' ||
-      data.buildingId === 'fluid_tank' ||
-      data.buildingId === 'planetary_logistics_station' ||
-      data.buildingId === 'interstellar_logistics_station' ||
-      data.buildingId === 'orbital_collector' ? (
+      {storageTransferOpen &&
+      (data.buildingId === 'storage_mk1' ||
+        data.buildingId === 'storage_mk2' ||
+        data.buildingId === 'fluid_tank' ||
+        data.buildingId === 'planetary_logistics_station' ||
+        data.buildingId === 'interstellar_logistics_station' ||
+        data.buildingId === 'orbital_collector') ? (
         <StorageTransferDialog
           open={storageTransferOpen}
           onOpenChange={setStorageTransferOpen}

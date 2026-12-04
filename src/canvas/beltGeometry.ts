@@ -3,7 +3,12 @@ import {
   Position,
   type InternalNode,
 } from '@xyflow/react';
-import type { NodeRotation } from '@/types';
+import { getNodePorts } from '@/data/ports';
+import type { FactoryNodeData, NodeRotation } from '@/types';
+import { getRotationSpec, normalizeNodeRotation } from './rotation';
+
+export const BELT_EDGE_BORDER_RADIUS = 4;
+export const BELT_EDGE_OFFSET = 18;
 
 export interface Point2D {
   x: number;
@@ -46,8 +51,8 @@ export function buildSmoothStepGeometry(
     targetX: end.x,
     targetY: end.y,
     targetPosition: end.position,
-    borderRadius: 0,
-    offset: 18,
+    borderRadius: BELT_EDGE_BORDER_RADIUS,
+    offset: BELT_EDGE_OFFSET,
   });
 
   const points: Point2D[] = [];
@@ -119,13 +124,76 @@ export function sampleGeometryAtDistance(
   return { x: points[0].x, y: points[0].y, angle: 0 };
 }
 
+function getJunctionSidePosition(
+  rotation: NodeRotation,
+  handleId?: string | null,
+  kind: 'source' | 'target' = 'target',
+): Position {
+  const spec = getRotationSpec(rotation);
+  if (kind === 'source' || handleId === 'out-0') {
+    return spec.outputPosition;
+  }
+  if (handleId === 'in-1') {
+    switch (rotation) {
+      case 90:
+        return Position.Right;
+      case 180:
+        return Position.Bottom;
+      case 270:
+        return Position.Left;
+      case 0:
+      default:
+        return Position.Top;
+    }
+  }
+  if (handleId === 'in-2') {
+    switch (rotation) {
+      case 90:
+        return Position.Left;
+      case 180:
+        return Position.Top;
+      case 270:
+        return Position.Right;
+      case 0:
+      default:
+        return Position.Bottom;
+    }
+  }
+  return spec.inputPosition;
+}
+
+function positionOnBoxEdge(
+  absX: number,
+  absY: number,
+  width: number,
+  height: number,
+  pos: Position,
+  offsetRatio: number,
+): ResolvedHandle {
+  switch (pos) {
+    case Position.Top:
+      return { x: absX + width * offsetRatio, y: absY, position: pos };
+    case Position.Right:
+      return { x: absX + width, y: absY + height * offsetRatio, position: pos };
+    case Position.Bottom:
+      return { x: absX + width * offsetRatio, y: absY + height, position: pos };
+    case Position.Left:
+    default:
+      return { x: absX, y: absY + height * offsetRatio, position: pos };
+  }
+}
+
 export function resolveHandlePosition(
   nodeInternal: InternalNode,
   kind: 'source' | 'target',
   handleId?: string | null,
 ): ResolvedHandle {
   const abs = nodeInternal.internals.positionAbsolute;
-  const fallbackPosition = kind === 'source' ? Position.Right : Position.Left;
+  const nodeData = nodeInternal.data as FactoryNodeData | undefined;
+  const rotation = normalizeNodeRotation(nodeData?.rotation);
+  const rotSpec = getRotationSpec(rotation);
+  const fallbackPosition =
+    kind === 'source' ? rotSpec.outputPosition : rotSpec.inputPosition;
   const list = nodeInternal.internals.handleBounds?.[kind];
   if (list && list.length > 0) {
     const matched =
@@ -146,13 +214,37 @@ export function resolveHandlePosition(
     }
   }
 
+  if (nodeData?.buildingId === 'belt_junction') {
+    const width = nodeInternal.measured?.width ?? 20;
+    const height = nodeInternal.measured?.height ?? 20;
+    const pos = getJunctionSidePosition(rotation, handleId, kind);
+    return positionOnBoxEdge(abs.x, abs.y, width, height, pos, 0.5);
+  }
+
   const width = nodeInternal.measured?.width ?? 220;
   const height = nodeInternal.measured?.height ?? 110;
-  return {
-    x: kind === 'source' ? abs.x + width : abs.x,
-    y: abs.y + height / 2,
-    position: fallbackPosition,
-  };
+  let offsetRatio = 0.5;
+  if (nodeData?.buildingId) {
+    const ports = getNodePorts(nodeData);
+    const portList = kind === 'source' ? ports.outputs : ports.inputs;
+    if (portList.length > 1) {
+      const idx = handleId
+        ? Math.max(
+            0,
+            portList.findIndex((p) => p.id === handleId),
+          )
+        : 0;
+      offsetRatio = (idx + 1) / (portList.length + 1);
+    }
+  }
+  return positionOnBoxEdge(
+    abs.x,
+    abs.y,
+    width,
+    height,
+    fallbackPosition,
+    offsetRatio,
+  );
 }
 
 export interface PolylineProjection {

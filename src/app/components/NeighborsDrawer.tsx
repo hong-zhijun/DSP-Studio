@@ -236,6 +236,8 @@ export function NeighborsDrawer({ open, onOpenChange }: NeighborsDrawerProps) {
                   const redRate = item.summary.redRate ?? 0;
                   const yellowRate = item.summary.yellowRate ?? 0;
                   const purpleRate = item.summary.purpleRate ?? 0;
+                  const greenRate = item.summary.greenRate ?? 0;
+                  const whiteRate = item.summary.whiteRate ?? 0;
                   const techUnlocked = item.summary.techUnlocked ?? 1;
                   const nodeCount = item.summary.nodeCount ?? 0;
                   const hasShell = structurePoints > 0 || cellSails > 0;
@@ -281,7 +283,7 @@ export function NeighborsDrawer({ open, onOpenChange }: NeighborsDrawerProps) {
                           tone={hasShell ? 'purple' : 'orange'}
                         />
                         <KvRow
-                          label="四色矩阵 /m"
+                          label="六色矩阵 /m"
                           value={
                             <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
                               <span className="inline-flex items-center gap-0.5 text-sky">
@@ -326,6 +328,30 @@ export function NeighborsDrawer({ open, onOpenChange }: NeighborsDrawerProps) {
                                     fallbackTone="purple"
                                   />
                                   {purpleRate.toFixed(0)}
+                                </span>
+                              ) : null}
+                              {greenRate > 0 ? (
+                                <span className="inline-flex items-center gap-0.5 text-teal">
+                                  <GameIcon
+                                    kind="item"
+                                    id="gravity_matrix"
+                                    size={11}
+                                    fallbackCode="G"
+                                    fallbackTone="teal"
+                                  />
+                                  {greenRate.toFixed(0)}
+                                </span>
+                              ) : null}
+                              {whiteRate > 0 ? (
+                                <span className="inline-flex items-center gap-0.5 text-fg-primary">
+                                  <GameIcon
+                                    kind="item"
+                                    id="universe_matrix"
+                                    size={11}
+                                    fallbackCode="W"
+                                    fallbackTone="blue"
+                                  />
+                                  {whiteRate.toFixed(0)}
                                 </span>
                               ) : null}
                             </span>
