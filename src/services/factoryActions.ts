@@ -1,6 +1,6 @@
 import { toast } from '@/components/ui';
 import { BUILDINGS_BY_ID, type BuildingId } from '@/data/buildings';
-import { EMERGENCY_SUPPLY_MATERIALS, ITEMS_BY_ID, type BuildingMaterialId } from '@/data/items';
+import { ITEMS_BY_ID, type BuildingMaterialId } from '@/data/items';
 import { getMaxStackCount, getRequiredTechForBuilding, getUnlockedBuildings, type TechId } from '@/data/techTree';
 import { fetchNeighborSave, uploadMySave } from '@/services/api/savesApi';
 import { engineClient } from '@/services/engineClient';
@@ -64,7 +64,7 @@ export function tryPlaceBuilding(
   const afford = canAffordMaterialCost(runtimeGlobal.materials, def.buildCost, 1);
   if (!afford.ok) {
     toast.warning('工程建材不足', {
-      description: `缺少：${formatMissingMaterials(afford.missing)}（可通过着陆舱应急补给或回收产线建材）`,
+      description: `缺少：${formatMissingMaterials(afford.missing)}（请将产线建材接入着陆舱/储物仓补充，或拆除闲置设施退料）`,
     });
     return false;
   }
@@ -202,17 +202,6 @@ export function clearBoardWithRefund(): void {
   if (useAuthStore.getState().visitorMode.active) return;
   const refund = useGraphStore.getState().clearActiveBoard();
   applyMaterialDelta(refund);
-}
-
-export function triggerEmergencySupply(): void {
-  if (useAuthStore.getState().visitorMode.active) {
-    toast.warning('只读观摩模式不可领取补给');
-    return;
-  }
-  applyMaterialDelta(EMERGENCY_SUPPLY_MATERIALS);
-  toast.success('已空投应急工程建材包', {
-    description: '铁块+40、铜块+30、石材+20、齿轮/磁线圈/电路板各+15',
-  });
 }
 
 export function selectActiveTech(techId: TechId | null): void {

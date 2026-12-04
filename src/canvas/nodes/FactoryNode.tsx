@@ -529,7 +529,7 @@ export const FactoryNode = memo(function FactoryNode({
       return (
         <div className="flex w-full flex-col gap-1">
           <KvRow label="核心发电" value="+2.00 MW" tone="teal" />
-          <KvRow label="建材回收" value="2 路入库 · 选中可空投" tone="blue" />
+          <KvRow label="建材回收" value="2 路自动入库" tone="blue" />
         </div>
       );
     }

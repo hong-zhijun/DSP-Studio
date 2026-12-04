@@ -1,4 +1,4 @@
-import { Gift, Warehouse } from 'lucide-react';
+import { Warehouse } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
   AppButton,
@@ -16,8 +16,7 @@ import {
   type ItemId,
 } from '@/data/items';
 import { cn } from '@/lib/cn';
-import { triggerEmergencySupply } from '@/services/factoryActions';
-import { useAuthStore, useRuntimeStore } from '@/stores';
+import { useRuntimeStore } from '@/stores';
 
 export interface WarehouseDialogProps {
   open: boolean;
@@ -83,7 +82,6 @@ export function WarehouseDialog({ open, onOpenChange }: WarehouseDialogProps) {
 
   const materials = useRuntimeStore((s) => s.global.materials);
   const nodesById = useRuntimeStore((s) => s.nodesById);
-  const isVisitor = useAuthStore((s) => s.visitorMode.active);
 
   const stockByItem = useMemo(() => {
     const map = {} as Record<ItemId, ItemStockInfo>;
@@ -172,16 +170,6 @@ export function WarehouseDialog({ open, onOpenChange }: WarehouseDialogProps) {
             </span>
           </div>
           <div className="flex items-center gap-2">
-            {!isVisitor ? (
-              <AppButton
-                size="sm"
-                variant="primary"
-                onClick={triggerEmergencySupply}
-              >
-                <Gift className="h-3.5 w-3.5" />
-                <span>[空投应急建材包]</span>
-              </AppButton>
-            ) : null}
             <AppButton size="sm" onClick={() => onOpenChange(false)}>
               关闭
             </AppButton>

@@ -74,7 +74,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'none',
     accent: 'teal',
     buildCost: {},
-    description: '母星核心基地：提供 +2.00 MW 起步电力，双入口自动回收建材入库，并提供应急建材补给。',
+    description: '母星核心基地：提供 +2.00 MW 起步电力，双入口自动回收工程建材入库。',
   },
 
   // 01 // 采集

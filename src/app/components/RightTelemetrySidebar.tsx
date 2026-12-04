@@ -1,7 +1,6 @@
 import {
   AlertTriangle,
   Copy,
-  Gift,
   PackageOpen,
   RotateCw,
   Trash2,
@@ -41,7 +40,6 @@ import {
 } from '@/data/techTree';
 import {
   demolishNodeWithRefund,
-  triggerEmergencySupply,
   tryChangeNodeStackCount,
   tryDuplicateNode,
 } from '@/services/factoryActions';
@@ -403,25 +401,15 @@ function SelectedNodeInspector({
         </div>
       ) : null}
 
-      {/* Landing Pod Emergency Supply */}
+      {/* Landing Pod Material Recycling Info */}
       {data.buildingId === 'landing_pod' ? (
-        <div className="space-y-1.5 rounded-[3px] border border-teal/40 bg-teal-soft p-2">
+        <div className="space-y-1 rounded-[3px] border border-teal/40 bg-teal-soft p-2">
           <div className="text-[10.5px] font-semibold text-teal">
-            着陆舱应急保障
+            着陆舱建材回收
           </div>
           <p className="text-[10.5px] leading-relaxed text-fg-secondary">
-            将铁块、铜块、石材、齿轮、磁线圈或电路板连入左端口即可持续补充工程建材。若耗尽建材导致卡关，可随时空投应急包：
+            将铁块、铜块、石材、齿轮、磁线圈或电路板连入着陆舱入口，即可持续自动补充工程建材库。
           </p>
-          <AppButton
-            size="xs"
-            variant="primary"
-            disabled={isVisitor}
-            onClick={triggerEmergencySupply}
-            className="w-full"
-          >
-            <Gift className="h-3.5 w-3.5" />
-            <span>[空投应急建材补给包]</span>
-          </AppButton>
         </div>
       ) : null}
 

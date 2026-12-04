@@ -82,6 +82,7 @@ export const usePreferencesStore = create<PreferencesState>()(
       onRehydrateStorage: () => (state) => {
         if (state) {
           state.resolvedTheme = resolveThemeMode(state.theme);
+          state.simulationSpeed = 1;
         }
       },
     },

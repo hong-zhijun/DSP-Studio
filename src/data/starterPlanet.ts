@@ -4,20 +4,20 @@ import type { CanvasBoard, EngineeringEdgeData, FactoryNodeData } from '@/types'
 
 export const STARTER_BOARD_ID = 'board-mediterranean';
 
-export const STARTER_DEFAULT_VIEWPORT: Viewport = { x: 20, y: 20, zoom: 0.68 };
+export const STARTER_DEFAULT_VIEWPORT: Viewport = { x: 40, y: 25, zoom: 0.25 };
 
 /**
  * Maximum rendered dimensions of FactoryNode (wide_complex = 266px, tower height = 150px).
- * Used to guarantee generous construction corridors (>= 320px horizontal / >= 185px vertical)
+ * Used to guarantee expansive factory plains (>= 680px horizontal / >= 440px vertical)
  * between every pair of terrain node bounding boxes.
  */
 export const TERRAIN_NODE_BOX_WIDTH = 266;
 export const TERRAIN_NODE_BOX_HEIGHT = 150;
-export const MIN_TERRAIN_GAP_X = 320;
-export const MIN_TERRAIN_GAP_Y = 185;
+export const MIN_TERRAIN_GAP_X = 680;
+export const MIN_TERRAIN_GAP_Y = 440;
 
-const MIN_ORIGIN_DX = TERRAIN_NODE_BOX_WIDTH + MIN_TERRAIN_GAP_X; // 586px
-const MIN_ORIGIN_DY = TERRAIN_NODE_BOX_HEIGHT + MIN_TERRAIN_GAP_Y; // 335px
+const MIN_ORIGIN_DX = TERRAIN_NODE_BOX_WIDTH + MIN_TERRAIN_GAP_X; // 946px
+const MIN_ORIGIN_DY = TERRAIN_NODE_BOX_HEIGHT + MIN_TERRAIN_GAP_Y; // 590px
 
 export function isFixedTerrainBuilding(buildingId: BuildingId): boolean {
   return buildingId === 'ore_vein' || buildingId === 'landing_pod';
@@ -44,20 +44,16 @@ interface TerrainNodeBlueprint {
 }
 
 /**
- * Natural 2D planetary exploration layout around central Icarus Landing Pod:
- * - Central basin: Icarus Landing Pod
- * - Near-west ridges: starter iron #01 & copper #01 with wide eastern build corridors
- * - North foothills: stone #01 & coal #01
- * - Mid-east plateau & south valley: secondary iron #02 & copper #02
- * - Southwest coast bay: water #01
- * - Southeast basin: crude oil #01 & #02
+ * Wide planetary frontier layout (~4600×3200) around central Icarus Landing Pod:
+ * Leaves 1000~2000px open plains between resource clusters so players can lay out
+ * full smelting arrays, bus corridors, and multi-stage assembly blocks comfortably.
  */
 const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   {
     id: 'pod-icarus',
-    anchor: { x: 860, y: 470 },
-    jitterX: 20,
-    jitterY: 15,
+    anchor: { x: 2100, y: 1450 },
+    jitterX: 60,
+    jitterY: 50,
     data: {
       buildingId: 'landing_pod',
       label: '伊卡洛斯着陆舱',
@@ -68,9 +64,9 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: 'vein-iron-01',
-    anchor: { x: 100, y: 140 },
-    jitterX: 20,
-    jitterY: 15,
+    anchor: { x: 260, y: 360 },
+    jitterX: 80,
+    jitterY: 60,
     data: {
       buildingId: 'ore_vein',
       label: '富铁矿簇 #01',
@@ -82,9 +78,9 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: 'vein-copper-01',
-    anchor: { x: 220, y: 590 },
-    jitterX: 20,
-    jitterY: 15,
+    anchor: { x: 340, y: 1780 },
+    jitterX: 80,
+    jitterY: 60,
     data: {
       buildingId: 'ore_vein',
       label: '红铜矿簇 #01',
@@ -96,9 +92,9 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: 'vein-stone-01',
-    anchor: { x: 740, y: 60 },
-    jitterX: 20,
-    jitterY: 15,
+    anchor: { x: 1820, y: 180 },
+    jitterX: 80,
+    jitterY: 60,
     data: {
       buildingId: 'ore_vein',
       label: '灰岩石矿簇 #01',
@@ -110,9 +106,9 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: 'vein-coal-01',
-    anchor: { x: 1480, y: 160 },
-    jitterX: 20,
-    jitterY: 15,
+    anchor: { x: 3680, y: 320 },
+    jitterX: 80,
+    jitterY: 60,
     data: {
       buildingId: 'ore_vein',
       label: '黑煤矿簇 #01',
@@ -124,9 +120,9 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: 'vein-iron-02',
-    anchor: { x: 1560, y: 550 },
-    jitterX: 20,
-    jitterY: 15,
+    anchor: { x: 4160, y: 1520 },
+    jitterX: 80,
+    jitterY: 60,
     data: {
       buildingId: 'ore_vein',
       label: '富铁矿簇 #02',
@@ -138,9 +134,9 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: 'vein-copper-02',
-    anchor: { x: 820, y: 940 },
-    jitterX: 20,
-    jitterY: 15,
+    anchor: { x: 2040, y: 2780 },
+    jitterX: 80,
+    jitterY: 60,
     data: {
       buildingId: 'ore_vein',
       label: '红铜矿簇 #02',
@@ -152,9 +148,9 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: 'vein-water-01',
-    anchor: { x: 80, y: 1040 },
-    jitterX: 20,
-    jitterY: 15,
+    anchor: { x: 220, y: 2920 },
+    jitterX: 80,
+    jitterY: 60,
     data: {
       buildingId: 'ore_vein',
       label: '海岸水源 #01',
@@ -166,9 +162,9 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: 'vein-oil-01',
-    anchor: { x: 1440, y: 980 },
-    jitterX: 20,
-    jitterY: 15,
+    anchor: { x: 3560, y: 2480 },
+    jitterX: 80,
+    jitterY: 60,
     data: {
       buildingId: 'ore_vein',
       label: '原油渗出点 #01',
@@ -181,9 +177,9 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: 'vein-oil-02',
-    anchor: { x: 1180, y: 1360 },
-    jitterX: 20,
-    jitterY: 15,
+    anchor: { x: 4520, y: 3120 },
+    jitterX: 80,
+    jitterY: 60,
     data: {
       buildingId: 'ore_vein',
       label: '原油渗出点 #02',
@@ -307,9 +303,9 @@ export function createExpansionPlanetGraph(
   const expansionBlueprints: TerrainNodeBlueprint[] = [
     {
       id: `${boardId}-vein-iron-01`,
-      anchor: { x: 140, y: 150 },
-      jitterX: 25,
-      jitterY: 20,
+      anchor: { x: 260, y: 320 },
+      jitterX: 90,
+      jitterY: 70,
       data: {
         buildingId: 'ore_vein',
         label: '富铁矿簇 #01',
@@ -321,9 +317,9 @@ export function createExpansionPlanetGraph(
     },
     {
       id: `${boardId}-vein-copper-01`,
-      anchor: { x: 820, y: 110 },
-      jitterX: 25,
-      jitterY: 20,
+      anchor: { x: 2080, y: 240 },
+      jitterX: 90,
+      jitterY: 70,
       data: {
         buildingId: 'ore_vein',
         label: '红铜矿簇 #01',
@@ -335,9 +331,9 @@ export function createExpansionPlanetGraph(
     },
     {
       id: `${boardId}-vein-stone-01`,
-      anchor: { x: 240, y: 560 },
-      jitterX: 25,
-      jitterY: 20,
+      anchor: { x: 420, y: 1580 },
+      jitterX: 90,
+      jitterY: 70,
       data: {
         buildingId: 'ore_vein',
         label: '灰岩石矿簇 #01',
@@ -349,9 +345,9 @@ export function createExpansionPlanetGraph(
     },
     {
       id: `${boardId}-vein-coal-01`,
-      anchor: { x: 940, y: 520 },
-      jitterX: 25,
-      jitterY: 20,
+      anchor: { x: 2240, y: 1480 },
+      jitterX: 90,
+      jitterY: 70,
       data: {
         buildingId: 'ore_vein',
         label: '黑煤矿簇 #01',
@@ -363,9 +359,9 @@ export function createExpansionPlanetGraph(
     },
     {
       id: `${boardId}-vein-iron-02`,
-      anchor: { x: 1560, y: 260 },
-      jitterX: 25,
-      jitterY: 20,
+      anchor: { x: 4120, y: 540 },
+      jitterX: 90,
+      jitterY: 70,
       data: {
         buildingId: 'ore_vein',
         label: '富铁矿簇 #02',
@@ -377,9 +373,9 @@ export function createExpansionPlanetGraph(
     },
     {
       id: `${boardId}-vein-water-01`,
-      anchor: { x: 120, y: 970 },
-      jitterX: 25,
-      jitterY: 20,
+      anchor: { x: 280, y: 2820 },
+      jitterX: 90,
+      jitterY: 70,
       data: {
         buildingId: 'ore_vein',
         label: '海岸水源 #01',
@@ -391,9 +387,9 @@ export function createExpansionPlanetGraph(
     },
     {
       id: `${boardId}-vein-oil-01`,
-      anchor: { x: 1460, y: 840 },
-      jitterX: 25,
-      jitterY: 20,
+      anchor: { x: 3860, y: 2560 },
+      jitterX: 90,
+      jitterY: 70,
       data: {
         buildingId: 'ore_vein',
         label: '原油渗出点 #01',

@@ -291,15 +291,6 @@ export const STARTER_MATERIALS: MaterialPool = {
   circuit_board: 30,
 };
 
-export const EMERGENCY_SUPPLY_MATERIALS: MaterialPool = {
-  iron_ingot: 40,
-  copper_ingot: 30,
-  stone_brick: 20,
-  gear: 15,
-  magnetic_coil: 15,
-  circuit_board: 15,
-};
-
 export const THERMAL_FUEL_IDS: ItemId[] = [
   'coal_ore',
   'energetic_graphite',

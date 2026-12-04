@@ -3,6 +3,7 @@ import { toast } from '@/components/ui';
 import { fetchMySave, uploadMySave } from '@/services/api/savesApi';
 import { engineClient } from '@/services/engineClient';
 import {
+  clearWorkspaceFromIndexedDB,
   createDebouncedSaver,
   createSaveEnvelope,
   loadWorkspaceFromIndexedDB,
@@ -71,13 +72,15 @@ export function useEngineSync(): void {
       }
     });
 
-    // Hydrate workspace: Cloud (/api/saves/me) -> IndexedDB -> Fresh Starter Planet
+    // Hydrate workspace: Cloud (/api/saves/me) -> (Offline only: IndexedDB) -> Fresh Starter Planet
     void (async () => {
-      const speed = usePreferencesStore.getState().simulationSpeed;
+      const speed = 1;
       let loadedFromCloud = false;
+      let cloudReachable = false;
 
       try {
         const cloudRecord = await fetchMySave();
+        cloudReachable = true;
         if (cloudRecord && cloudRecord.envelope) {
           const parsed = migrateAndValidateEnvelope(cloudRecord.envelope);
           if (parsed.ok) {
@@ -112,20 +115,11 @@ export function useEngineSync(): void {
 
       if (!loadedFromCloud) {
         try {
-          const stored = await loadWorkspaceFromIndexedDB();
-          if (stored && stored.ok) {
-            useGraphStore.getState().hydrateFromSave(stored.envelope.payload, {
-              createdAt: stored.envelope.createdAt,
-              updatedAt: stored.envelope.updatedAt,
-            });
-            engineClient.send({
-              type: 'INIT_SNAPSHOT',
-              snapshot: useGraphStore.getState().toEngineSnapshot(),
-              engineState: stored.envelope.payload.engineState,
-              speed,
-              nowMs: Date.now(),
-            });
-          } else {
+          // If the server explicitly responded with { save: null } (e.g. new account or
+          // DB reset migration), clear stale local IndexedDB and regenerate a fresh planet
+          // instead of re-uploading an outdated local cache back to the server.
+          if (cloudReachable) {
+            await clearWorkspaceFromIndexedDB().catch(() => undefined);
             useGraphStore.getState().resetStarterPlanet();
             engineClient.send({
               type: 'INIT_SNAPSHOT',
@@ -133,13 +127,39 @@ export function useEngineSync(): void {
               speed,
               nowMs: Date.now(),
             });
+          } else {
+            const stored = await loadWorkspaceFromIndexedDB();
+            if (stored && stored.ok) {
+              useGraphStore.getState().hydrateFromSave(stored.envelope.payload, {
+                createdAt: stored.envelope.createdAt,
+                updatedAt: stored.envelope.updatedAt,
+              });
+              engineClient.send({
+                type: 'INIT_SNAPSHOT',
+                snapshot: useGraphStore.getState().toEngineSnapshot(),
+                engineState: stored.envelope.payload.engineState,
+                speed,
+                nowMs: Date.now(),
+              });
+            } else {
+              useGraphStore.getState().resetStarterPlanet();
+              engineClient.send({
+                type: 'INIT_SNAPSHOT',
+                snapshot: useGraphStore.getState().toEngineSnapshot(),
+                speed,
+                nowMs: Date.now(),
+              });
+            }
           }
 
-          // New account without cloud save -> upload initial starter planet snapshot once
+          // New or reset account without cloud save -> persist & upload fresh starter planet snapshot
           const graphState = useGraphStore.getState();
           const engineState = await engineClient.requestSavePayload(1000);
           const payload = graphState.toSavePayload(engineState ?? undefined);
           const envelope = createSaveEnvelope(payload, graphState.createdAt);
+          await saveWorkspaceToIndexedDB(payload, graphState.createdAt).catch(
+            () => undefined,
+          );
           const summary = computeSaveSummary(
             graphState.boards,
             graphState.graphs,

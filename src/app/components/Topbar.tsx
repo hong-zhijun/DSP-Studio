@@ -10,8 +10,6 @@ import {
   MoreHorizontal,
   PanelLeft,
   PanelRight,
-  Pause,
-  Play,
   Plus,
   RotateCcw,
   Sun,
@@ -24,10 +22,8 @@ import {
 import {
   AppButton,
   AppDropdownMenu,
-  AppPopover,
   GameIcon,
   IconButton,
-  KvRow,
   StateTag,
   toast,
   useConfirm,
@@ -47,7 +43,6 @@ import {
   usePreferencesStore,
   useRuntimeStore,
 } from '@/stores';
-import type { SimulationSpeed } from '@/types';
 
 export interface TopbarProps {
   onOpenStorage: () => void;
@@ -55,13 +50,6 @@ export interface TopbarProps {
   onOpenTechTree: () => void;
   onOpenNeighbors: () => void;
 }
-
-const SPEED_OPTIONS: Array<{ value: SimulationSpeed; label: string }> = [
-  { value: 0, label: '0× 暂停' },
-  { value: 1, label: '1× 正常' },
-  { value: 2, label: '2× 加速' },
-  { value: 4, label: '4× 极速' },
-];
 
 function formatMw(kw: number): string {
   return (kw / 1000).toFixed(2);
@@ -86,8 +74,6 @@ export function Topbar({
   const rightSidebarOpen = usePreferencesStore((s) => s.rightSidebarOpen);
   const toggleLeftSidebar = usePreferencesStore((s) => s.toggleLeftSidebar);
   const toggleRightSidebar = usePreferencesStore((s) => s.toggleRightSidebar);
-  const simulationSpeed = usePreferencesStore((s) => s.simulationSpeed);
-  const setSimulationSpeed = usePreferencesStore((s) => s.setSimulationSpeed);
 
   const boards = useGraphStore((s) => s.boards);
   const activeBoardId = useGraphStore((s) => s.activeBoardId);
@@ -97,7 +83,6 @@ export function Topbar({
 
   const workerConnected = useRuntimeStore((s) => s.workerConnected);
   const tickRateHz = useRuntimeStore((s) => s.tickRateHz);
-  const lastTickDurationMs = useRuntimeStore((s) => s.lastTickDurationMs);
   const global = useRuntimeStore((s) => s.global);
 
   const isVisitor = visitorMode.active;
@@ -219,7 +204,7 @@ export function Topbar({
                   engineClient.send({
                     type: 'INIT_SNAPSHOT',
                     snapshot: useGraphStore.getState().toEngineSnapshot(),
-                    speed: usePreferencesStore.getState().simulationSpeed,
+                    speed: 1,
                     nowMs: Date.now(),
                   });
                   toast.info('已重置为初始地中海母星');
@@ -453,56 +438,6 @@ export function Topbar({
             <Globe className="h-3 w-3 text-sky" />
             <span className="hidden sm:inline">[星系邻居]</span>
           </AppButton>
-
-          {/* Speed Control Popover */}
-          <AppPopover
-            title="SIMULATION CLOCK // 仿真倍速控制"
-            trigger={
-              <AppButton
-                size="xs"
-                variant={simulationSpeed === 0 ? 'danger' : 'default'}
-                className="min-w-[58px] tabular-nums"
-              >
-                {simulationSpeed === 0 ? (
-                  <Pause className="h-3 w-3" />
-                ) : (
-                  <Play className="h-3 w-3 text-teal" />
-                )}
-                <span>
-                  {simulationSpeed === 0 ? 'PAUSE' : `${simulationSpeed}×`}
-                </span>
-              </AppButton>
-            }
-          >
-            <div className="space-y-2.5">
-              <div className="grid grid-cols-2 gap-1.5">
-                {SPEED_OPTIONS.map((opt) => (
-                  <AppButton
-                    key={opt.value}
-                    size="xs"
-                    active={simulationSpeed === opt.value}
-                    onClick={() => {
-                      setSimulationSpeed(opt.value);
-                      toast.info(`仿真时钟切换为 ${opt.label}`);
-                    }}
-                  >
-                    {opt.label}
-                  </AppButton>
-                ))}
-              </div>
-              <div className="space-y-1 border-t border-subtle pt-2">
-                <KvRow
-                  label="Worker 帧率"
-                  value={`${tickRateHz.toFixed(1)} Hz`}
-                  tone="teal"
-                />
-                <KvRow
-                  label="Tick 耗时"
-                  value={`${lastTickDurationMs.toFixed(2)} ms`}
-                />
-              </div>
-            </div>
-          </AppPopover>
 
           {/* Cloud Sync Button */}
           <IconButton

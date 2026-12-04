@@ -1,8 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 
 export const DEFAULT_DB_PATH = './data/dsp.db';
+
+const MIGRATIONS_DIR = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  './migrations',
+);
 
 export function resolveDbPath(inputPath?: string): string {
   const raw = inputPath ?? process.env.DB_PATH ?? DEFAULT_DB_PATH;
@@ -33,6 +39,55 @@ export function createDatabase(inputPath?: string): DatabaseSync {
   return db;
 }
 
+export function runMigrations(db: DatabaseSync): string[] {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      id TEXT PRIMARY KEY,
+      applied_at INTEGER NOT NULL
+    );
+  `);
+
+  if (!fs.existsSync(MIGRATIONS_DIR)) {
+    return [];
+  }
+
+  const files = fs
+    .readdirSync(MIGRATIONS_DIR)
+    .filter((file) => file.endsWith('.sql'))
+    .sort((a, b) => a.localeCompare(b));
+
+  const appliedRows = db
+    .prepare('SELECT id FROM schema_migrations')
+    .all() as Array<{ id: string }>;
+  const appliedSet = new Set(appliedRows.map((row) => row.id));
+
+  const insertMigration = db.prepare(
+    'INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)',
+  );
+
+  const newlyApplied: string[] = [];
+
+  for (const file of files) {
+    if (appliedSet.has(file)) continue;
+
+    const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8').trim();
+    db.exec('BEGIN');
+    try {
+      if (sql.length > 0) {
+        db.exec(sql);
+      }
+      insertMigration.run(file, Date.now());
+      db.exec('COMMIT');
+      newlyApplied.push(file);
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  return newlyApplied;
+}
+
 export function initSchema(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
@@ -60,4 +115,6 @@ export function initSchema(db: DatabaseSync): void {
       updated_at INTEGER NOT NULL
     );
   `);
+
+  runMigrations(db);
 }
