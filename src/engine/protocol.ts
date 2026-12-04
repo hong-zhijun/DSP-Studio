@@ -260,6 +260,7 @@ export type EngineCommand =
       engineState?: EngineStateSnapshot;
       speed?: number;
       nowMs?: number;
+      epoch?: number;
     }
   | {
       type: 'PATCH_GRAPH';
@@ -267,6 +268,8 @@ export type EngineCommand =
       boards?: EngineBoardDescriptor[];
       nodes: EngineNodeDescriptor[];
       edges: EngineEdgeDescriptor[];
+      epoch?: number;
+      refundRemovedNodes?: boolean;
     }
   | {
       type: 'SET_SPEED';
@@ -359,15 +362,18 @@ export type EngineEvent =
   | {
       type: 'TICK_TELEMETRY';
       telemetry: EngineTelemetrySnapshot;
+      epoch?: number;
     }
   | {
       type: 'TECH_UNLOCKED';
       notice: TechUnlockedNotice;
+      epoch?: number;
     }
   | {
       type: 'SAVE_PAYLOAD_READY';
       requestId: string;
       payload: EngineStateSnapshot;
+      epoch?: number;
     }
   | {
       type: 'PONG';

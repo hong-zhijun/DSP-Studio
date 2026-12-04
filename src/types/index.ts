@@ -19,6 +19,19 @@ export type ExchangerMode = 'charge' | 'discharge' | 'standby';
 export type ReceiverMode = 'power' | 'photon';
 export type PlanetKind = 'terrestrial' | 'gas_giant';
 
+export type PortKind =
+  | 'vein'
+  | 'vein_solid'
+  | 'vein_water'
+  | 'vein_oil'
+  | 'vein_orbital'
+  | 'underground'
+  | 'item'
+  | 'fluid'
+  | 'fuel'
+  | 'material'
+  | 'any';
+
 export interface LogisticsSlotConfig {
   itemId: ItemId | null;
   localMode: LogisticsMode;
@@ -32,6 +45,7 @@ export interface BlueprintPortMapping {
   internalNodeId: string;
   internalHandleId: string;
   itemId?: ItemId;
+  kind?: PortKind;
 }
 
 export interface BlueprintInternalNode {
@@ -48,6 +62,8 @@ export interface BlueprintInternalEdge {
   targetHandle?: string | null;
   beltTier: BeltTier;
   isUnderground?: boolean;
+  billedSegments?: number;
+  paidCost?: MaterialCost;
 }
 
 export interface BlueprintModuleSpec {

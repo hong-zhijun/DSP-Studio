@@ -48,9 +48,12 @@ import {
 import { fetchNeighborSave, uploadMySave } from '@/services/api/savesApi';
 import { engineClient } from '@/services/engineClient';
 import {
+  clearWorkspaceFromIndexedDB,
   createSaveEnvelope,
+  downloadSaveEnvelopeJson,
   migrateAndValidateEnvelope,
   saveWorkspaceToIndexedDB,
+  type WorkspaceSavePayload,
 } from '@/services/persistence';
 import {
   canAffordMaterialCost,
@@ -1904,4 +1907,148 @@ export function tryBatchUpgradeSelectedBuildings(): number {
     },
   );
   return upgradedCount;
+}
+
+export function tryUpdateNodeConfig(
+  nodeId: string,
+  patch: Partial<FactoryNodeData>,
+): boolean {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止修改节点配置');
+    return false;
+  }
+  useGraphStore.getState().updateNodeData(nodeId, patch);
+  return true;
+}
+
+export function tryBatchRotateNodes(
+  nodeIds: readonly string[],
+  stepClockwise = true,
+): number {
+  if (useAuthStore.getState().visitorMode.active) return 0;
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId];
+  if (!activeGraph || nodeIds.length === 0) return 0;
+  let count = 0;
+  for (const id of nodeIds) {
+    const n = activeGraph.nodes.find((item) => item.id === id);
+    if (!n) continue;
+    const prevRot = (n.data.rotation ?? 0) as NodeRotation;
+    const nextRot = (((prevRot + (stepClockwise ? 90 : 270)) % 360) as NodeRotation);
+    graphState.updateNodeData(id, { rotation: nextRot });
+    count += 1;
+  }
+  return count;
+}
+
+export function demolishBoardWithRefund(boardId: string): boolean {
+  if (useAuthStore.getState().visitorMode.active) return false;
+  useGraphStore.getState().removeBoard(boardId);
+  return true;
+}
+
+export async function rehydrateWorkspaceFromSave(
+  payload: WorkspaceSavePayload,
+  meta?: { createdAt?: number; updatedAt?: number },
+): Promise<void> {
+  useGraphStore.getState().hydrateFromSave(payload, meta);
+  await saveWorkspaceToIndexedDB(payload, meta?.createdAt);
+  engineClient.send({
+    type: 'INIT_SNAPSHOT',
+    snapshot: useGraphStore.getState().toEngineSnapshot(),
+    engineState: payload.engineState,
+    speed: usePreferencesStore.getState().simulationSpeed,
+    nowMs: Date.now(),
+  });
+}
+
+export async function resetWorkspaceToStarterPlanet(): Promise<void> {
+  if (useAuthStore.getState().visitorMode.active) return;
+  await clearWorkspaceFromIndexedDB();
+  useGraphStore.getState().resetStarterPlanet();
+  usePreferencesStore.getState().setSimulationSpeed(1);
+  engineClient.send({
+    type: 'INIT_SNAPSHOT',
+    snapshot: useGraphStore.getState().toEngineSnapshot(),
+    speed: 1,
+    nowMs: Date.now(),
+  });
+}
+
+export async function saveWorkspaceLocallyNow(): Promise<boolean> {
+  if (useAuthStore.getState().visitorMode.active) return false;
+  const engineState = await engineClient.requestSavePayload(1200);
+  if (!engineState) {
+    toast.error('获取仿真引擎状态超时，请稍后重试');
+    return false;
+  }
+  const graphState = useGraphStore.getState();
+  const payload = graphState.toSavePayload(engineState);
+  const envelope = await saveWorkspaceToIndexedDB(payload, graphState.createdAt);
+  graphState.markSaved(envelope.updatedAt);
+  return true;
+}
+
+export async function exportWorkspaceJsonNow(): Promise<boolean> {
+  const engineState = await engineClient.requestSavePayload(1200);
+  if (!engineState) {
+    toast.error('获取仿真引擎状态超时，导出已取消以防存档残缺');
+    return false;
+  }
+  const graphState = useGraphStore.getState();
+  const payload = graphState.toSavePayload(engineState);
+  const envelope = createSaveEnvelope(payload, graphState.createdAt);
+  downloadSaveEnvelopeJson(envelope);
+  return true;
+}
+
+export async function flushCloudSaveBeforeLogout(): Promise<void> {
+  await syncSaveToCloudNow(true).catch(() => false);
+}
+
+export function sanitizeAndRecomputeBlueprint(
+  raw: unknown,
+): { ok: true; spec: BlueprintModuleSpec } | { ok: false; error: string } {
+  const candidate = raw as Partial<BlueprintModuleSpec> | null;
+  if (
+    !candidate ||
+    typeof candidate !== 'object' ||
+    typeof candidate.name !== 'string' ||
+    typeof candidate.code !== 'string' ||
+    !Array.isArray(candidate.internalNodes) ||
+    candidate.internalNodes.length < 1 ||
+    !Array.isArray(candidate.internalEdges) ||
+    !Array.isArray(candidate.inputPorts) ||
+    !Array.isArray(candidate.outputPorts)
+  ) {
+    return { ok: false, error: '蓝图结构不完整，缺少节点、连线或端口定义。' };
+  }
+  let recomputedCost: MaterialCost = {};
+  let recomputedPowerKw = 0;
+  for (const inner of candidate.internalNodes) {
+    if (!inner?.data?.buildingId || !BUILDINGS_BY_ID[inner.data.buildingId]) {
+      return { ok: false, error: '蓝图包含无法识别的建筑类型或损坏的节点数据。' };
+    }
+    const def = BUILDINGS_BY_ID[inner.data.buildingId];
+    const stackCount = Math.max(1, Math.floor(Number(inner.data.stackCount) || 1));
+    recomputedPowerKw += def.powerKw * stackCount;
+    recomputedCost = mergeMaterialCosts(
+      recomputedCost,
+      scaleMaterialCost(def.buildCost, stackCount),
+    );
+  }
+  return {
+    ok: true,
+    spec: {
+      templateId: `bptpl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+      name: candidate.name.trim().slice(0, 40) || '导入蓝图子模块',
+      code: (candidate.code.trim().toUpperCase() || 'IMP').slice(0, 4),
+      internalNodes: structuredClone(candidate.internalNodes),
+      internalEdges: structuredClone(candidate.internalEdges),
+      inputPorts: structuredClone(candidate.inputPorts),
+      outputPorts: structuredClone(candidate.outputPorts),
+      buildCost: recomputedCost,
+      totalBasePowerKw: recomputedPowerKw,
+    },
+  };
 }

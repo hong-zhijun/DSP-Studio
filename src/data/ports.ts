@@ -8,20 +8,9 @@ import {
 } from './items';
 import type { BuildingId } from './buildings';
 import { RECIPES_BY_ID } from './recipes';
-import type { FactoryNodeData } from '@/types';
+import type { FactoryNodeData, PortKind } from '@/types';
 
-export type PortKind =
-  | 'vein'
-  | 'vein_solid'
-  | 'vein_water'
-  | 'vein_oil'
-  | 'vein_orbital'
-  | 'underground'
-  | 'item'
-  | 'fluid'
-  | 'fuel'
-  | 'material'
-  | 'any';
+export type { PortKind };
 
 export function isVeinCouplingBuildingPair(
   sourceBuildingId?: BuildingId,
@@ -558,14 +547,14 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
           id: p.handleId,
           direction: 'in',
           label: p.label,
-          kind: p.itemId ? 'item' : 'any',
+          kind: p.kind ?? (p.itemId ? 'item' : 'any'),
           itemId: p.itemId,
         })),
         outputs: bp.outputPorts.map((p) => ({
           id: p.handleId,
           direction: 'out',
           label: p.label,
-          kind: p.itemId ? 'item' : 'any',
+          kind: p.kind ?? (p.itemId ? 'item' : 'any'),
           itemId: p.itemId,
         })),
       };
