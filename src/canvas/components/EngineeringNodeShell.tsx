@@ -5,182 +5,99 @@ import type { BuildingId } from '@/data/buildings';
 import { cn } from '@/lib/cn';
 import type { SemanticTone } from '@/types';
 
-export type NodeContourVariant =
-  | 'vein'
-  | 'splitter'
-  | 'power_compact'
-  | 'power_heavy'
-  | 'tower'
-  | 'processor_extract'
-  | 'processor_craft'
-  | 'wide_complex'
-  | 'command_pod';
+/**
+ * Content-driven size tiers:
+ * - xs (176px): 0-port passive generators (wind, solar) — minimal single-metric readout
+ * - sm (192px): 4-way splitter & natural ore veins — compact routing / deposit card
+ * - md (210px): storage, extractors, thermal, ejector, ray receiver — single icon + 2-line stat, no recipe selector
+ * - pod (226px): Icarus landing pod — core base station
+ * - lg (248px): smelter, assemblers, matrix lab — interactive recipe dropdown + 48x48 product bay + ingredients row
+ * - xl (272px): oil refinery, chemical plant, blueprint module — dual-product 82x48 bay or 3-ingredient recipe row
+ */
+export type NodeSizeTier = 'xs' | 'sm' | 'md' | 'pod' | 'lg' | 'xl';
 
-export interface NodeContourSpec {
-  sizeClass: string;
-  shapeClass: string;
+export interface NodeTierSpec {
+  widthClass: string;
   compactDock: boolean;
   headerPadClass: string;
   bodyPadClass: string;
   footerPadClass: string;
-  topCrownBar: boolean;
-  bottomTrimBar: boolean;
-  leftStripe: boolean;
-  towerTicks: boolean;
 }
 
-export const NODE_CONTOUR_SPECS: Record<NodeContourVariant, NodeContourSpec> = {
-  vein: {
-    sizeClass: 'w-[196px] h-[122px]',
-    shapeClass: 'dsp-shape-vein',
+export const NODE_TIER_SPECS: Record<NodeSizeTier, NodeTierSpec> = {
+  xs: {
+    widthClass: 'w-[176px]',
     compactDock: true,
-    headerPadClass: 'px-3 py-1',
-    bodyPadClass: 'px-2.5 py-1',
-    footerPadClass: 'px-3 pb-1.5 pt-0.5',
-    topCrownBar: false,
-    bottomTrimBar: false,
-    leftStripe: false,
-    towerTicks: false,
+    headerPadClass: 'px-2 py-1.5',
+    bodyPadClass: 'px-2.5 py-1.5',
+    footerPadClass: 'px-2.5 pb-1.5',
   },
-  splitter: {
-    sizeClass: 'w-[180px] h-[120px]',
-    shapeClass: 'dsp-shape-splitter',
+  sm: {
+    widthClass: 'w-[192px]',
     compactDock: true,
-    headerPadClass: 'px-2.5 py-1',
-    bodyPadClass: 'px-2 py-1',
-    footerPadClass: 'px-2.5 pb-1.5 pt-0.5',
-    topCrownBar: false,
-    bottomTrimBar: false,
-    leftStripe: false,
-    towerTicks: false,
+    headerPadClass: 'px-2 py-1.5',
+    bodyPadClass: 'px-2.5 py-2',
+    footerPadClass: 'px-2.5 pb-2',
   },
-  power_compact: {
-    sizeClass: 'w-[184px] h-[120px]',
-    shapeClass: 'dsp-shape-power-compact',
+  md: {
+    widthClass: 'w-[210px]',
     compactDock: true,
-    headerPadClass: 'px-2.5 py-1',
-    bodyPadClass: 'px-2.5 py-1',
-    footerPadClass: 'px-2 pb-1.5 pt-0.5',
-    topCrownBar: true,
-    bottomTrimBar: false,
-    leftStripe: false,
-    towerTicks: false,
+    headerPadClass: 'px-2.5 py-1.5',
+    bodyPadClass: 'px-2.5 py-2',
+    footerPadClass: 'px-2.5 pb-2',
   },
-  power_heavy: {
-    sizeClass: 'w-[220px] h-[128px]',
-    shapeClass: 'dsp-shape-power-heavy',
-    compactDock: true,
-    headerPadClass: 'px-3 py-1',
-    bodyPadClass: 'px-2.5 py-1',
-    footerPadClass: 'px-2.5 pb-1.5 pt-0.5',
-    topCrownBar: true,
-    bottomTrimBar: false,
-    leftStripe: false,
-    towerTicks: false,
-  },
-  tower: {
-    sizeClass: 'w-[212px] h-[150px]',
-    shapeClass: 'dsp-shape-tower',
+  pod: {
+    widthClass: 'w-[226px]',
     compactDock: false,
-    headerPadClass: 'pl-2.5 pr-3 py-1.5',
-    bodyPadClass: 'pl-2.5 pr-3.5 py-1.5',
-    footerPadClass: 'pl-2.5 pr-3 pb-2 pt-0.5',
-    topCrownBar: false,
-    bottomTrimBar: false,
-    leftStripe: false,
-    towerTicks: true,
+    headerPadClass: 'px-2.5 py-1.5',
+    bodyPadClass: 'px-2.5 py-2',
+    footerPadClass: 'px-2.5 pb-2',
   },
-  processor_extract: {
-    sizeClass: 'w-[220px] h-[128px]',
-    shapeClass: 'dsp-shape-processor',
+  lg: {
+    widthClass: 'w-[248px]',
     compactDock: false,
-    headerPadClass: 'pl-2.5 pr-3 py-1',
-    bodyPadClass: 'pl-3 pr-2.5 py-1',
-    footerPadClass: 'pl-3 pr-2.5 pb-1.5 pt-0.5',
-    topCrownBar: false,
-    bottomTrimBar: false,
-    leftStripe: true,
-    towerTicks: false,
+    headerPadClass: 'px-2.5 py-1.5',
+    bodyPadClass: 'px-2.5 py-2',
+    footerPadClass: 'px-2.5 pb-2',
   },
-  processor_craft: {
-    sizeClass: 'w-[238px] h-[130px]',
-    shapeClass: 'dsp-shape-processor',
+  xl: {
+    widthClass: 'w-[272px]',
     compactDock: false,
-    headerPadClass: 'pl-2.5 pr-3 py-1',
-    bodyPadClass: 'pl-3 pr-2.5 py-1',
-    footerPadClass: 'pl-3 pr-2.5 pb-1.5 pt-0.5',
-    topCrownBar: false,
-    bottomTrimBar: false,
-    leftStripe: true,
-    towerTicks: false,
-  },
-  wide_complex: {
-    sizeClass: 'w-[266px] h-[136px]',
-    shapeClass: 'dsp-shape-wide-complex',
-    compactDock: false,
-    headerPadClass: 'pl-2.5 pr-3.5 py-1',
-    bodyPadClass: 'pl-3 pr-2.5 py-1',
-    footerPadClass: 'pl-3 pr-2.5 pb-1.5 pt-0.5',
-    topCrownBar: false,
-    bottomTrimBar: false,
-    leftStripe: true,
-    towerTicks: false,
-  },
-  command_pod: {
-    sizeClass: 'w-[256px] h-[138px]',
-    shapeClass: 'dsp-shape-command-pod',
-    compactDock: false,
-    headerPadClass: 'pl-3.5 pr-4 py-1',
-    bodyPadClass: 'pl-3 pr-3.5 py-1',
-    footerPadClass: 'pl-3.5 pr-4 pb-1.5 pt-0.5',
-    topCrownBar: true,
-    bottomTrimBar: true,
-    leftStripe: false,
-    towerTicks: false,
+    headerPadClass: 'px-2.5 py-1.5',
+    bodyPadClass: 'px-2.5 py-2',
+    footerPadClass: 'px-2.5 pb-2',
   },
 };
 
-export function getBuildingContour(buildingId: BuildingId): NodeContourVariant {
+export function getBuildingSizeTier(buildingId: BuildingId): NodeSizeTier {
   switch (buildingId) {
-    case 'ore_vein':
-      return 'vein';
-    case 'splitter':
-      return 'splitter';
     case 'wind_turbine':
     case 'solar_panel':
-      return 'power_compact';
-    case 'thermal_power_plant':
-    case 'ray_receiver':
-      return 'power_heavy';
-    case 'matrix_lab':
+      return 'xs';
+    case 'splitter':
+    case 'ore_vein':
+      return 'sm';
     case 'storage_mk1':
-    case 'em_rail_ejector':
-      return 'tower';
     case 'miner_mk1':
     case 'water_pump':
     case 'oil_extractor':
-      return 'processor_extract';
+    case 'thermal_power_plant':
+    case 'em_rail_ejector':
+    case 'ray_receiver':
+      return 'md';
+    case 'landing_pod':
+      return 'pod';
     case 'arc_smelter':
     case 'assembler_mk1':
     case 'assembler_mk2':
-      return 'processor_craft';
+    case 'matrix_lab':
+      return 'lg';
     case 'oil_refinery':
     case 'chemical_plant':
     case 'blueprint_module':
-      return 'wide_complex';
-    case 'landing_pod':
-      return 'command_pod';
+      return 'xl';
   }
 }
-
-const ACCENT_BG_CLASS: Record<SemanticTone, string> = {
-  teal: 'bg-teal',
-  blue: 'bg-sky',
-  orange: 'bg-amber',
-  red: 'bg-danger',
-  purple: 'bg-quantum',
-  muted: 'bg-fg-muted',
-};
 
 const META_TEXT_CLASS: Record<SemanticTone, string> = {
   teal: 'text-teal',
@@ -191,10 +108,19 @@ const META_TEXT_CLASS: Record<SemanticTone, string> = {
   muted: 'text-fg-muted',
 };
 
+const LEFT_ACCENT_BORDER_CLASS: Record<SemanticTone, string> = {
+  teal: 'border-l-teal',
+  blue: 'border-l-sky',
+  orange: 'border-l-amber',
+  red: 'border-l-danger',
+  purple: 'border-l-quantum',
+  muted: 'border-l-strong',
+};
+
 export interface EngineeringNodeShellProps {
-  /** Geometric CAD contour & fixed pixel dimensions */
-  contour: NodeContourVariant;
-  /** Building identity accent tone for crown bar / left engineering stripe */
+  /** Content-driven width & density tier */
+  sizeTier: NodeSizeTier;
+  /** Building identity accent tone */
   accentTone?: SemanticTone;
   /** Building GameIcon rendered inside the independent top-left stamp dock */
   icon?: ReactNode;
@@ -212,27 +138,27 @@ export interface EngineeringNodeShellProps {
   statusLabel: string;
   /** Semantic tone for status tag and segmented bar */
   statusTone?: SemanticTone;
-  /** Fault highlight driving outer chamfered alert border & macro surface tint */
+  /** Fault highlight driving outer alert border */
   faultTone?: 'none' | 'red' | 'orange';
   /** Normalized buffer/load ratio [0, 1] rendered in 10-segment footer bar */
   bufferRatio: number;
+  /** Hide footer bar on passive nodes with no meaningful buffer (veins, clean generators, pod) */
+  showBufferBar?: boolean;
   /** Selected visual state (teal border + soft outer halo) */
   selected?: boolean;
   /** Disabled / halted dimming state */
   disabled?: boolean;
   /** Fixed terrain/base anchor that cannot be dragged on canvas */
   locked?: boolean;
-  /** Handle elements rendered on the outermost unclipped positioning shell */
+  /** Handle elements rendered around the shell */
   handles?: ReactNode;
-  /** Tactical macro card rendered via pure CSS when canvas zoom < 50% */
-  macroContent: ReactNode;
-  /** Near-view 1B detail body */
+  /** Node body content */
   children: ReactNode;
   className?: string;
 }
 
 export function EngineeringNodeShell({
-  contour,
+  sizeTier,
   accentTone = 'teal',
   icon,
   code,
@@ -244,203 +170,120 @@ export function EngineeringNodeShell({
   statusTone = 'teal',
   faultTone = 'none',
   bufferRatio,
+  showBufferBar = true,
   selected = false,
   disabled = false,
   locked = false,
   handles,
-  macroContent,
   children,
   className,
 }: EngineeringNodeShellProps) {
-  const spec = NODE_CONTOUR_SPECS[contour];
-  const barTone: SemanticTone =
+  const spec = NODE_TIER_SPECS[sizeTier];
+  const stripeTone: SemanticTone =
     faultTone === 'red'
       ? 'red'
       : faultTone === 'orange'
         ? 'orange'
         : accentTone;
-  const activeTowerTicks = Math.min(5, Math.max(1, parallelCount));
 
   return (
     <div
       className={cn(
-        'dsp-node-root relative font-mono text-[11.5px] text-fg-primary select-none',
-        spec.sizeClass,
+        'relative rounded-[4px] border border-l-[3px] bg-panel font-mono text-[11.5px] text-fg-primary shadow-panel transition-colors duration-100 select-none',
+        spec.widthClass,
+        LEFT_ACCENT_BORDER_CLASS[stripeTone],
         locked && 'cursor-default',
+        selected
+          ? 'border-teal shadow-node-selected'
+          : faultTone === 'red'
+            ? 'border-danger'
+            : faultTone === 'orange'
+              ? 'border-amber'
+              : 'border-strong hover:border-teal/70',
         disabled && 'opacity-70',
         className,
       )}
     >
-      {/* Handles sit on the unclipped outer container so 8x8 square terminals never get cropped */}
       {handles}
 
-      {/* Contour-following drop-shadow + double-layer clip-path chamfered border */}
+      {/* Section 1: Two-row independent stamp dock header */}
       <div
-        data-selected={selected ? 'true' : 'false'}
-        data-fault={faultTone}
-        className="dsp-node-halo relative z-10 h-full w-full"
+        className={cn(
+          'flex items-center gap-2 rounded-tr-[3px] border-b border-subtle bg-header',
+          spec.headerPadClass,
+        )}
       >
-        <div
-          data-selected={selected ? 'true' : 'false'}
-          data-fault={faultTone}
-          className={cn('dsp-node-frame', spec.shapeClass)}
-        >
-          <div className="dsp-node-surface">
-            {/* Signature CAD decorative trims per contour */}
-            {spec.topCrownBar ? (
-              <div
-                aria-hidden="true"
-                className={cn(
-                  'pointer-events-none absolute inset-x-0 top-0 z-20 h-[3px]',
-                  ACCENT_BG_CLASS[barTone],
-                )}
-              />
-            ) : null}
+        {icon ? (
+          <div
+            className={cn(
+              'flex shrink-0 items-center justify-center rounded-[3px] border border-strong bg-cell',
+              spec.compactDock ? 'h-8 w-8' : 'h-9 w-9',
+            )}
+          >
+            {icon}
+          </div>
+        ) : null}
 
-            {spec.bottomTrimBar ? (
-              <div
-                aria-hidden="true"
-                className={cn(
-                  'pointer-events-none absolute inset-x-0 bottom-0 z-20 h-[2px] opacity-80',
-                  ACCENT_BG_CLASS[barTone],
-                )}
-              />
-            ) : null}
-
-            {spec.leftStripe ? (
-              <div
-                aria-hidden="true"
-                className={cn(
-                  'pointer-events-none absolute inset-y-0 left-0 z-20 w-[2.5px]',
-                  ACCENT_BG_CLASS[barTone],
-                )}
-              />
-            ) : null}
-
-            {spec.towerTicks ? (
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute top-[52px] right-1 bottom-[18px] z-20 flex flex-col justify-between py-0.5"
-              >
-                {[5, 4, 3, 2, 1].map((level) => (
-                  <span
-                    key={level}
-                    className={cn(
-                      'block h-[3px] w-[5px] rounded-[1px]',
-                      level <= activeTowerTicks
-                        ? ACCENT_BG_CLASS[barTone]
-                        : 'bg-subtle',
-                    )}
-                  />
-                ))}
-              </div>
-            ) : null}
-
-            {/* ====== NEAR-VIEW 1B DETAIL MODE (zoom >= 50%) ====== */}
-            <div
-              className={cn(
-                'dsp-node-detail h-full w-full flex-col',
-                spec.topCrownBar && 'pt-[3px]',
-                spec.bottomTrimBar && 'pb-[2px]',
-              )}
-            >
-              {/* Section 1: Two-row independent stamp dock header */}
-              <div
-                className={cn(
-                  'flex shrink-0 items-center gap-2 border-b border-subtle bg-header',
-                  spec.headerPadClass,
-                )}
-              >
-                {icon ? (
-                  <div
-                    className={cn(
-                      'flex shrink-0 items-center justify-center rounded-[3px] border border-strong bg-cell',
-                      spec.compactDock ? 'h-8 w-8' : 'h-9 w-9',
-                    )}
-                  >
-                    {icon}
-                  </div>
-                ) : null}
-
-                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  {/* Row 1: Title + compact lock + StateTag */}
-                  <div className="flex min-w-0 items-center justify-between gap-1">
-                    <div className="flex min-w-0 items-center gap-1">
-                      <span className="truncate text-[11.5px] font-bold leading-tight text-fg-primary">
-                        {title}
-                      </span>
-                      {locked ? (
-                        <span
-                          title="固定地形坐标 · 不可拖动"
-                          className="inline-flex shrink-0 items-center text-fg-muted"
-                        >
-                          <Anchor className="h-2.5 w-2.5" />
-                        </span>
-                      ) : null}
-                    </div>
-                    <StateTag tone={statusTone} className="shrink-0">
-                      {statusLabel}
-                    </StateTag>
-                  </div>
-
-                  {/* Row 2: [CODE×N] + secondary telemetry (power / capacity) */}
-                  <div className="flex min-w-0 items-center justify-between gap-1 text-[10px] leading-tight tabular-nums">
-                    <span className="shrink-0 font-semibold text-fg-secondary">
-                      [{code}
-                      {parallelCount > 1 ? (
-                        <span className="text-teal">×{parallelCount}</span>
-                      ) : null}
-                      ]
-                    </span>
-                    {headerMeta ? (
-                      <span
-                        className={cn(
-                          'truncate font-semibold tabular-nums',
-                          META_TEXT_CLASS[headerMetaTone],
-                        )}
-                      >
-                        {headerMeta}
-                      </span>
-                    ) : null}
-                  </div>
-                </div>
-              </div>
-
-              {/* Section 2: 1B Chamber Body */}
-              <div
-                className={cn(
-                  'flex min-h-0 flex-1 items-center',
-                  spec.bodyPadClass,
-                )}
-              >
-                {children}
-              </div>
-
-              {/* Section 3: Compact 10-Segment Buffer / Load Bar */}
-              <div className={cn('shrink-0', spec.footerPadClass)}>
-                <SegmentedBar
-                  value={bufferRatio}
-                  segments={10}
-                  tone={disabled ? 'muted' : statusTone}
-                  ariaLabel={`${title} 缓冲水位`}
-                />
-              </div>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          {/* Row 1: Title + compact lock + StateTag */}
+          <div className="flex min-w-0 items-center justify-between gap-1">
+            <div className="flex min-w-0 items-center gap-1">
+              <span className="truncate text-[11.5px] font-bold leading-tight text-fg-primary">
+                {title}
+              </span>
+              {locked ? (
+                <span
+                  title="固定地形坐标 · 不可拖动"
+                  className="inline-flex shrink-0 items-center text-fg-muted"
+                >
+                  <Anchor className="h-2.5 w-2.5" />
+                </span>
+              ) : null}
             </div>
+            <StateTag tone={statusTone} className="shrink-0">
+              {statusLabel}
+            </StateTag>
+          </div>
 
-            {/* ====== MACRO TACTICAL CARD MODE (zoom < 50%, pure CSS) ====== */}
-            <div
-              className={cn(
-                'dsp-node-macro h-full w-full items-center justify-between gap-2 px-3 py-2',
-                spec.topCrownBar && 'pt-[5px]',
-                spec.leftStripe && 'pl-3.5',
-                spec.towerTicks && 'pr-3.5',
-              )}
-            >
-              {macroContent}
-            </div>
+          {/* Row 2: [CODE×N] + secondary telemetry (power / capacity) */}
+          <div className="flex min-w-0 items-center justify-between gap-1 text-[10px] leading-tight tabular-nums">
+            <span className="shrink-0 font-semibold text-fg-secondary">
+              [{code}
+              {parallelCount > 1 ? (
+                <span className="text-teal">×{parallelCount}</span>
+              ) : null}
+              ]
+            </span>
+            {headerMeta ? (
+              <span
+                className={cn(
+                  'truncate font-semibold tabular-nums',
+                  META_TEXT_CLASS[headerMetaTone],
+                )}
+              >
+                {headerMeta}
+              </span>
+            ) : null}
           </div>
         </div>
       </div>
+
+      {/* Section 2: 1B Chamber Body (auto-sized to actual content, zero dead space) */}
+      <div className={cn('flex items-center', spec.bodyPadClass)}>
+        {children}
+      </div>
+
+      {/* Section 3: Compact 10-Segment Buffer / Load Bar */}
+      {showBufferBar ? (
+        <div className={spec.footerPadClass}>
+          <SegmentedBar
+            value={bufferRatio}
+            segments={10}
+            tone={disabled ? 'muted' : statusTone}
+            ariaLabel={`${title} 缓冲水位`}
+          />
+        </div>
+      ) : null}
     </div>
   );
 }

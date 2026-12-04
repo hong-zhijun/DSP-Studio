@@ -42,7 +42,6 @@
 
   /* Elevation */
   --shadow-panel: 0 4px 12px rgba(15, 23, 42, 0.06);
-  --shadow-node-drop: rgba(15, 23, 42, 0.14);
   --shadow-node-selected:
     0 0 0 2px var(--accent-teal-soft), var(--shadow-panel);
 }
@@ -85,7 +84,6 @@
 
   /* Elevation */
   --shadow-panel: 0 10px 26px rgba(0, 0, 0, 0.48);
-  --shadow-node-drop: rgba(0, 0, 0, 0.55);
   --shadow-node-selected:
     0 0 0 2px var(--accent-teal-soft), var(--shadow-panel);
 }

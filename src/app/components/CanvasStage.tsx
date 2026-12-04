@@ -3,7 +3,6 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
-  useStoreApi,
   useViewport,
   type Connection,
   type EdgeTypes,
@@ -12,7 +11,6 @@ import {
 import { Maximize2, PlusCircle, Trash2 } from 'lucide-react';
 import {
   useCallback,
-  useEffect,
   useMemo,
   useRef,
   type DragEvent,
@@ -101,9 +99,7 @@ function CadGridBackdrop() {
 
 function CanvasStageInner() {
   const { screenToFlowPosition, fitView } = useReactFlow();
-  const storeApi = useStoreApi();
   const confirm = useConfirm();
-  const stageSectionRef = useRef<HTMLElement | null>(null);
   const lastContextPointRef = useRef<{ x: number; y: number }>({ x: 320, y: 200 });
   const multiSelectPointerRef = useRef(false);
 
@@ -113,49 +109,6 @@ function CanvasStageInner() {
 
   const activeBoardId = useGraphStore((s) => s.activeBoardId);
   const graph = useGraphStore((s) => s.graphs[s.activeBoardId]);
-  const initialBoardZoom = (graph?.viewport ?? STARTER_DEFAULT_VIEWPORT).zoom;
-  const lodRef = useRef<'detail' | 'macro'>(
-    initialBoardZoom < 0.5 ? 'macro' : 'detail',
-  );
-
-  // Zero-rerender zoom LOD controller with hysteresis (< 0.50 -> macro, > 0.55 -> detail)
-  useEffect(() => {
-    const syncLodFromZoom = (zoom: number, force = false) => {
-      const el = stageSectionRef.current;
-      if (!el) return;
-      let next = lodRef.current;
-      if (force) {
-        next = zoom < 0.5 ? 'macro' : 'detail';
-      } else if (next === 'detail' && zoom < 0.5) {
-        next = 'macro';
-      } else if (next === 'macro' && zoom > 0.55) {
-        next = 'detail';
-      }
-      if (force || next !== lodRef.current || el.dataset.lod !== next) {
-        lodRef.current = next;
-        el.dataset.lod = next;
-      }
-    };
-
-    const currentTransformZoom = storeApi.getState().transform[2];
-    const seedZoom =
-      Number.isFinite(currentTransformZoom) && currentTransformZoom > 0
-        ? currentTransformZoom
-        : (useGraphStore.getState().graphs[activeBoardId]?.viewport?.zoom ??
-            STARTER_DEFAULT_VIEWPORT.zoom);
-    syncLodFromZoom(seedZoom, true);
-
-    let lastZoom = seedZoom;
-    const unsubscribe = storeApi.subscribe((state) => {
-      const zoom = state.transform[2];
-      if (zoom !== lastZoom) {
-        lastZoom = zoom;
-        syncLodFromZoom(zoom, false);
-      }
-    });
-
-    return unsubscribe;
-  }, [storeApi, activeBoardId]);
   const onNodesChange = useGraphStore((s) => s.onNodesChange);
   const onEdgesChange = useGraphStore((s) => s.onEdgesChange);
   const onConnectStore = useGraphStore((s) => s.onConnect);
@@ -306,8 +259,6 @@ function CanvasStageInner() {
   return (
     <AppContextMenu items={canvasContextItems}>
       <section
-        ref={stageSectionRef}
-        data-lod={lodRef.current}
         aria-label="CAD 工程画布工作区"
         onDragOver={handleDragOver}
         onDrop={handleDrop}

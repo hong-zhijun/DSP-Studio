@@ -5,11 +5,11 @@ export {
 } from './components/EngineeringHandle';
 export {
   EngineeringNodeShell,
-  getBuildingContour,
-  NODE_CONTOUR_SPECS,
+  getBuildingSizeTier,
+  NODE_TIER_SPECS,
   type EngineeringNodeShellProps,
-  type NodeContourSpec,
-  type NodeContourVariant,
+  type NodeSizeTier,
+  type NodeTierSpec,
 } from './components/EngineeringNodeShell';
 export { EngineeringEdge } from './edges/EngineeringEdge';
 export { FactoryNode } from './nodes/FactoryNode';
