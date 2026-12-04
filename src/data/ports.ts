@@ -1,4 +1,11 @@
-import { ITEMS_BY_ID, SOLID_ORE_IDS, isBuildingMaterial, isThermalFuel, type ItemId } from './items';
+import {
+  ITEMS_BY_ID,
+  SOLID_ORE_IDS,
+  isBuildingMaterial,
+  isFluidItem,
+  isThermalFuel,
+  type ItemId,
+} from './items';
 import type { BuildingId } from './buildings';
 import { RECIPES_BY_ID } from './recipes';
 import type { FactoryNodeData } from '@/types';
@@ -8,8 +15,10 @@ export type PortKind =
   | 'vein_solid'
   | 'vein_water'
   | 'vein_oil'
+  | 'vein_orbital'
   | 'underground'
   | 'item'
+  | 'fluid'
   | 'fuel'
   | 'material'
   | 'any';
@@ -21,8 +30,10 @@ export function isVeinCouplingBuildingPair(
   return (
     sourceBuildingId === 'ore_vein' &&
     (targetBuildingId === 'miner_mk1' ||
+      targetBuildingId === 'miner_mk2' ||
       targetBuildingId === 'water_pump' ||
-      targetBuildingId === 'oil_extractor')
+      targetBuildingId === 'oil_extractor' ||
+      targetBuildingId === 'orbital_collector')
   );
 }
 
@@ -67,6 +78,7 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
       };
 
     case 'miner_mk1':
+    case 'miner_mk2':
       return {
         inputs: [{ id: 'in-0', direction: 'in', label: '固体矿脉接入', kind: 'vein_solid' }],
         outputs: [{ id: 'out-0', direction: 'out', label: '原矿输出', kind: 'any' }],
@@ -104,9 +116,28 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
         ],
       };
 
+    case 'orbital_collector':
+      return {
+        inputs: [
+          {
+            id: 'in-0',
+            direction: 'in',
+            label: '气巨轨道接入',
+            kind: 'vein_orbital',
+            itemId: 'deuterium',
+          },
+        ],
+        outputs: [
+          { id: 'out-0', direction: 'out', label: '氢输出', kind: 'item', itemId: 'hydrogen' },
+          { id: 'out-1', direction: 'out', label: '重氢输出', kind: 'item', itemId: 'deuterium' },
+        ],
+      };
+
     case 'arc_smelter':
+    case 'plane_smelter':
     case 'assembler_mk1':
     case 'assembler_mk2':
+    case 'assembler_mk3':
     case 'oil_refinery':
     case 'chemical_plant': {
       const recipe = data.recipeId ? RECIPES_BY_ID[data.recipeId] : undefined;
@@ -131,6 +162,17 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
       };
     }
 
+    case 'fractionator':
+      return {
+        inputs: [
+          { id: 'in-0', direction: 'in', label: '氢输入', kind: 'item', itemId: 'hydrogen' },
+        ],
+        outputs: [
+          { id: 'out-0', direction: 'out', label: '氢回流', kind: 'item', itemId: 'hydrogen' },
+          { id: 'out-1', direction: 'out', label: '重氢产出', kind: 'item', itemId: 'deuterium' },
+        ],
+      };
+
     case 'matrix_lab': {
       if (data.labMode === 'research') {
         return {
@@ -148,6 +190,20 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
               label: '能量矩阵 (红糖)',
               kind: 'item',
               itemId: 'energy_matrix',
+            },
+            {
+              id: 'in-2',
+              direction: 'in',
+              label: '结构矩阵 (黄糖)',
+              kind: 'item',
+              itemId: 'structure_matrix',
+            },
+            {
+              id: 'in-3',
+              direction: 'in',
+              label: '信息矩阵 (紫糖)',
+              kind: 'item',
+              itemId: 'information_matrix',
             },
           ],
           outputs: [],
@@ -242,6 +298,145 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
       };
     }
 
+    case 'fluid_tank': {
+      const filters = data.portOutFilters ?? {};
+      return {
+        inputs: [
+          { id: 'in-0', direction: 'in', label: '流体入 #1', kind: 'fluid' },
+          { id: 'in-1', direction: 'in', label: '流体入 #2', kind: 'fluid' },
+        ],
+        outputs: [0, 1].map((idx) => {
+          const handleId = `out-${idx}`;
+          const f = filters[handleId] ?? null;
+          return {
+            id: handleId,
+            direction: 'out' as const,
+            label: f
+              ? `出液 (${ITEMS_BY_ID[f]?.name ?? f})`
+              : `流体出 #${idx + 1}`,
+            kind: 'fluid' as const,
+            ...(f ? { itemId: f } : {}),
+          };
+        }),
+      };
+    }
+
+    case 'planetary_logistics_station': {
+      const filters = data.portOutFilters ?? {};
+      return {
+        inputs: [0, 1, 2, 3].map((idx) => ({
+          id: `in-${idx}`,
+          direction: 'in' as const,
+          label: `入站 #${idx + 1}`,
+          kind: 'any' as const,
+        })),
+        outputs: [0, 1, 2, 3].map((idx) => {
+          const handleId = `out-${idx}`;
+          const f = filters[handleId] ?? null;
+          return {
+            id: handleId,
+            direction: 'out' as const,
+            label: f
+              ? `出站 (${ITEMS_BY_ID[f]?.name ?? f})`
+              : `出站 #${idx + 1}`,
+            kind: 'any' as const,
+            ...(f ? { itemId: f } : {}),
+          };
+        }),
+      };
+    }
+
+    case 'interstellar_logistics_station': {
+      const filters = data.portOutFilters ?? {};
+      return {
+        inputs: [0, 1, 2, 3, 4, 5].map((idx) => ({
+          id: `in-${idx}`,
+          direction: 'in' as const,
+          label: `入站 #${idx + 1}`,
+          kind: 'any' as const,
+        })),
+        outputs: [0, 1, 2, 3, 4, 5].map((idx) => {
+          const handleId = `out-${idx}`;
+          const f = filters[handleId] ?? null;
+          return {
+            id: handleId,
+            direction: 'out' as const,
+            label: f
+              ? `出站 (${ITEMS_BY_ID[f]?.name ?? f})`
+              : `出站 #${idx + 1}`,
+            kind: 'any' as const,
+            ...(f ? { itemId: f } : {}),
+          };
+        }),
+      };
+    }
+
+    case 'energy_exchanger': {
+      const mode = data.exchangerMode ?? 'standby';
+      if (mode === 'charge') {
+        return {
+          inputs: [
+            {
+              id: 'in-0',
+              direction: 'in',
+              label: '空蓄电器输入',
+              kind: 'item',
+              itemId: 'accumulator',
+            },
+          ],
+          outputs: [
+            {
+              id: 'out-0',
+              direction: 'out',
+              label: '满蓄电器输出',
+              kind: 'item',
+              itemId: 'accumulator_full',
+            },
+          ],
+        };
+      }
+      if (mode === 'discharge') {
+        return {
+          inputs: [
+            {
+              id: 'in-0',
+              direction: 'in',
+              label: '满蓄电器输入',
+              kind: 'item',
+              itemId: 'accumulator_full',
+            },
+          ],
+          outputs: [
+            {
+              id: 'out-0',
+              direction: 'out',
+              label: '空蓄电器输出',
+              kind: 'item',
+              itemId: 'accumulator',
+            },
+          ],
+        };
+      }
+      return {
+        inputs: [{ id: 'in-0', direction: 'in', label: '蓄电器输入 (待机)', kind: 'any' }],
+        outputs: [{ id: 'out-0', direction: 'out', label: '蓄电器输出 (待机)', kind: 'any' }],
+      };
+    }
+
+    case 'mini_fusion_plant':
+      return {
+        inputs: [
+          {
+            id: 'in-0',
+            direction: 'in',
+            label: '氘核燃料棒',
+            kind: 'item',
+            itemId: 'deuteron_fuel_rod',
+          },
+        ],
+        outputs: [],
+      };
+
     case 'thermal_power_plant':
       return {
         inputs: [{ id: 'in-0', direction: 'in', label: '燃料输入', kind: 'fuel' }],
@@ -257,6 +452,20 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
             label: '太阳帆输入',
             kind: 'item',
             itemId: 'solar_sail',
+          },
+        ],
+        outputs: [],
+      };
+
+    case 'vertical_launching_silo':
+      return {
+        inputs: [
+          {
+            id: 'in-0',
+            direction: 'in',
+            label: '小型运载火箭',
+            kind: 'item',
+            itemId: 'small_carrier_rocket',
           },
         ],
         outputs: [],
@@ -285,6 +494,7 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
 
     case 'wind_turbine':
     case 'solar_panel':
+    case 'accumulator_node':
     case 'ray_receiver':
     default:
       return { inputs: [], outputs: [] };
@@ -374,30 +584,34 @@ export function validateConnection(
   const isTargetExtractorInput =
     tgtPort.kind === 'vein_solid' ||
     tgtPort.kind === 'vein_water' ||
-    tgtPort.kind === 'vein_oil';
+    tgtPort.kind === 'vein_oil' ||
+    tgtPort.kind === 'vein_orbital';
 
   if (isSourceVein && !isTargetExtractorInput) {
     return {
       valid: false,
-      reason: '天然矿脉必须先接入匹配的采矿机、抽水站或原油萃取站，不能直接连入加工建筑。',
+      reason: '天然矿脉必须先接入匹配的采矿机、抽水站、原油萃取站或轨道采集器，不能直接连入加工建筑。',
     };
   }
   if (!isSourceVein && isTargetExtractorInput) {
     return {
       valid: false,
-      reason: '采集设备的输入口只能连接对应的天然矿脉 / 水源 / 油井。',
+      reason: '采集设备的输入口只能连接对应的天然矿脉 / 水源 / 油井 / 气巨轨道点。',
     };
   }
   if (isSourceVein && isTargetExtractorInput) {
     const res = srcPort.itemId;
     if (tgtPort.kind === 'vein_solid' && (!res || !SOLID_ORE_IDS.includes(res))) {
-      return { valid: false, reason: '采矿机 Mk.I 只能连接铁/铜/石/煤固体矿脉。' };
+      return { valid: false, reason: '采矿机只能连接固体矿脉（铁/铜/石/煤/硅/钛/可燃冰/金伯利）。' };
     }
     if (tgtPort.kind === 'vein_water' && res !== 'water') {
       return { valid: false, reason: '抽水站只能连接海岸水源点。' };
     }
     if (tgtPort.kind === 'vein_oil' && res !== 'crude_oil') {
       return { valid: false, reason: '原油萃取站只能连接原油渗出点。' };
+    }
+    if (tgtPort.kind === 'vein_orbital' && res !== 'deuterium') {
+      return { valid: false, reason: '轨道采集器只能连接气态巨星赤道轨道采集锚点。' };
     }
     return { valid: true };
   }
@@ -421,8 +635,21 @@ export function validateConnection(
     return { valid: true };
   }
 
-  // Rule 4: Item compatibility when source outputs a concrete item
+  // Rule 4: Item & fluid state compatibility when concrete types are known
+  if (srcPort.kind === 'fluid' && tgtPort.kind === 'item' && tgtPort.itemId && !isFluidItem(tgtPort.itemId)) {
+    return {
+      valid: false,
+      reason: `流体端口仅输出流体，无法接入需要固体物料 ${ITEMS_BY_ID[tgtPort.itemId].name} 的端口。`,
+    };
+  }
+
   if (srcPort.itemId) {
+    if (tgtPort.kind === 'fluid' && !isFluidItem(srcPort.itemId)) {
+      return {
+        valid: false,
+        reason: `储液罐仅支持接收流体（水、原油、精炼油、硫酸、氢、重氢），不支持 ${ITEMS_BY_ID[srcPort.itemId].name}。`,
+      };
+    }
     if (tgtPort.kind === 'fuel' && !isThermalFuel(srcPort.itemId)) {
       return {
         valid: false,
@@ -432,7 +659,7 @@ export function validateConnection(
     if (tgtPort.kind === 'material' && !isBuildingMaterial(srcPort.itemId)) {
       return {
         valid: false,
-        reason: `着陆舱回收入口仅接收 6 种基础工程建材（当前产出：${ITEMS_BY_ID[srcPort.itemId].name}）。`,
+        reason: `该端口仅接收工程建材（当前产出：${ITEMS_BY_ID[srcPort.itemId].name}）。`,
       };
     }
     if (tgtPort.kind === 'item' && tgtPort.itemId && tgtPort.itemId !== srcPort.itemId) {

@@ -5,6 +5,10 @@ export type ItemId =
   | 'copper_ore'
   | 'stone_ore'
   | 'coal_ore'
+  | 'silicon_ore'
+  | 'titanium_ore'
+  | 'fire_ice'
+  | 'kimberlite_ore'
   | 'water'
   | 'crude_oil'
   | 'iron_ingot'
@@ -13,8 +17,15 @@ export type ItemId =
   | 'stone_brick'
   | 'glass'
   | 'energetic_graphite'
+  | 'steel'
+  | 'high_purity_silicon'
+  | 'crystal_silicon'
+  | 'titanium_ingot'
+  | 'diamond'
+  | 'titanium_alloy'
   | 'refined_oil'
   | 'hydrogen'
+  | 'deuterium'
   | 'gear'
   | 'magnetic_coil'
   | 'circuit_board'
@@ -23,11 +34,29 @@ export type ItemId =
   | 'super_magnetic_ring'
   | 'prism'
   | 'photon_combiner'
+  | 'microcrystalline'
+  | 'processor'
+  | 'particle_broadband'
+  | 'frame_material'
+  | 'thruster'
+  | 'reinforced_thruster'
+  | 'logistics_drone'
+  | 'logistics_vessel'
+  | 'accumulator'
+  | 'accumulator_full'
   | 'sulfuric_acid'
   | 'graphene'
+  | 'plastic'
+  | 'organic_crystal'
+  | 'carbon_nanotube'
   | 'em_matrix'
   | 'energy_matrix'
-  | 'solar_sail';
+  | 'structure_matrix'
+  | 'information_matrix'
+  | 'solar_sail'
+  | 'deuteron_fuel_rod'
+  | 'dyson_component'
+  | 'small_carrier_rocket';
 
 export type ItemCategory =
   | 'raw'
@@ -50,12 +79,13 @@ export interface ItemDef {
   stackSize: number;
   /** Fuel consumption rate (/min) inside thermal_power_plant (+2.16 MW) */
   fuelBurnRatePerMin?: number;
-  /** Whether this item belongs to the 6 core engineering building materials */
+  /** Whether this item belongs to the core engineering building materials */
   isBuildingMaterial?: boolean;
 }
 
 export const BACKPACK_SLOT_LIMIT = 20;
 export const STORAGE_SLOTS_PER_STACK = 20;
+export const FLUID_TANK_SLOTS_PER_STACK = 50;
 
 export const ITEMS_LIST: ItemDef[] = [
   // Raw resources
@@ -95,6 +125,42 @@ export const ITEMS_LIST: ItemDef[] = [
     tone: 'muted',
     stackSize: 100,
     fuelBurnRatePerMin: 60,
+  },
+  {
+    id: 'silicon_ore',
+    name: '硅石',
+    shortCode: 'SI',
+    category: 'raw',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 100,
+  },
+  {
+    id: 'titanium_ore',
+    name: '钛石',
+    shortCode: 'TI',
+    category: 'raw',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 100,
+  },
+  {
+    id: 'fire_ice',
+    name: '可燃冰',
+    shortCode: 'ICE',
+    category: 'raw',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 100,
+  },
+  {
+    id: 'kimberlite_ore',
+    name: '金伯利矿石',
+    shortCode: 'KMB',
+    category: 'raw',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 100,
   },
   {
     id: 'water',
@@ -174,6 +240,64 @@ export const ITEMS_LIST: ItemDef[] = [
     stackSize: 100,
     fuelBurnRatePerMin: 24,
   },
+  {
+    id: 'steel',
+    name: '钢材',
+    shortCode: 'STL',
+    category: 'smelt',
+    state: 'solid',
+    tone: 'muted',
+    stackSize: 100,
+    isBuildingMaterial: true,
+  },
+  {
+    id: 'high_purity_silicon',
+    name: '高纯硅块',
+    shortCode: 'HPS',
+    category: 'smelt',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 100,
+    isBuildingMaterial: true,
+  },
+  {
+    id: 'crystal_silicon',
+    name: '晶格硅',
+    shortCode: 'CSI',
+    category: 'smelt',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 100,
+  },
+  {
+    id: 'titanium_ingot',
+    name: '钛块',
+    shortCode: 'TII',
+    category: 'smelt',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 100,
+    isBuildingMaterial: true,
+  },
+  {
+    id: 'diamond',
+    name: '金刚石',
+    shortCode: 'DIA',
+    category: 'smelt',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 100,
+  },
+  {
+    id: 'titanium_alloy',
+    name: '钛合金',
+    shortCode: 'TAL',
+    category: 'smelt',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 100,
+    isBuildingMaterial: true,
+  },
 
   // Refined fluids
   {
@@ -195,6 +319,15 @@ export const ITEMS_LIST: ItemDef[] = [
     tone: 'blue',
     stackSize: 100,
     fuelBurnRatePerMin: 18,
+  },
+  {
+    id: 'deuterium',
+    name: '重氢',
+    shortCode: 'D2',
+    category: 'fluid',
+    state: 'fluid',
+    tone: 'purple',
+    stackSize: 100,
   },
 
   // Industrial components
@@ -254,6 +387,7 @@ export const ITEMS_LIST: ItemDef[] = [
     state: 'solid',
     tone: 'blue',
     stackSize: 100,
+    isBuildingMaterial: true,
   },
   {
     id: 'prism',
@@ -273,6 +407,98 @@ export const ITEMS_LIST: ItemDef[] = [
     tone: 'purple',
     stackSize: 100,
   },
+  {
+    id: 'microcrystalline',
+    name: '微晶元件',
+    shortCode: 'MCR',
+    category: 'component',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 200,
+  },
+  {
+    id: 'processor',
+    name: '处理器',
+    shortCode: 'CPU',
+    category: 'component',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 200,
+    isBuildingMaterial: true,
+  },
+  {
+    id: 'particle_broadband',
+    name: '粒子宽带',
+    shortCode: 'PBB',
+    category: 'component',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 100,
+  },
+  {
+    id: 'frame_material',
+    name: '框架材料',
+    shortCode: 'FRM',
+    category: 'component',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 100,
+  },
+  {
+    id: 'thruster',
+    name: '推进器',
+    shortCode: 'THR',
+    category: 'component',
+    state: 'solid',
+    tone: 'orange',
+    stackSize: 100,
+  },
+  {
+    id: 'reinforced_thruster',
+    name: '加力推进器',
+    shortCode: 'RTH',
+    category: 'component',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 100,
+  },
+  {
+    id: 'logistics_drone',
+    name: '物流运输机',
+    shortCode: 'DRN',
+    category: 'component',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 100,
+  },
+  {
+    id: 'logistics_vessel',
+    name: '星际物流运输船',
+    shortCode: 'VSL',
+    category: 'component',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 50,
+  },
+  {
+    id: 'accumulator',
+    name: '蓄电器',
+    shortCode: 'ACC',
+    category: 'component',
+    state: 'solid',
+    tone: 'muted',
+    stackSize: 50,
+    isBuildingMaterial: true,
+  },
+  {
+    id: 'accumulator_full',
+    name: '满蓄电器',
+    shortCode: 'ACF',
+    category: 'component',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 50,
+  },
 
   // Chemicals
   {
@@ -288,6 +514,33 @@ export const ITEMS_LIST: ItemDef[] = [
     id: 'graphene',
     name: '石墨烯',
     shortCode: 'GPH',
+    category: 'chemical',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 100,
+  },
+  {
+    id: 'plastic',
+    name: '塑料',
+    shortCode: 'PLS',
+    category: 'chemical',
+    state: 'solid',
+    tone: 'muted',
+    stackSize: 100,
+  },
+  {
+    id: 'organic_crystal',
+    name: '有机晶体',
+    shortCode: 'ORG',
+    category: 'chemical',
+    state: 'solid',
+    tone: 'orange',
+    stackSize: 100,
+  },
+  {
+    id: 'carbon_nanotube',
+    name: '碳纳米管',
+    shortCode: 'CNT',
     category: 'chemical',
     state: 'solid',
     tone: 'teal',
@@ -314,6 +567,24 @@ export const ITEMS_LIST: ItemDef[] = [
     stackSize: 200,
   },
   {
+    id: 'structure_matrix',
+    name: '结构矩阵',
+    shortCode: 'YLW',
+    category: 'endgame',
+    state: 'solid',
+    tone: 'orange',
+    stackSize: 200,
+  },
+  {
+    id: 'information_matrix',
+    name: '信息矩阵',
+    shortCode: 'PRP',
+    category: 'endgame',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 200,
+  },
+  {
     id: 'solar_sail',
     name: '太阳帆',
     shortCode: 'SAL',
@@ -321,6 +592,33 @@ export const ITEMS_LIST: ItemDef[] = [
     state: 'solid',
     tone: 'orange',
     stackSize: 100,
+  },
+  {
+    id: 'deuteron_fuel_rod',
+    name: '氘核燃料棒',
+    shortCode: 'DFR',
+    category: 'endgame',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 100,
+  },
+  {
+    id: 'dyson_component',
+    name: '戴森球组件',
+    shortCode: 'DSC',
+    category: 'endgame',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 100,
+  },
+  {
+    id: 'small_carrier_rocket',
+    name: '小型运载火箭',
+    shortCode: 'RKT',
+    category: 'endgame',
+    state: 'solid',
+    tone: 'orange',
+    stackSize: 50,
   },
 ];
 
@@ -335,6 +633,13 @@ export const BUILDING_MATERIAL_IDS = [
   'gear',
   'magnetic_coil',
   'circuit_board',
+  'steel',
+  'high_purity_silicon',
+  'titanium_ingot',
+  'titanium_alloy',
+  'processor',
+  'super_magnetic_ring',
+  'accumulator',
 ] as const;
 
 export type BuildingMaterialId = (typeof BUILDING_MATERIAL_IDS)[number];
@@ -348,6 +653,13 @@ export const STARTER_MATERIALS: MaterialPool = {
   gear: 40,
   magnetic_coil: 30,
   circuit_board: 30,
+  steel: 0,
+  high_purity_silicon: 0,
+  titanium_ingot: 0,
+  titanium_alloy: 0,
+  processor: 0,
+  super_magnetic_ring: 0,
+  accumulator: 0,
 };
 
 export const THERMAL_FUEL_IDS: ItemId[] = [
@@ -362,7 +674,15 @@ export const SOLID_ORE_IDS: ItemId[] = [
   'copper_ore',
   'stone_ore',
   'coal_ore',
+  'silicon_ore',
+  'titanium_ore',
+  'fire_ice',
+  'kimberlite_ore',
 ];
+
+export function isFluidItem(itemId: ItemId): boolean {
+  return ITEMS_BY_ID[itemId]?.state === 'fluid';
+}
 
 export function isBuildingMaterial(itemId: ItemId): itemId is BuildingMaterialId {
   return Boolean(ITEMS_BY_ID[itemId]?.isBuildingMaterial);

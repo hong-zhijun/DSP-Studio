@@ -5,12 +5,15 @@
 
 import type { BeltTier } from '@/data/belts';
 import type { BuildingId } from '@/data/buildings';
-import type { ItemId, MaterialPool } from '@/data/items';
+import type { BuildingMaterialId, ItemId, MaterialPool } from '@/data/items';
 import type { RecipeId } from '@/data/recipes';
 import type { TechId } from '@/data/techTree';
 import type {
   BlueprintModuleSpec,
+  ExchangerMode,
   LabMode,
+  LogisticsSlotConfig,
+  PlanetKind,
   SemanticTone,
   SplitterMode,
   TunnelRole,
@@ -25,6 +28,12 @@ export type EngineNodeStatus =
   | 'FIRING'
   | 'SYNC'
   | 'HALT';
+
+export interface EngineBoardDescriptor {
+  id: string;
+  planetKind?: PlanetKind;
+  solarMultiplier?: number;
+}
 
 export interface EngineNodeDescriptor {
   id: string;
@@ -42,6 +51,11 @@ export interface EngineNodeDescriptor {
   storageSyncMaterials?: boolean;
   storageLimitRatio?: number;
   storageOutFilter?: ItemId | null;
+  portOutFilters?: Record<string, ItemId | null>;
+  logisticsSlots?: LogisticsSlotConfig[];
+  droneCount?: number;
+  vesselCount?: number;
+  exchangerMode?: ExchangerMode;
   tunnelRole?: TunnelRole;
   blueprint?: BlueprintModuleSpec;
 }
@@ -60,6 +74,7 @@ export interface EngineEdgeDescriptor {
 
 export interface EngineGraphSnapshot {
   activeBoardId: string;
+  boards?: EngineBoardDescriptor[];
   nodes: EngineNodeDescriptor[];
   edges: EngineEdgeDescriptor[];
 }
@@ -85,6 +100,13 @@ export interface NodeRuntimeMetrics {
   storageUsedSlots?: number;
   storageSlotLimit?: number;
   storageAutoLimitSlots?: number;
+  accumulatorEnergyKj?: number;
+  accumulatorCapacityKj?: number;
+  droneCount?: number;
+  vesselCount?: number;
+  activeDrones?: number;
+  activeVessels?: number;
+  logisticsStorage?: Partial<Record<ItemId, number>>;
   activeTick: number;
 }
 
@@ -100,9 +122,37 @@ export interface EdgeRuntimeMetrics {
   itemTone: SemanticTone;
 }
 
+export interface BoardPowerMetrics {
+  boardId: string;
+  powerGenKw: number;
+  powerReqKw: number;
+  powerSatisfaction: number;
+  accumulatorStoredKj: number;
+  accumulatorCapacityKj: number;
+  accumulatorNetKw: number;
+}
+
+export interface LogisticsFlightTelemetry {
+  kind: 'drone' | 'vessel';
+  sourceNodeId: string;
+  targetNodeId: string;
+  boardId: string;
+  sourceBoardId: string;
+  targetBoardId: string;
+  itemId: ItemId;
+  ratePerMin: number;
+}
+
+export interface ItemRateEntry {
+  prodPerMin: number;
+  consPerMin: number;
+}
+
 export interface TechProgressEntry {
   em_matrix: number;
   energy_matrix: number;
+  structure_matrix?: number;
+  information_matrix?: number;
 }
 
 export interface ManualCraftJob {
@@ -121,11 +171,19 @@ export interface GlobalTelemetryMetrics {
   powerGenKw: number;
   powerReqKw: number;
   powerSatisfaction: number;
+  boardsPower: Record<string, BoardPowerMetrics>;
   dysonSolarSails: number;
+  dysonStructurePoints: number;
+  dysonCellSails: number;
   dysonOrbitPowerKw: number;
   rayReceivedKw: number;
   blueRatePerMin: number;
   redRatePerMin: number;
+  yellowRatePerMin: number;
+  purpleRatePerMin: number;
+  logisticsFlights: LogisticsFlightTelemetry[];
+  itemRates: Partial<Record<ItemId, ItemRateEntry>>;
+  boardItemRates: Partial<Record<ItemId, ItemRateEntry>>;
   materials: MaterialPool;
   warehouse: Partial<Record<ItemId, number>>;
   backpackUsedSlots: number;
@@ -154,6 +212,9 @@ export interface SerializedNodeState {
   inputs: Record<string, { itemId: ItemId | null; amount: number }>;
   outputs: Record<string, { itemId: ItemId | null; amount: number }>;
   storage?: Record<string, number>;
+  energyKj?: number;
+  droneCount?: number;
+  vesselCount?: number;
 }
 
 export interface EngineStateSnapshot {
@@ -161,13 +222,15 @@ export interface EngineStateSnapshot {
   simTimeSec: number;
   savedAtMs: number;
   speed: number;
-  materials: MaterialPool;
+  materials: Partial<Record<BuildingMaterialId, number>>;
   warehouse?: Partial<Record<ItemId, number>>;
   craftQueue?: ManualCraftJob[];
   unlockedTechIds: TechId[];
   activeTechId: TechId | null;
   techProgress: Record<string, TechProgressEntry>;
   solarSails: number;
+  dysonStructurePoints?: number;
+  dysonCellSails?: number;
   nodeStates: Record<string, SerializedNodeState>;
 }
 
@@ -190,6 +253,7 @@ export type EngineCommand =
   | {
       type: 'PATCH_GRAPH';
       activeBoardId: string;
+      boards?: EngineBoardDescriptor[];
       nodes: EngineNodeDescriptor[];
       edges: EngineEdgeDescriptor[];
     }
@@ -230,6 +294,17 @@ export type EngineCommand =
       nodeId: string;
       itemId: ItemId;
       amount: number;
+    }
+  | {
+      type: 'DISCARD_BACKPACK_ITEM';
+      itemId: ItemId;
+      amount: number;
+    }
+  | {
+      type: 'SET_LOGISTICS_VEHICLES';
+      nodeId: string;
+      kind: 'drone' | 'vessel';
+      delta: number;
     }
   | {
       type: 'STEP_OFFLINE';

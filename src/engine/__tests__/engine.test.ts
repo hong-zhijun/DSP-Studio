@@ -5,9 +5,31 @@ import {
   computeBeltSegmentsFromLength,
   computeBeltTransitionDelta,
 } from '@/data/belts';
-import { BACKPACK_SLOT_LIMIT } from '@/data/items';
+import { BUILDINGS_BY_ID, BUILDINGS_LIST } from '@/data/buildings';
+import {
+  BACKPACK_SLOT_LIMIT,
+  BUILDING_MATERIAL_IDS,
+  ITEMS_LIST,
+  SOLID_ORE_IDS,
+} from '@/data/items';
 import { getNodePorts, validateConnection } from '@/data/ports';
-import { TECH_TREE_LIST, type TechId } from '@/data/techTree';
+import { RECIPES_LIST, getFacilityForBuilding } from '@/data/recipes';
+import {
+  CRYO_BOARD_ID,
+  DESERT_BOARD_ID,
+  GAS_GIANT_BOARD_ID,
+  SOLAR_SYSTEM_PLANETS,
+  STARTER_BOARD_ID,
+  createPlanetBoardGraph,
+  createStarterPlanetWorkspace,
+  ensureUnlockedPlanetBoards,
+} from '@/data/starterPlanet';
+import {
+  TECH_TREE_LIST,
+  getBackpackSlotLimit,
+  getMaxUnlockedPlanetSlot,
+  type TechId,
+} from '@/data/techTree';
 import type { BlueprintModuleSpec } from '@/types';
 import { FixedTimestepEngine } from '../loop';
 import type { EngineGraphSnapshot, EngineStateSnapshot } from '../protocol';
@@ -977,5 +999,519 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     expect(
       fallbackTel.nodes.src.storageSummary?.find((s) => s.itemId === 'copper_ore')?.amount ?? 20,
     ).toBeLessThan(20);
+  });
+});
+
+describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () => {
+  const allTechs: TechId[] = TECH_TREE_LIST.map((t) => t.id);
+
+  it('defines complete V2 data tables (56 items, 12 new buildings, 26 new recipes, 24 techs, 4 planets)', () => {
+    expect(ITEMS_LIST.length).toBe(56);
+    expect(BUILDING_MATERIAL_IDS.length).toBe(13);
+    expect(SOLID_ORE_IDS).toEqual(
+      expect.arrayContaining([
+        'silicon_ore',
+        'titanium_ore',
+        'fire_ice',
+        'kimberlite_ore',
+      ]),
+    );
+
+    // 21 V1 buildings + 12 V2 buildings = 33
+    expect(BUILDINGS_LIST.length).toBe(33);
+    expect(BUILDINGS_BY_ID.plane_smelter.speedMultiplier).toBe(2);
+    expect(BUILDINGS_BY_ID.assembler_mk3.speedMultiplier).toBe(1.5);
+    expect(getFacilityForBuilding('plane_smelter')).toBe('arc_smelter');
+    expect(getFacilityForBuilding('assembler_mk3')).toBe('assembler');
+
+    // 21 V1 recipes + 26 V2 recipes = 47
+    expect(RECIPES_LIST.length).toBe(47);
+    // 12 V1 techs + 12 V2 techs = 24
+    expect(TECH_TREE_LIST.length).toBe(24);
+
+    expect(getMaxUnlockedPlanetSlot(['basic_industry'])).toBe(1);
+    expect(getMaxUnlockedPlanetSlot(['basic_industry', 'planetary_exploration_1'])).toBe(2);
+    expect(getMaxUnlockedPlanetSlot(['basic_industry', 'interstellar_logistics'])).toBe(3);
+    expect(getMaxUnlockedPlanetSlot(['basic_industry', 'gas_giant_harvest'])).toBe(4);
+
+    expect(getBackpackSlotLimit(['basic_industry'])).toBe(20);
+    expect(getBackpackSlotLimit(['basic_industry', 'planetary_logistics'])).toBe(32);
+    expect(getBackpackSlotLimit(['basic_industry', 'plane_hyper_industry'])).toBe(48);
+
+    // Fixed 4-planet templates & progressive unlock generation
+    expect(SOLAR_SYSTEM_PLANETS.length).toBe(4);
+    const starter = createStarterPlanetWorkspace(2026);
+    const expanded = ensureUnlockedPlanetBoards(
+      starter.boards,
+      starter.graphs,
+      allTechs,
+      2026,
+    );
+    expect(expanded.boards.length).toBe(4);
+    expect(expanded.addedBoardIds).toEqual([
+      DESERT_BOARD_ID,
+      CRYO_BOARD_ID,
+      GAS_GIANT_BOARD_ID,
+    ]);
+
+    const desertGraph = createPlanetBoardGraph(2, 100);
+    const desertRes = desertGraph.nodes.map((n) => n.data.veinResource);
+    expect(desertRes.filter((r) => r === 'silicon_ore').length).toBe(3);
+    expect(desertRes.filter((r) => r === 'titanium_ore').length).toBe(3);
+    expect(desertRes.includes('water')).toBe(false);
+    expect(desertRes.includes('crude_oil')).toBe(false);
+
+    const cryoGraph = createPlanetBoardGraph(3, 100);
+    const cryoRes = cryoGraph.nodes.map((n) => n.data.veinResource);
+    expect(cryoRes.filter((r) => r === 'fire_ice').length).toBe(2);
+    expect(cryoRes.filter((r) => r === 'kimberlite_ore').length).toBe(2);
+    expect(cryoRes.filter((r) => r === 'water').length).toBe(1);
+
+    const gasGraph = createPlanetBoardGraph(4, 100);
+    expect(gasGraph.nodes.length).toBe(6);
+    expect(gasGraph.nodes.every((n) => n.data.veinResource === 'deuterium')).toBe(true);
+  });
+
+  it('validates V2 building ports (miner_mk2, orbital_collector, fluid_tank, fractionator, exchanger, 4-color lab)', () => {
+    const nodes = [
+      { id: 'v-ti', data: { buildingId: 'ore_vein' as const, label: '钛矿', enabled: true, stackCount: 1, veinResource: 'titanium_ore' as const, veinPorts: 1 } },
+      { id: 'v-orb', data: { buildingId: 'ore_vein' as const, label: '气巨轨道', enabled: true, stackCount: 1, veinResource: 'deuterium' as const, veinPorts: 1 } },
+      { id: 'mn2', data: { buildingId: 'miner_mk2' as const, label: '大型采矿机', enabled: true, stackCount: 1 } },
+      { id: 'orb', data: { buildingId: 'orbital_collector' as const, label: '轨道采集器', enabled: true, stackCount: 1 } },
+      { id: 'tnk', data: { buildingId: 'fluid_tank' as const, label: '储液罐', enabled: true, stackCount: 1 } },
+      { id: 'sml', data: { buildingId: 'plane_smelter' as const, label: '位面熔炉', enabled: true, stackCount: 1, recipeId: 'smelt_titanium_ingot' as const } },
+      { id: 'frc', data: { buildingId: 'fractionator' as const, label: '分馏塔', enabled: true, stackCount: 1 } },
+      { id: 'exc', data: { buildingId: 'energy_exchanger' as const, label: '能量枢纽', enabled: true, stackCount: 1, exchangerMode: 'charge' as const } },
+      { id: 'lab', data: { buildingId: 'matrix_lab' as const, label: '研究站', enabled: true, stackCount: 1, labMode: 'research' as const } },
+    ];
+
+    expect(validateConnection({ source: 'v-ti', sourceHandle: 'out-0', target: 'mn2', targetHandle: 'in-0' }, nodes, []).valid).toBe(true);
+    expect(validateConnection({ source: 'v-orb', sourceHandle: 'out-0', target: 'mn2', targetHandle: 'in-0' }, nodes, []).valid).toBe(false);
+    expect(validateConnection({ source: 'v-orb', sourceHandle: 'out-0', target: 'orb', targetHandle: 'in-0' }, nodes, []).valid).toBe(true);
+    expect(validateConnection({ source: 'v-ti', sourceHandle: 'out-0', target: 'orb', targetHandle: 'in-0' }, nodes, []).valid).toBe(false);
+
+    // Fluid tank accepts fluid (hydrogen from orbital_collector) and rejects solid (titanium_ingot from smelter)
+    expect(validateConnection({ source: 'orb', sourceHandle: 'out-0', target: 'tnk', targetHandle: 'in-0' }, nodes, []).valid).toBe(true);
+    expect(validateConnection({ source: 'sml', sourceHandle: 'out-0', target: 'tnk', targetHandle: 'in-0' }, nodes, []).valid).toBe(false);
+
+    // Fractionator accepts hydrogen from orbital_collector out-0, rejects deuterium from out-1
+    expect(validateConnection({ source: 'orb', sourceHandle: 'out-0', target: 'frc', targetHandle: 'in-0' }, nodes, []).valid).toBe(true);
+    expect(validateConnection({ source: 'orb', sourceHandle: 'out-1', target: 'frc', targetHandle: 'in-0' }, nodes, []).valid).toBe(false);
+
+    // Exchanger charge ports & 4-color lab ports
+    const excPorts = getNodePorts(nodes[7].data);
+    expect(excPorts.inputs[0].itemId).toBe('accumulator');
+    expect(excPorts.outputs[0].itemId).toBe('accumulator_full');
+
+    const labPorts = getNodePorts(nodes[8].data);
+    expect(labPorts.inputs.map((p) => p.itemId)).toEqual([
+      'em_matrix',
+      'energy_matrix',
+      'structure_matrix',
+      'information_matrix',
+    ]);
+  });
+
+  it('simulates per-planet independent power grids, solar multipliers, and accumulator peak shaving', () => {
+    const graph: EngineGraphSnapshot = {
+      activeBoardId: STARTER_BOARD_ID,
+      boards: [
+        { id: STARTER_BOARD_ID, planetKind: 'terrestrial', solarMultiplier: 1.0 },
+        { id: DESERT_BOARD_ID, planetKind: 'terrestrial', solarMultiplier: 1.3 },
+      ],
+      nodes: [
+        // Starter planet: 1 wind (+300 kW) vs 1 miner (-420 kW) -> brownout, plus 1 accumulator
+        { id: 'w1', boardId: STARTER_BOARD_ID, buildingId: 'wind_turbine', enabled: true, stackCount: 1 },
+        { id: 'v1', boardId: STARTER_BOARD_ID, buildingId: 'ore_vein', enabled: true, stackCount: 1, veinResource: 'iron_ore', veinPorts: 1 },
+        { id: 'm1', boardId: STARTER_BOARD_ID, buildingId: 'miner_mk1', enabled: true, stackCount: 1 },
+        { id: 'str1', boardId: STARTER_BOARD_ID, buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+        { id: 'acc1', boardId: STARTER_BOARD_ID, buildingId: 'accumulator_node', enabled: true, stackCount: 1 },
+
+        // Desert planet: 2 solar panels (2 * 360 * 1.3 = 936 kW) vs 1 miner (-420 kW) -> surplus charges acc2!
+        { id: 'sol2', boardId: DESERT_BOARD_ID, buildingId: 'solar_panel', enabled: true, stackCount: 2 },
+        { id: 'v2', boardId: DESERT_BOARD_ID, buildingId: 'ore_vein', enabled: true, stackCount: 1, veinResource: 'titanium_ore', veinPorts: 1 },
+        { id: 'm2', boardId: DESERT_BOARD_ID, buildingId: 'miner_mk1', enabled: true, stackCount: 1 },
+        { id: 'str2', boardId: DESERT_BOARD_ID, buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+        { id: 'acc2', boardId: DESERT_BOARD_ID, buildingId: 'accumulator_node', enabled: true, stackCount: 1 },
+      ],
+      edges: [
+        { id: 'e1', boardId: STARTER_BOARD_ID, source: 'v1', sourceHandle: 'out-0', target: 'm1', targetHandle: 'in-0', beltTier: 1, isVeinCoupling: true },
+        { id: 'e1-out', boardId: STARTER_BOARD_ID, source: 'm1', sourceHandle: 'out-0', target: 'str1', targetHandle: 'in-0', beltTier: 1 },
+        { id: 'e2', boardId: DESERT_BOARD_ID, source: 'v2', sourceHandle: 'out-0', target: 'm2', targetHandle: 'in-0', beltTier: 1, isVeinCoupling: true },
+        { id: 'e2-out', boardId: DESERT_BOARD_ID, source: 'm2', sourceHandle: 'out-0', target: 'str2', targetHandle: 'in-0', beltTier: 1 },
+      ],
+    };
+
+    const engine = new FixedTimestepEngine({ tickRateHz: 60 });
+    engine.initFromSnapshot(
+      graph,
+      makeEngineState({
+        unlockedTechIds: allTechs,
+        nodeStates: {
+          // Pre-charge acc1 with 1200 kJ so it can cover the 120 kW deficit on starter planet for 10 seconds
+          acc1: { inputs: {}, outputs: {}, energyKj: 1200 },
+        },
+      }),
+      1,
+    );
+
+    // Step 5 seconds (300 ticks): acc1 covers deficit on starter (eta=1), acc2 absorbs 516 kW surplus on desert
+    for (let i = 0; i < 300; i++) engine.stepOnce(1 / 60);
+
+    const mid = engine.getTelemetrySnapshot();
+    expect(mid.global.boardsPower[STARTER_BOARD_ID].powerSatisfaction).toBe(1);
+    expect(mid.global.boardsPower[STARTER_BOARD_ID].accumulatorNetKw).toBeCloseTo(120, 0);
+    expect(mid.nodes.acc1.accumulatorEnergyKj).toBeCloseTo(600, -1);
+
+    expect(mid.nodes.sol2.powerKw).toBeCloseTo(936, 0);
+    expect(mid.global.boardsPower[DESERT_BOARD_ID].powerSatisfaction).toBe(1);
+    expect(mid.global.boardsPower[DESERT_BOARD_ID].accumulatorNetKw).toBeCloseTo(-516, 0);
+    expect(mid.nodes.acc2.accumulatorEnergyKj).toBeGreaterThan(2500);
+
+    // Step another 10 seconds (600 ticks): acc1 depletes -> starter drops into brownout (300/420), desert stays 100%!
+    for (let i = 0; i < 600; i++) engine.stepOnce(1 / 60);
+    const afterDeplete = engine.getTelemetrySnapshot();
+    expect(afterDeplete.global.boardsPower[STARTER_BOARD_ID].powerSatisfaction).toBeCloseTo(300 / 420, 2);
+    expect(afterDeplete.nodes.m1.status).toBe('LOW_PWR');
+    expect(afterDeplete.global.boardsPower[DESERT_BOARD_ID].powerSatisfaction).toBe(1);
+    expect(afterDeplete.nodes.m2.status).toBe('RUN');
+  });
+
+  it('simulates energy_exchanger charge/discharge (±45 MW) and mini_fusion_plant (+15 MW)', () => {
+    const graph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        // 3 fusion plants = +45 MW, feeding 1 charging exchanger (-45 MW)
+        { id: 'fus1', boardId: 'b1', buildingId: 'mini_fusion_plant', enabled: true, stackCount: 1 },
+        { id: 'fus2', boardId: 'b1', buildingId: 'mini_fusion_plant', enabled: true, stackCount: 1 },
+        { id: 'fus3', boardId: 'b1', buildingId: 'mini_fusion_plant', enabled: true, stackCount: 1 },
+        { id: 'exc-chg', boardId: 'b1', buildingId: 'energy_exchanger', enabled: true, stackCount: 1, exchangerMode: 'charge' },
+        { id: 'str-full', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+        // On second planet b2: 1 discharging exchanger (+45 MW) powering a 18 MW silo cleanly!
+        { id: 'exc-dis', boardId: 'b2', buildingId: 'energy_exchanger', enabled: true, stackCount: 1, exchangerMode: 'discharge' },
+        { id: 'str-empty', boardId: 'b2', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+        { id: 'silo', boardId: 'b2', buildingId: 'vertical_launching_silo', enabled: true, stackCount: 1 },
+      ],
+      edges: [
+        { id: 'e1', boardId: 'b1', source: 'exc-chg', sourceHandle: 'out-0', target: 'str-full', targetHandle: 'in-0', beltTier: 1 },
+        { id: 'e2', boardId: 'b2', source: 'exc-dis', sourceHandle: 'out-0', target: 'str-empty', targetHandle: 'in-0', beltTier: 1 },
+      ],
+    };
+
+    const engine = new FixedTimestepEngine({ tickRateHz: 60 });
+    engine.initFromSnapshot(
+      graph,
+      makeEngineState({
+        unlockedTechIds: allTechs,
+        nodeStates: {
+          fus1: { inputs: { 'in-0': { itemId: 'deuteron_fuel_rod', amount: 10 } }, outputs: {} },
+          fus2: { inputs: { 'in-0': { itemId: 'deuteron_fuel_rod', amount: 10 } }, outputs: {} },
+          fus3: { inputs: { 'in-0': { itemId: 'deuteron_fuel_rod', amount: 10 } }, outputs: {} },
+          'exc-chg': { inputs: { 'in-0': { itemId: 'accumulator', amount: 10 } }, outputs: {} },
+          'exc-dis': { inputs: { 'in-0': { itemId: 'accumulator_full', amount: 10 } }, outputs: {} },
+        },
+      }),
+      1,
+    );
+
+    // Run 6 seconds (360 ticks): at 2s/accumulator, ~3 full accumulators produced on b1 and ~3 empty on b2
+    for (let i = 0; i < 360; i++) engine.stepOnce(1 / 60);
+
+    const tel = engine.getTelemetrySnapshot();
+    expect(tel.nodes.fus1.powerKw).toBeCloseTo(15000, 0);
+    expect(tel.nodes['exc-chg'].status).toBe('RUN');
+    expect(tel.global.boardsPower.b1.powerSatisfaction).toBe(1);
+    const chargedCount =
+      (tel.nodes['str-full'].storageSummary?.find((s) => s.itemId === 'accumulator_full')?.amount ?? 0) +
+      (tel.nodes['exc-chg'].outputBuffers[0]?.amount ?? 0);
+    expect(chargedCount).toBeCloseTo(3, 0);
+
+    expect(tel.nodes['exc-dis'].powerKw).toBeCloseTo(45000, 0);
+    expect(tel.global.boardsPower.b2.powerSatisfaction).toBe(1);
+    const dischargedCount =
+      (tel.nodes['str-empty'].storageSummary?.find((s) => s.itemId === 'accumulator')?.amount ?? 0) +
+      (tel.nodes['exc-dis'].outputBuffers[0]?.amount ?? 0);
+    expect(dischargedCount).toBeCloseTo(3, 0);
+  });
+
+  it('converts hydrogen to deuterium in fractionator and bypasses cleanly when out-1 is full', () => {
+    const graph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        { id: 'pod', boardId: 'b1', buildingId: 'landing_pod', enabled: true, stackCount: 1 },
+        { id: 'tnk-in', boardId: 'b1', buildingId: 'fluid_tank', enabled: true, stackCount: 1, portOutFilters: { 'out-0': 'hydrogen' } },
+        { id: 'frc', boardId: 'b1', buildingId: 'fractionator', enabled: true, stackCount: 2 },
+        { id: 'tnk-h2', boardId: 'b1', buildingId: 'fluid_tank', enabled: true, stackCount: 1 },
+        { id: 'tnk-d2', boardId: 'b1', buildingId: 'fluid_tank', enabled: true, stackCount: 1 },
+      ],
+      edges: [
+        { id: 'e-in', boardId: 'b1', source: 'tnk-in', sourceHandle: 'out-0', target: 'frc', targetHandle: 'in-0', beltTier: 2 },
+        { id: 'e-h2', boardId: 'b1', source: 'frc', sourceHandle: 'out-0', target: 'tnk-h2', targetHandle: 'in-0', beltTier: 2 },
+        { id: 'e-d2', boardId: 'b1', source: 'frc', sourceHandle: 'out-1', target: 'tnk-d2', targetHandle: 'in-0', beltTier: 1 },
+      ],
+    };
+
+    const engine = new FixedTimestepEngine({ tickRateHz: 60 });
+    engine.initFromSnapshot(
+      graph,
+      makeEngineState({
+        unlockedTechIds: allTechs,
+        nodeStates: {
+          'tnk-in': { inputs: {}, outputs: {}, storage: { hydrogen: 600 } },
+        },
+      }),
+      1,
+    );
+
+    // Run 30 seconds (1800 ticks): Mk.II belt moves 360 H2 -> 2% converts (~7.2 D2), ~352.8 H2 loops to tnk-h2
+    for (let i = 0; i < 1800; i++) engine.stepOnce(1 / 60);
+    const tel = engine.getTelemetrySnapshot();
+    const d2 = tel.nodes['tnk-d2'].storageSummary?.find((s) => s.itemId === 'deuterium')?.amount ?? 0;
+    const h2Out = tel.nodes['tnk-h2'].storageSummary?.find((s) => s.itemId === 'hydrogen')?.amount ?? 0;
+    expect(tel.nodes.frc.status).toBe('RUN');
+    expect(d2).toBeGreaterThan(6.5);
+    expect(d2).toBeLessThan(8.0);
+    expect(h2Out).toBeGreaterThan(340);
+
+    // Remove d2 output edge and fill out-1 to capacity -> fractionator must NOT block H2 main loop!
+    engine.patchGraph(
+      'b1',
+      graph.nodes,
+      graph.edges.filter((e) => e.id !== 'e-d2'),
+    );
+    const beforeH2 = h2Out;
+    for (let i = 0; i < 1800; i++) engine.stepOnce(1 / 60);
+    const afterBypass = engine.getTelemetrySnapshot();
+    const afterH2 = afterBypass.nodes['tnk-h2'].storageSummary?.find((s) => s.itemId === 'hydrogen')?.amount ?? 0;
+    expect(afterH2).toBeGreaterThan(beforeH2 + 150);
+  });
+
+  it('transports items via PLS drones, ILS vessels, and gas giant orbital_collector with vehicle loading', () => {
+    const graph: EngineGraphSnapshot = {
+      activeBoardId: STARTER_BOARD_ID,
+      boards: [
+        { id: STARTER_BOARD_ID, planetKind: 'terrestrial', solarMultiplier: 1.0 },
+        { id: DESERT_BOARD_ID, planetKind: 'terrestrial', solarMultiplier: 1.3 },
+        { id: GAS_GIANT_BOARD_ID, planetKind: 'gas_giant', solarMultiplier: 0.6 },
+      ],
+      nodes: [
+        // Starter planet: power + PLS supply -> PLS demand (drones) + ILS remote demand (vessels)
+        { id: 'fus-s', boardId: STARTER_BOARD_ID, buildingId: 'mini_fusion_plant', enabled: true, stackCount: 1 },
+        { id: 'fus-s2', boardId: STARTER_BOARD_ID, buildingId: 'mini_fusion_plant', enabled: true, stackCount: 1 },
+        {
+          id: 'pls-sup',
+          boardId: STARTER_BOARD_ID,
+          buildingId: 'planetary_logistics_station',
+          enabled: true,
+          stackCount: 1,
+          logisticsSlots: [{ itemId: 'iron_ingot', localMode: 'supply', maxQuota: 5000 }],
+          droneCount: 0,
+        },
+        {
+          id: 'pls-dem',
+          boardId: STARTER_BOARD_ID,
+          buildingId: 'planetary_logistics_station',
+          enabled: true,
+          stackCount: 1,
+          logisticsSlots: [{ itemId: 'iron_ingot', localMode: 'demand', maxQuota: 5000 }],
+          portOutFilters: { 'out-0': 'iron_ingot' },
+        },
+        { id: 'str-out', boardId: STARTER_BOARD_ID, buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+        {
+          id: 'ils-home',
+          boardId: STARTER_BOARD_ID,
+          buildingId: 'interstellar_logistics_station',
+          enabled: true,
+          stackCount: 1,
+          logisticsSlots: [
+            { itemId: 'titanium_ore', localMode: 'storage', remoteMode: 'demand', maxQuota: 10000 },
+            { itemId: 'deuterium', localMode: 'storage', remoteMode: 'demand', maxQuota: 10000 },
+          ],
+          vesselCount: 0,
+        },
+
+        // Desert planet: ILS remote supply of titanium_ore
+        { id: 'fus-d', boardId: DESERT_BOARD_ID, buildingId: 'mini_fusion_plant', enabled: true, stackCount: 1 },
+        {
+          id: 'ils-desert',
+          boardId: DESERT_BOARD_ID,
+          buildingId: 'interstellar_logistics_station',
+          enabled: true,
+          stackCount: 1,
+          logisticsSlots: [
+            { itemId: 'titanium_ore', localMode: 'storage', remoteMode: 'supply', maxQuota: 10000 },
+          ],
+        },
+
+        // Gas Giant: orbital anchor + free orbital_collector supplying hydrogen & deuterium
+        { id: 'orb-vein', boardId: GAS_GIANT_BOARD_ID, buildingId: 'ore_vein', enabled: true, stackCount: 1, veinResource: 'deuterium', veinPorts: 1 },
+        { id: 'orb-col', boardId: GAS_GIANT_BOARD_ID, buildingId: 'orbital_collector', enabled: true, stackCount: 1 },
+      ],
+      edges: [
+        { id: 'e-pls-out', boardId: STARTER_BOARD_ID, source: 'pls-dem', sourceHandle: 'out-0', target: 'str-out', targetHandle: 'in-0', beltTier: 1 },
+        { id: 'e-orb', boardId: GAS_GIANT_BOARD_ID, source: 'orb-vein', sourceHandle: 'out-0', target: 'orb-col', targetHandle: 'in-0', beltTier: 1, isVeinCoupling: true },
+      ],
+    };
+
+    const engine = new FixedTimestepEngine({ tickRateHz: 60 });
+    engine.initFromSnapshot(
+      graph,
+      makeEngineState({
+        unlockedTechIds: allTechs,
+        warehouse: {
+          logistics_drone: 10,
+          logistics_vessel: 4,
+        },
+        nodeStates: {
+          'fus-s': { inputs: { 'in-0': { itemId: 'deuteron_fuel_rod', amount: 10 } }, outputs: {} },
+          'fus-s2': { inputs: { 'in-0': { itemId: 'deuteron_fuel_rod', amount: 10 } }, outputs: {} },
+          'fus-d': { inputs: { 'in-0': { itemId: 'deuteron_fuel_rod', amount: 10 } }, outputs: {} },
+          'pls-sup': { inputs: {}, outputs: {}, storage: { iron_ingot: 500 } },
+          'ils-desert': { inputs: {}, outputs: {}, storage: { titanium_ore: 500 } },
+        },
+      }),
+      1,
+    );
+
+    // Load 5 drones into pls-sup and 2 vessels into ils-home from backpack
+    expect(engine.setLogisticsVehicles('pls-sup', 'drone', 5)).toBe(5);
+    expect(engine.setLogisticsVehicles('pls-sup', 'vessel', 2)).toBe(0); // PLS cannot hold vessels
+    expect(engine.setLogisticsVehicles('ils-home', 'vessel', 2)).toBe(2);
+    expect(engine.getBackpackTotals().logistics_drone).toBe(5);
+    expect(engine.getBackpackTotals().logistics_vessel).toBe(2);
+
+    // Run 30 seconds (1800 ticks)
+    for (let i = 0; i < 1800; i++) engine.stepOnce(1 / 60);
+
+    const tel = engine.getTelemetrySnapshot();
+    // 5 drones * 24/min = 120/min -> ~60 iron_ingot moved in 30s and emitted out to str-out via portOutFilters
+    const ironDelivered =
+      (tel.nodes['str-out'].storageSummary?.find((s) => s.itemId === 'iron_ingot')?.amount ?? 0) +
+      (tel.nodes['pls-dem'].logisticsStorage?.iron_ingot ?? 0);
+    expect(ironDelivered).toBeGreaterThan(50);
+    // PLS power scales dynamically above 500 kW standby while flying
+    expect(Math.abs(tel.nodes['pls-sup'].powerKw)).toBeGreaterThan(1000);
+
+    // Interstellar vessels moved titanium_ore from Desert and deuterium from Gas Giant Orbital Collector!
+    expect(tel.nodes['ils-home'].logisticsStorage?.titanium_ore ?? 0).toBeGreaterThan(100);
+    expect(tel.nodes['ils-home'].logisticsStorage?.deuterium ?? 0).toBeGreaterThan(15);
+
+    // Flights telemetry includes both drone and vessel routes
+    expect(tel.global.logisticsFlights.some((f) => f.kind === 'drone' && f.itemId === 'iron_ingot')).toBe(true);
+    expect(
+      tel.global.logisticsFlights.some(
+        (f) =>
+          f.kind === 'vessel' &&
+          f.sourceBoardId === DESERT_BOARD_ID &&
+          f.targetBoardId === STARTER_BOARD_ID &&
+          f.itemId === 'titanium_ore',
+      ),
+    ).toBe(true);
+    expect(
+      tel.global.logisticsFlights.some(
+        (f) =>
+          f.kind === 'vessel' &&
+          f.sourceNodeId === 'orb-col' &&
+          f.targetNodeId === 'ils-home' &&
+          f.itemId === 'deuterium',
+      ),
+    ).toBe(true);
+
+    // Retrieve 2 drones back to backpack
+    expect(engine.setLogisticsVehicles('pls-sup', 'drone', -2)).toBe(-2);
+    expect(engine.getTelemetrySnapshot().nodes['pls-sup'].droneCount).toBe(3);
+    expect(engine.getBackpackTotals().logistics_drone).toBe(7);
+  });
+
+  it('unlocks 4-color Tier-7 technology, launches rockets for permanent Dyson shell, persists V2 state, and tracks itemRates + backpack discard', () => {
+    const preT23Techs: TechId[] = TECH_TREE_LIST.filter(
+      (t) => t.id !== 'plane_hyper_industry',
+    ).map((t) => t.id);
+
+    const graph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        { id: 'fus1', boardId: 'b1', buildingId: 'mini_fusion_plant', enabled: true, stackCount: 1 },
+        { id: 'fus2', boardId: 'b1', buildingId: 'mini_fusion_plant', enabled: true, stackCount: 1 },
+        { id: 'lab-res', boardId: 'b1', buildingId: 'matrix_lab', enabled: true, stackCount: 10, labMode: 'research' },
+        { id: 'silo', boardId: 'b1', buildingId: 'vertical_launching_silo', enabled: true, stackCount: 1 },
+      ],
+      edges: [],
+    };
+
+    const engine = new FixedTimestepEngine({ tickRateHz: 60 });
+    engine.initFromSnapshot(
+      graph,
+      makeEngineState({
+        unlockedTechIds: preT23Techs,
+        activeTechId: 'plane_hyper_industry',
+        // Almost complete 4-color tech: only 10 of each matrix remaining
+        techProgress: {
+          plane_hyper_industry: {
+            em_matrix: 2590,
+            energy_matrix: 1990,
+            structure_matrix: 1790,
+            information_matrix: 1190,
+          },
+        },
+        solarSails: 100,
+        warehouse: {
+          em_matrix: 20,
+          energy_matrix: 20,
+          structure_matrix: 20,
+          information_matrix: 20,
+          stone_ore: 50,
+        },
+        nodeStates: {
+          fus1: { inputs: { 'in-0': { itemId: 'deuteron_fuel_rod', amount: 20 } }, outputs: {} },
+          fus2: { inputs: { 'in-0': { itemId: 'deuteron_fuel_rod', amount: 20 } }, outputs: {} },
+          silo: { inputs: { 'in-0': { itemId: 'small_carrier_rocket', amount: 10 } }, outputs: {} },
+        },
+      }),
+      1,
+    );
+
+    // Before T23 unlock, backpack slot limit is 32 (from T17)
+    expect(engine.getTelemetrySnapshot().global.backpackSlotLimit).toBe(32);
+
+    // Discard 30 stone_ore from backpack
+    expect(engine.discardBackpackItem('stone_ore', 30)).toBe(30);
+    expect(engine.getBackpackTotals().stone_ore).toBe(20);
+
+    // Run 60 seconds (3600 ticks):
+    // - 10-layer research lab finishes 4-color T23 quickly -> backpack expands to 48!
+    // - Silo launches 5 rockets (5/min) -> dysonStructurePoints ~= 5 (capacity = 100 cell sails)
+    // - Dyson shell absorbs orbiting solar sails at 60/min -> ~55+ permanent dysonCellSails!
+    for (let i = 0; i < 3600; i++) engine.stepOnce(1 / 60);
+
+    const notices = engine.drainTechUnlockNotices();
+    expect(notices.some((n) => n.techId === 'plane_hyper_industry')).toBe(true);
+
+    const tel = engine.getTelemetrySnapshot();
+    expect(tel.global.backpackSlotLimit).toBe(48);
+    expect(tel.nodes.silo.status).toBe('FIRING');
+    expect(engine.getDysonStructurePoints()).toBeCloseTo(5, 0);
+    expect(engine.getDysonCellSails()).toBeGreaterThan(45);
+    expect(tel.global.dysonOrbitPowerKw).toBeGreaterThan(
+      5 * 96 + 45 * 36,
+    );
+    // Live itemRates tracks small_carrier_rocket & deuteron_fuel_rod consumption
+    expect(tel.global.itemRates.small_carrier_rocket?.consPerMin).toBeCloseTo(5, 0);
+    expect(tel.global.boardItemRates.deuteron_fuel_rod?.consPerMin).toBeCloseTo(4, 0);
+
+    // Verify permanent dysonCellSails never decay even if no rockets/sails are launched
+    const saved = engine.exportStateSnapshot(123456);
+    expect(saved.dysonStructurePoints).toBeGreaterThan(4.9);
+    expect(saved.dysonCellSails).toBeGreaterThan(45);
+
+    const restored = new FixedTimestepEngine({ tickRateHz: 60 });
+    restored.initFromSnapshot(
+      { activeBoardId: 'b1', nodes: [], edges: [] },
+      { ...saved, solarSails: 0 },
+      1,
+    );
+    const cellBefore = restored.getDysonCellSails();
+    for (let i = 0; i < 3600; i++) restored.stepOnce(1 / 60);
+    expect(restored.getDysonCellSails()).toBeCloseTo(cellBefore, 5);
   });
 });

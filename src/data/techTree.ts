@@ -1,6 +1,7 @@
 import type { BeltTier } from './belts';
 import type { BuildingId } from './buildings';
 import { BUILDINGS_BY_ID } from './buildings';
+import { BACKPACK_SLOT_LIMIT } from './items';
 import type { RecipeId } from './recipes';
 
 export type TechId =
@@ -15,23 +16,43 @@ export type TechId =
   | 'graphene_mk2'
   | 'dyson_swarm_tech'
   | 'ray_receiver_tech'
-  | 'hyper_logistics_2';
+  | 'hyper_logistics_2'
+  | 'steel_thruster'
+  | 'semiconductor_processor'
+  | 'planetary_exploration_1'
+  | 'structure_matrix_tech'
+  | 'planetary_logistics'
+  | 'titanium_alloy_fluid'
+  | 'interstellar_logistics'
+  | 'deuterium_fusion'
+  | 'information_matrix_tech'
+  | 'gas_giant_harvest'
+  | 'plane_hyper_industry'
+  | 'dyson_shell_rocket';
+
+export type TechTier = 1 | 2 | 3 | 4 | 5 | 6 | 7;
+
+export interface TechCost {
+  em_matrix: number;
+  energy_matrix: number;
+  structure_matrix?: number;
+  information_matrix?: number;
+}
 
 export interface TechDef {
   id: TechId;
   order: number;
-  tier: 1 | 2 | 3 | 4;
+  tier: TechTier;
   name: string;
   code: string;
   description: string;
   prerequisites: TechId[];
-  cost: {
-    em_matrix: number;
-    energy_matrix: number;
-  };
+  cost: TechCost;
   unlockBuildings: BuildingId[];
   unlockRecipes: RecipeId[];
   unlockBeltTier?: BeltTier;
+  unlockPlanetSlot?: 2 | 3 | 4;
+  backpackSlotCap?: number;
   processorStackCap?: number;
   verticalStackCap?: number;
   miningBonusMultiplier?: number;
@@ -211,6 +232,210 @@ export const TECH_TREE_LIST: TechDef[] = [
     verticalStackCap: 10,
     miningBonusMultiplier: 1.25,
   },
+  // V2 Techs (T13 ~ T24, Tier 5 ~ 7)
+  {
+    id: 'steel_thruster',
+    order: 13,
+    tier: 5,
+    name: '高强度钢材与推进器',
+    code: 'T13',
+    description: '解锁钢材冶炼与推进器装配，奠定重型物流塔与无人机工业基础。',
+    prerequisites: ['energy_matrix_tech'],
+    cost: { em_matrix: 600, energy_matrix: 400 },
+    unlockBuildings: [],
+    unlockRecipes: ['smelt_steel', 'craft_thruster'],
+  },
+  {
+    id: 'semiconductor_processor',
+    order: 14,
+    tier: 5,
+    name: '半导体与中央处理器',
+    code: 'T14',
+    description: '解锁石矿提硅、高纯硅、晶格硅、微晶元件与处理器配方，迈向自动化算力时代。',
+    prerequisites: ['energy_matrix_tech'],
+    cost: { em_matrix: 800, energy_matrix: 600 },
+    unlockBuildings: [],
+    unlockRecipes: [
+      'smelt_silicon_from_stone',
+      'smelt_high_purity_silicon',
+      'smelt_crystal_silicon',
+      'craft_microcrystalline',
+      'craft_processor',
+    ],
+  },
+  {
+    id: 'planetary_exploration_1',
+    order: 15,
+    tier: 5,
+    name: '行星际探索 I · 荒漠星',
+    code: 'T15',
+    description: '解锁 [02] 风蚀荒漠星（富含硅石/钛石、1.3x 光照）与钛块冶炼。',
+    prerequisites: ['steel_thruster', 'semiconductor_processor'],
+    cost: { em_matrix: 1000, energy_matrix: 800 },
+    unlockBuildings: [],
+    unlockRecipes: ['smelt_titanium_ingot'],
+    unlockPlanetSlot: 2,
+  },
+  {
+    id: 'structure_matrix_tech',
+    order: 16,
+    tier: 5,
+    name: '结构矩阵 (黄糖)',
+    code: 'T16',
+    description: '解锁金刚石、塑料、有机晶体及结构矩阵（黄糖）合成配方。',
+    prerequisites: ['chemical_tech'],
+    cost: { em_matrix: 1200, energy_matrix: 1000 },
+    unlockBuildings: [],
+    unlockRecipes: [
+      'smelt_diamond',
+      'chem_plastic',
+      'chem_organic_crystal',
+      'matrix_yellow',
+    ],
+  },
+  {
+    id: 'planetary_logistics',
+    order: 17,
+    tier: 6,
+    name: '行星内物流系统',
+    code: 'T17',
+    description: '解锁行星内物流站 (PLS) 与物流运输机；全局背包扩容至 32 格。',
+    prerequisites: [
+      'planetary_exploration_1',
+      'structure_matrix_tech',
+      'hyper_logistics_2',
+    ],
+    cost: { em_matrix: 1200, energy_matrix: 800, structure_matrix: 400 },
+    unlockBuildings: ['planetary_logistics_station'],
+    unlockRecipes: ['craft_logistics_drone'],
+    backpackSlotCap: 32,
+  },
+  {
+    id: 'titanium_alloy_fluid',
+    order: 18,
+    tier: 6,
+    name: '钛合金冶金与流体储罐',
+    code: 'T18',
+    description: '解锁钛合金、加力推进器与大容量垂直储液罐。',
+    prerequisites: ['planetary_exploration_1', 'structure_matrix_tech'],
+    cost: { em_matrix: 1400, energy_matrix: 1000, structure_matrix: 600 },
+    unlockBuildings: ['fluid_tank'],
+    unlockRecipes: ['smelt_titanium_alloy', 'craft_reinforced_thruster'],
+  },
+  {
+    id: 'interstellar_logistics',
+    order: 19,
+    tier: 6,
+    name: '星际物流与极寒珍奇星',
+    code: 'T19',
+    description: '解锁星际物流站 (ILS)、星际运输船、[03] 极寒珍奇星及可燃冰/金伯利珍奇配方。',
+    prerequisites: ['planetary_logistics', 'titanium_alloy_fluid'],
+    cost: { em_matrix: 1600, energy_matrix: 1200, structure_matrix: 900 },
+    unlockBuildings: ['interstellar_logistics_station'],
+    unlockRecipes: [
+      'craft_logistics_vessel',
+      'chem_fire_ice',
+      'smelt_diamond_kimberlite',
+    ],
+    unlockPlanetSlot: 3,
+  },
+  {
+    id: 'deuterium_fusion',
+    order: 20,
+    tier: 6,
+    name: '重氢分馏、储能与微型聚变',
+    code: 'T20',
+    description: '解锁分馏塔、氘核燃料棒、微型聚变电站 (+15 MW)、蓄电器阵列与能量枢纽 (±45 MW)。',
+    prerequisites: ['titanium_alloy_fluid', 'hyper_logistics_2'],
+    cost: { em_matrix: 1800, energy_matrix: 1400, structure_matrix: 1200 },
+    unlockBuildings: [
+      'fractionator',
+      'mini_fusion_plant',
+      'accumulator_node',
+      'energy_exchanger',
+    ],
+    unlockRecipes: ['craft_deuteron_fuel_rod', 'craft_accumulator'],
+  },
+  {
+    id: 'information_matrix_tech',
+    order: 21,
+    tier: 6,
+    name: '信息矩阵 (紫糖)',
+    code: 'T21',
+    description: '解锁碳纳米管、粒子宽带及信息矩阵（紫糖）合成配方。',
+    prerequisites: ['graphene_mk2', 'titanium_alloy_fluid'],
+    cost: { em_matrix: 2000, energy_matrix: 1600, structure_matrix: 1400 },
+    unlockBuildings: [],
+    unlockRecipes: [
+      'chem_carbon_nanotube',
+      'craft_particle_broadband',
+      'matrix_purple',
+    ],
+  },
+  {
+    id: 'gas_giant_harvest',
+    order: 22,
+    tier: 7,
+    name: '气态巨星轨道采集',
+    code: 'T22',
+    description: '解锁 [04] 环带气态巨星与轨道采集器，无限开采星际氢与重氢。',
+    prerequisites: ['interstellar_logistics', 'information_matrix_tech'],
+    cost: {
+      em_matrix: 2200,
+      energy_matrix: 1800,
+      structure_matrix: 1400,
+      information_matrix: 800,
+    },
+    unlockBuildings: ['orbital_collector'],
+    unlockRecipes: [],
+    unlockPlanetSlot: 4,
+  },
+  {
+    id: 'plane_hyper_industry',
+    order: 23,
+    tier: 7,
+    name: '位面超工业与极速集装 III',
+    code: 'T23',
+    description: '解锁大型采矿机、位面熔炉 (2.0x) 与制造台 Mk.III (1.5x)；背包升至 48 格，加工阵列 ×12，堆叠 15 层，采矿 1.5x。',
+    prerequisites: ['information_matrix_tech', 'hyper_logistics_2'],
+    cost: {
+      em_matrix: 2600,
+      energy_matrix: 2000,
+      structure_matrix: 1800,
+      information_matrix: 1200,
+    },
+    unlockBuildings: ['miner_mk2', 'plane_smelter', 'assembler_mk3'],
+    unlockRecipes: [],
+    backpackSlotCap: 48,
+    processorStackCap: 12,
+    verticalStackCap: 15,
+    miningBonusMultiplier: 1.5,
+  },
+  {
+    id: 'dyson_shell_rocket',
+    order: 24,
+    tier: 7,
+    name: '垂直发射与永久戴森球壳',
+    code: 'T24',
+    description: '解锁框架材料、戴森球组件、小型运载火箭与垂直发射井，构筑永不衰减的恒星戴森壳。',
+    prerequisites: [
+      'dyson_swarm_tech',
+      'deuterium_fusion',
+      'information_matrix_tech',
+    ],
+    cost: {
+      em_matrix: 3200,
+      energy_matrix: 2600,
+      structure_matrix: 2400,
+      information_matrix: 1800,
+    },
+    unlockBuildings: ['vertical_launching_silo'],
+    unlockRecipes: [
+      'craft_frame_material',
+      'craft_dyson_component',
+      'craft_small_carrier_rocket',
+    ],
+  },
 ];
 
 export const TECH_BY_ID: Record<TechId, TechDef> = Object.fromEntries(
@@ -300,6 +525,32 @@ export function getMiningBonusMultiplier(unlockedTechIds: readonly TechId[]): nu
     }
   }
   return bonus;
+}
+
+export function getMaxUnlockedPlanetSlot(
+  unlockedTechIds: readonly TechId[],
+): 1 | 2 | 3 | 4 {
+  let maxSlot: 1 | 2 | 3 | 4 = 1;
+  for (const techId of unlockedTechIds) {
+    const slot = TECH_BY_ID[techId]?.unlockPlanetSlot;
+    if (slot && slot > maxSlot) {
+      maxSlot = slot;
+    }
+  }
+  return maxSlot;
+}
+
+export function getBackpackSlotLimit(
+  unlockedTechIds: readonly TechId[],
+): number {
+  let cap = BACKPACK_SLOT_LIMIT;
+  for (const techId of unlockedTechIds) {
+    const nextCap = TECH_BY_ID[techId]?.backpackSlotCap;
+    if (nextCap && nextCap > cap) {
+      cap = nextCap;
+    }
+  }
+  return cap;
 }
 
 export function canResearchTech(
