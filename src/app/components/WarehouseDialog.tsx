@@ -184,7 +184,7 @@ export function WarehouseDialog({
         onOpenChange={onOpenChange}
         title="BACKPACK"
         subtitle="伊卡洛斯背包 & 物料图鉴"
-        description="建造设施与手搓合成均消耗背包内库存。手采与手搓成品进入背包；产线大宗产物请接入储物仓，右键储物仓即可取出到背包。"
+        description="建造设施与手搓合成均消耗背包内库存。手采与手搓成品进入背包；产线大宗产物请接入储物仓/储液罐，右键即可取出到背包，点击物料详情可丢弃销毁多余物品。"
         size="xl"
         footer={
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
@@ -203,8 +203,8 @@ export function WarehouseDialog({
                 </strong>{' '}
                 格
                 {storageLimitSlotsTotal > 0
-                  ? ` · 画布储物仓 ${storageUsedSlotsTotal}/${storageLimitSlotsTotal} 格`
-                  : ' · 画布暂无储物仓'}
+                  ? ` · 画布仓储 ${storageUsedSlotsTotal}/${storageLimitSlotsTotal} 格`
+                  : ' · 画布暂无储物仓/储液罐'}
               </span>
             </div>
             <div className="flex items-center gap-2">
@@ -260,23 +260,35 @@ export function WarehouseDialog({
                   style={{ width: `${backpackPct}%` }}
                 />
               </div>
+              <div className="flex items-center justify-between text-[10.5px] text-fg-muted">
+                <span>点击任意物料卡片可查看详情、手搓或丢弃销毁</span>
+                {backpackSlotLimit < 48 ? (
+                  <span className="tabular-nums text-sky">
+                    物流科技可扩容至 {backpackSlotLimit < 32 ? '32 / 48' : '48'} 格
+                  </span>
+                ) : (
+                  <span className="text-teal">已达最大扩容 (48 格)</span>
+                )}
+              </div>
             </div>
 
             <div className="flex items-center justify-between gap-2 rounded-[4px] border border-subtle bg-header p-2.5">
               <div className="space-y-0.5">
                 <div className="inline-flex items-center gap-1.5 text-[12px] font-bold text-fg-primary">
                   <Box className="h-4 w-4 text-sky" />
-                  <span>画布储物仓总容量</span>
+                  <span>画布仓储总容量</span>
                 </div>
                 <div className="text-[11px] text-fg-muted">
-                  右键画布上的储物仓即可将存货取出到背包
+                  右键画布上的储物仓或储液罐即可存取物品
                 </div>
               </div>
               <div className="shrink-0 text-right tabular-nums">
                 <div className="text-[14px] font-extrabold text-sky">
                   {storageUsedSlotsTotal} / {storageLimitSlotsTotal} 格
                 </div>
-                <div className="text-[10.5px] text-fg-muted">20 格/层</div>
+                <div className="text-[10.5px] text-fg-muted">
+                  仓 20 格/层 · 罐 50 格/层
+                </div>
               </div>
             </div>
           </div>
@@ -375,7 +387,7 @@ export function WarehouseDialog({
                                   {item.state === 'fluid' ? (
                                     <StateTag tone="blue">流体</StateTag>
                                   ) : null}
-                                  {item.fuelBurnRatePerMin ? (
+                                  {item.fuelBurnRatePerMin || item.id === 'deuteron_fuel_rod' ? (
                                     <StateTag tone="orange">燃料</StateTag>
                                   ) : null}
                                   {usedSlots > 0 ? (
