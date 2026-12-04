@@ -69,6 +69,8 @@ export interface FactoryNodeData extends Record<string, unknown> {
   splitterFilterItem?: ItemId | null;
   /** For storage_mk1 */
   storageSyncMaterials?: boolean;
+  /** Automated intake slot cap ratio for storage_mk1 (0.25 | 0.5 | 0.75 | 1) */
+  storageLimitRatio?: number;
   /** For blueprint_module */
   blueprint?: BlueprintModuleSpec;
   notes?: string;

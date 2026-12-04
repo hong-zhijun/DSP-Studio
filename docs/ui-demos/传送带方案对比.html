@@ -1,0 +1,830 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DSP-Studio 传送带视觉与交互方案对比</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        font-family: var(--font-mono, 'JetBrains Mono', Consolas, 'Microsoft YaHei', monospace);
+        color: var(--foreground, #e2e8f0);
+      }
+
+      .wrap {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 12px 14px;
+        border: 1px solid var(--border, #243040);
+        border-radius: var(--radius, 4px);
+        background: var(--card, #11161c);
+      }
+
+      .group {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .label {
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        color: var(--muted-foreground, #94a3b8);
+        text-transform: uppercase;
+      }
+
+      .btn {
+        cursor: pointer;
+        border: 1px solid var(--border, #364960);
+        border-radius: 3px;
+        background: var(--secondary, #19222d);
+        color: var(--foreground, #e2e8f0);
+        padding: 4px 10px;
+        font-family: inherit;
+        font-size: 11.5px;
+        font-weight: 600;
+        transition: border-color 120ms, background-color 120ms, color 120ms;
+      }
+
+      .btn:hover {
+        border-color: var(--primary, #2dd4bf);
+      }
+
+      .btn.active {
+        border-color: var(--primary, #2dd4bf);
+        background: var(--accent-surface, rgba(45, 212, 191, 0.14));
+        color: var(--primary, #2dd4bf);
+      }
+
+      .btn.danger.active {
+        border-color: var(--destructive, #f87171);
+        background: var(--destructive-surface, rgba(248, 113, 113, 0.14));
+        color: var(--destructive, #f87171);
+      }
+
+      .zoom-box {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .zoom-box input[type='range'] {
+        width: 118px;
+        accent-color: var(--primary, #2dd4bf);
+        cursor: pointer;
+      }
+
+      .zoom-val {
+        min-width: 44px;
+        font-size: 12px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        color: var(--primary, #2dd4bf);
+      }
+
+      .grid-3 {
+        display: grid;
+        grid-template-columns: 1fr;
+        gap: 12px;
+      }
+
+      .scheme-card {
+        border: 1px solid var(--border, #243040);
+        border-left: 3px solid var(--border, #364960);
+        border-radius: var(--radius, 4px);
+        background: var(--card, #11161c);
+        overflow: hidden;
+      }
+
+      .scheme-card.recommended {
+        border-left-color: var(--primary, #2dd4bf);
+      }
+
+      .scheme-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--border, #243040);
+        background: var(--secondary, #161d26);
+      }
+
+      .scheme-title {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 13px;
+        font-weight: 700;
+      }
+
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 6px;
+        border-radius: 2px;
+        font-size: 10.5px;
+        font-weight: 700;
+        letter-spacing: 0.03em;
+      }
+
+      .badge-teal {
+        background: var(--accent-surface, rgba(45, 212, 191, 0.14));
+        color: var(--primary, #2dd4bf);
+      }
+
+      .badge-info {
+        background: rgba(56, 189, 248, 0.14);
+        color: var(--info, #38bdf8);
+      }
+
+      .badge-warn {
+        background: var(--warning-surface, rgba(251, 146, 60, 0.14));
+        color: var(--warning, #fb923c);
+      }
+
+      .scheme-desc {
+        font-size: 11.5px;
+        color: var(--muted-foreground, #94a3b8);
+      }
+
+      .stage-wrap {
+        position: relative;
+        width: 100%;
+        height: 220px;
+        overflow: hidden;
+      }
+
+      .stage-wrap.tall {
+        height: 310px;
+      }
+
+      canvas.belt-stage {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+
+      .stage-hud {
+        position: absolute;
+        right: 10px;
+        bottom: 8px;
+        padding: 3px 8px;
+        border: 1px solid var(--border, #243040);
+        border-radius: 2px;
+        background: var(--card, rgba(17, 22, 28, 0.9));
+        font-size: 10.5px;
+        font-variant-numeric: tabular-nums;
+        color: var(--muted-foreground, #94a3b8);
+        pointer-events: none;
+      }
+
+      .scheme-foot {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 8px 14px;
+        border-top: 1px solid var(--border, #243040);
+        font-size: 11.5px;
+        color: var(--muted-foreground, #94a3b8);
+      }
+
+      .pros {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+
+      .pros strong {
+        color: var(--foreground, #e2e8f0);
+      }
+
+      .preload-icons {
+        display: none;
+      }
+
+      .summary-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 11.5px;
+        border: 1px solid var(--border, #243040);
+        border-radius: var(--radius, 4px);
+        overflow: hidden;
+        background: var(--card, #11161c);
+      }
+
+      .summary-table th,
+      .summary-table td {
+        padding: 8px 10px;
+        border-bottom: 1px solid var(--border, #243040);
+        text-align: left;
+      }
+
+      .summary-table th {
+        background: var(--secondary, #161d26);
+        color: var(--muted-foreground, #94a3b8);
+        font-size: 11px;
+        font-weight: 700;
+      }
+
+      .summary-table tr:last-child td {
+        border-bottom: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="preload-icons">
+      <img id="ico-iron_ore" src="D:/workspace/node/DSP-studio/public/icons/items/iron_ore.png" alt="" />
+      <img id="ico-iron_ingot" src="D:/workspace/node/DSP-studio/public/icons/items/iron_ingot.png" alt="" />
+      <img id="ico-gear" src="D:/workspace/node/DSP-studio/public/icons/items/gear.png" alt="" />
+      <img id="ico-copper_ingot" src="D:/workspace/node/DSP-studio/public/icons/items/copper_ingot.png" alt="" />
+      <img id="ico-circuit_board" src="D:/workspace/node/DSP-studio/public/icons/items/circuit_board.png" alt="" />
+      <img id="ico-em_matrix" src="D:/workspace/node/DSP-studio/public/icons/items/em_matrix.png" alt="" />
+    </div>
+
+    <div class="wrap">
+      <!-- Interactive Controls -->
+      <div class="toolbar">
+        <div class="group">
+          <span class="label">传送带等级</span>
+          <button type="button" class="btn active" data-tier="1">Mk.I (120/m)</button>
+          <button type="button" class="btn" data-tier="2">Mk.II 绿带 (300/m)</button>
+          <button type="button" class="btn" data-tier="3">Mk.III 蓝带 (900/m)</button>
+        </div>
+
+        <div class="group">
+          <span class="label">工况</span>
+          <button type="button" class="btn active" data-state="run">正常运转</button>
+          <button type="button" class="btn danger" data-state="jam">模拟下游堵车</button>
+        </div>
+
+        <div class="zoom-box">
+          <span class="label">画布缩放</span>
+          <input id="zoomSlider" type="range" min="0.40" max="1.25" step="0.05" value="0.90" />
+          <span id="zoomVal" class="zoom-val">0.90×</span>
+        </div>
+      </div>
+
+      <!-- Scheme 1 -->
+      <div class="scheme-card">
+        <div class="scheme-head">
+          <div class="scheme-title">
+            <span>方案 1 // 极简 CAD 双轨脉冲（无图标）</span>
+            <span class="badge badge-info">零视觉噪音</span>
+          </div>
+          <span class="scheme-desc">升级为双轨履带 + 方向箭头 + 色块脉冲 + 自由拐点节点，全程不放图标</span>
+        </div>
+        <div class="stage-wrap">
+          <canvas id="canvas-s1" class="belt-stage"></canvas>
+          <div id="hud-s1" class="stage-hud"></div>
+        </div>
+        <div class="scheme-foot">
+          <div class="pros">
+            <span><strong>画面：</strong>最干净克制、硬核工程感</span>
+            <span><strong>性能：</strong>极低开销</span>
+            <span><strong>改造量：</strong>小</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Scheme 2 -->
+      <div class="scheme-card recommended">
+        <div class="scheme-head">
+          <div class="scheme-title">
+            <span>方案 2 // LOD 缩放自适应传送带（拉远脉冲 ↔ 拉近真实图标）</span>
+            <span class="badge badge-teal">推荐方案</span>
+          </div>
+          <span class="scheme-desc">拖动上方「画布缩放」到 0.65× 以下/以上亲自感受无缝切换（支持自由拐点/T型分叉）</span>
+        </div>
+        <div class="stage-wrap">
+          <canvas id="canvas-s2" class="belt-stage"></canvas>
+          <div id="hud-s2" class="stage-hud"></div>
+        </div>
+        <div class="scheme-foot">
+          <div class="pros">
+            <span><strong>拉远(&lt;0.65×)：</strong>清爽纯色脉冲</span>
+            <span><strong>拉近(≥0.65×)：</strong>真实物品图标沿履带流动</span>
+            <span><strong>性能：</strong>视口裁剪 + Canvas 预解码零卡顿</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Scheme 3 -->
+      <div class="scheme-card">
+        <div class="scheme-head">
+          <div class="scheme-title">
+            <span>方案 3 // 重度物理传送带（粗履带 + 逐格真实堆积 + 传输延迟）</span>
+            <span class="badge badge-warn">戴森球还原度最高</span>
+          </div>
+          <span class="scheme-desc">点击上方「模拟下游堵车」查看货物从末端一格一格往上游塞满整条带子的效果</span>
+        </div>
+        <div class="stage-wrap">
+          <canvas id="canvas-s3" class="belt-stage"></canvas>
+          <div id="hud-s3" class="stage-hud"></div>
+        </div>
+        <div class="scheme-foot">
+          <div class="pros">
+            <span><strong>画面：</strong>最接近戴森球实机质感，带物理长度与满带堵车队列</span>
+            <span><strong>性能：</strong>中等（需引擎维护带内队列）</span>
+            <span><strong>改造量：</strong>中偏大</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Summary comparison -->
+      <table class="summary-table">
+        <thead>
+          <tr>
+            <th>维度</th>
+            <th>方案 1 · 极简双轨</th>
+            <th>方案 2 · LOD 自适应（推荐）</th>
+            <th>方案 3 · 物理逐格履带</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>戴森球爽感</strong></td>
+            <td>中等（偏硬核流程图）</td>
+            <td>高（拉近能看到实物排队列流淌）</td>
+            <td>极高（连堵车堆积、长带延迟都真实）</td>
+          </tr>
+          <tr>
+            <td><strong>全图拉远清晰度</strong></td>
+            <td>极佳</td>
+            <td>极佳（自动切回极简色块）</td>
+            <td>一般（带子更粗、密布时偏满）</td>
+          </tr>
+          <tr>
+            <td><strong>大厂 500 带性能</strong></td>
+            <td>60 FPS 毫无压力</td>
+            <td>60 FPS（拉近只画视口内几十条）</td>
+            <td>较吃引擎模拟与绘制（仍可优化）</td>
+          </tr>
+          <tr>
+            <td><strong>可叠加玩法</strong></td>
+            <td colspan="3">三套方案均支持：<strong>传送带按长度耗材（拆带退料）</strong> + <strong>迷你拐点 / T 型总线节点</strong>自由绕线</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <script>
+      (function () {
+        const state = {
+          tier: 1,
+          jammed: false,
+          zoom: 0.9,
+          phase: 0,
+          // Scheme 3 physical belt queue per belt [0..1] positions
+          physBelts: [],
+        };
+
+        const TIER_META = {
+          1: { name: 'Mk.I', speed: 46, color: '#64748b', rail: '#475569', arrow: '#94a3b8' },
+          2: { name: 'Mk.II 绿带', speed: 92, color: '#2dd4bf', rail: '#0f766e', arrow: '#5eead4' },
+          3: { name: 'Mk.III 蓝带', speed: 165, color: '#38bdf8', rail: '#0369a1', arrow: '#7dd3fc' },
+        };
+
+        const ICONS = {
+          iron_ore: document.getElementById('ico-iron_ore'),
+          iron_ingot: document.getElementById('ico-iron_ingot'),
+          gear: document.getElementById('ico-gear'),
+          copper_ingot: document.getElementById('ico-copper_ingot'),
+          circuit_board: document.getElementById('ico-circuit_board'),
+          em_matrix: document.getElementById('ico-em_matrix'),
+        };
+
+        // Shared factory mini-scene in world coords (680 x 210)
+        const NODES = [
+          { id: 'miner', x: 18, y: 26, w: 112, h: 58, code: 'MIN', title: '采矿机', accent: '#38bdf8', item: 'iron_ore' },
+          { id: 'smelt', x: 214, y: 26, w: 122, h: 58, code: 'SML', title: '电弧熔炉', accent: '#2dd4bf', item: 'iron_ingot' },
+          { id: 'asm', x: 430, y: 26, w: 126, h: 58, code: 'AS1', title: '制造台', accent: '#2dd4bf', item: 'gear' },
+          { id: 'str', x: 584, y: 126, w: 84, h: 58, code: 'STR', title: '储物仓', accent: '#38bdf8', item: 'gear' },
+          { id: 'cu', x: 18, y: 126, w: 112, h: 58, code: 'SML', title: '铜熔炉', accent: '#fb923c', item: 'copper_ingot' },
+          { id: 'pcb', x: 280, y: 126, w: 126, h: 58, code: 'AS2', title: '电路板台', accent: '#a78bfa', item: 'circuit_board' },
+        ];
+
+        // Orthogonal conveyor routes with manual waypoint corner
+        const BELTS = [
+          {
+            id: 'b1',
+            item: 'iron_ore',
+            color: '#38bdf8',
+            points: [
+              { x: 130, y: 55 },
+              { x: 214, y: 55 },
+            ],
+            jamTarget: false,
+          },
+          {
+            id: 'b2',
+            item: 'iron_ingot',
+            color: '#60a5fa',
+            points: [
+              { x: 336, y: 55 },
+              { x: 430, y: 55 },
+            ],
+            jamTarget: false,
+          },
+          {
+            id: 'b3',
+            item: 'gear',
+            color: '#2dd4bf',
+            waypoint: { x: 626, y: 55 },
+            points: [
+              { x: 556, y: 55 },
+              { x: 626, y: 55 },
+              { x: 626, y: 126 },
+            ],
+            jamTarget: true,
+          },
+          {
+            id: 'b4',
+            item: 'copper_ingot',
+            color: '#fb923c',
+            points: [
+              { x: 130, y: 155 },
+              { x: 280, y: 155 },
+            ],
+            jamTarget: false,
+          },
+          {
+            id: 'b5',
+            item: 'circuit_board',
+            color: '#2dd4bf',
+            points: [
+              { x: 406, y: 155 },
+              { x: 584, y: 155 },
+            ],
+            jamTarget: true,
+          },
+        ];
+
+        function polylineLength(pts) {
+          let len = 0;
+          for (let i = 0; i < pts.length - 1; i++) {
+            len += Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
+          }
+          return len;
+        }
+
+        function samplePolyline(pts, dist) {
+          let rem = Math.max(0, dist);
+          for (let i = 0; i < pts.length - 1; i++) {
+            const dx = pts[i + 1].x - pts[i].x;
+            const dy = pts[i + 1].y - pts[i].y;
+            const seg = Math.hypot(dx, dy);
+            if (rem <= seg || i === pts.length - 2) {
+              const r = seg <= 0.001 ? 0 : Math.min(1, rem / seg);
+              return {
+                x: pts[i].x + dx * r,
+                y: pts[i].y + dy * r,
+                angle: Math.atan2(dy, dx),
+              };
+            }
+            rem -= seg;
+          }
+          return { x: pts[0].x, y: pts[0].y, angle: 0 };
+        }
+
+        // Init physical items for Scheme 3
+        function initPhysBelts() {
+          state.physBelts = BELTS.map((b) => {
+            const len = polylineLength(b.points);
+            const spacing = 22;
+            const items = [];
+            for (let d = 14; d < len - 10; d += spacing * 1.45) {
+              items.push(d);
+            }
+            return { belt: b, len, spacing, items, spawnAcc: 0 };
+          });
+        }
+        initPhysBelts();
+
+        function stepPhysBelts(dt) {
+          const v = TIER_META[state.tier].speed;
+          for (const pb of state.physBelts) {
+            const jammedHere = state.jammed && pb.belt.jamTarget;
+            // Sort descending (closest to output first)
+            pb.items.sort((a, b) => b - a);
+            for (let i = 0; i < pb.items.length; i++) {
+              const cur = pb.items[i];
+              let maxPos = jammedHere ? pb.len - 10 : pb.len + 12;
+              if (i > 0) {
+                maxPos = Math.min(maxPos, pb.items[i - 1] - pb.spacing);
+              }
+              const next = Math.min(maxPos, cur + v * dt);
+              pb.items[i] = next;
+            }
+            // Remove items that exited the output end (when not jammed)
+            if (!jammedHere) {
+              pb.items = pb.items.filter((d) => d < pb.len - 2);
+            }
+            // Spawn new items at start if space is clear
+            pb.spawnAcc += v * dt;
+            const lastItem = pb.items.length > 0 ? pb.items[pb.items.length - 1] : Infinity;
+            if (pb.spawnAcc >= pb.spacing * (state.jammed ? 1.02 : 1.35) && lastItem >= pb.spacing + 4) {
+              pb.items.push(6);
+              pb.spawnAcc = 0;
+            }
+          }
+        }
+
+        function getThemeColors() {
+          const cs = getComputedStyle(document.documentElement);
+          const isLight =
+            document.documentElement.classList.contains('light') ||
+            (cs.getPropertyValue('--background') || '').includes('255');
+          return {
+            bg: isLight ? '#eef2f6' : '#0b0e11',
+            gridMinor: isLight ? 'rgba(100,116,139,0.14)' : 'rgba(56,189,248,0.05)',
+            gridMajor: isLight ? 'rgba(100,116,139,0.24)' : 'rgba(56,189,248,0.11)',
+            panel: isLight ? '#ffffff' : '#11161c',
+            header: isLight ? '#f8fafc' : '#161d26',
+            border: isLight ? '#94a3b8' : '#364960',
+            fg: isLight ? '#0f172a' : '#e2e8f0',
+            muted: isLight ? '#64748b' : '#94a3b8',
+            beltBed: isLight ? '#cbd5e1' : '#151f2b',
+          };
+        }
+
+        function drawGrid(ctx, w, h, colors, zoom) {
+          ctx.fillStyle = colors.bg;
+          ctx.fillRect(0, 0, w, h);
+          const minor = Math.max(10, 20 * zoom);
+          const major = minor * 5;
+          ctx.lineWidth = 1;
+
+          ctx.strokeStyle = colors.gridMinor;
+          ctx.beginPath();
+          for (let x = 0; x < w; x += minor) {
+            ctx.moveTo(x + 0.5, 0);
+            ctx.lineTo(x + 0.5, h);
+          }
+          for (let y = 0; y < h; y += minor) {
+            ctx.moveTo(0, y + 0.5);
+            ctx.lineTo(w, y + 0.5);
+          }
+          ctx.stroke();
+
+          ctx.strokeStyle = colors.gridMajor;
+          ctx.beginPath();
+          for (let x = 0; x < w; x += major) {
+            ctx.moveTo(x + 0.5, 0);
+            ctx.lineTo(x + 0.5, h);
+          }
+          for (let y = 0; y < h; y += major) {
+            ctx.moveTo(0, y + 0.5);
+            ctx.lineTo(w, y + 0.5);
+          }
+          ctx.stroke();
+        }
+
+        function drawNodes(ctx, colors) {
+          for (const n of NODES) {
+            ctx.fillStyle = colors.panel;
+            ctx.fillRect(n.x, n.y, n.w, n.h);
+            ctx.fillStyle = colors.header;
+            ctx.fillRect(n.x, n.y, n.w, 20);
+            ctx.strokeStyle = colors.border;
+            ctx.lineWidth = 1.2;
+            ctx.strokeRect(n.x, n.y, n.w, n.h);
+            ctx.fillStyle = n.accent;
+            ctx.fillRect(n.x, n.y, 3, n.h);
+
+            ctx.fillStyle = colors.fg;
+            ctx.font = 'bold 10.5px JetBrains Mono, Consolas, monospace';
+            ctx.fillText('[' + n.code + '] ' + n.title, n.x + 8, n.y + 13.5);
+
+            const ico = ICONS[n.item];
+            if (ico && ico.complete && ico.naturalWidth > 0) {
+              ctx.drawImage(ico, n.x + 10, n.y + 26, 24, 24);
+            }
+            ctx.fillStyle = state.jammed && n.id === 'str' ? '#f87171' : '#2dd4bf';
+            ctx.font = 'bold 11px JetBrains Mono, Consolas, monospace';
+            ctx.fillText(state.jammed && n.id === 'str' ? 'FULL' : 'RUN', n.x + 42, n.y + 42);
+          }
+        }
+
+        function drawDoubleRailBelt(ctx, pts, trackWidth, railColor, bedColor, arrowColor, chevronOffset, isJammed) {
+          ctx.lineCap = 'butt';
+          ctx.lineJoin = 'miter';
+
+          // Outer rail borders
+          ctx.strokeStyle = isJammed ? '#f87171' : railColor;
+          ctx.lineWidth = trackWidth + 3;
+          ctx.beginPath();
+          pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+          ctx.stroke();
+
+          // Inner dark conveyor bed
+          ctx.strokeStyle = bedColor;
+          ctx.lineWidth = trackWidth - 1;
+          ctx.beginPath();
+          pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+          ctx.stroke();
+
+          // Moving direction chevrons
+          const len = polylineLength(pts);
+          const step = 18;
+          ctx.strokeStyle = isJammed ? 'rgba(248,113,113,0.45)' : arrowColor;
+          ctx.lineWidth = 1.3;
+          for (let d = chevronOffset % step; d < len - 6; d += step) {
+            const s = samplePolyline(pts, d);
+            ctx.save();
+            ctx.translate(s.x, s.y);
+            ctx.rotate(s.angle);
+            ctx.beginPath();
+            ctx.moveTo(-3, -3.5);
+            ctx.lineTo(2, 0);
+            ctx.lineTo(-3, 3.5);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+
+        function drawWaypoint(ctx, wp, accent) {
+          if (!wp) return;
+          ctx.fillStyle = '#11161c';
+          ctx.fillRect(wp.x - 7, wp.y - 7, 14, 14);
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(wp.x - 7, wp.y - 7, 14, 14);
+          ctx.fillStyle = accent;
+          ctx.fillRect(wp.x - 2, wp.y - 2, 4, 4);
+        }
+
+        function drawScene(canvasId, hudId, mode) {
+          const canvas = document.getElementById(canvasId);
+          const hud = document.getElementById(hudId);
+          if (!canvas) return;
+          const ctx = canvas.getContext('2d');
+          const rect = canvas.getBoundingClientRect();
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          const w = Math.max(200, Math.floor(rect.width));
+          const h = Math.max(150, Math.floor(rect.height));
+          if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+            canvas.width = Math.floor(w * dpr);
+            canvas.height = Math.floor(h * dpr);
+          }
+
+          const colors = getThemeColors();
+          const tier = TIER_META[state.tier];
+          const zoom = state.zoom;
+
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          drawGrid(ctx, w, h, colors, zoom);
+
+          // Center world (680 x 210) in canvas at current zoom
+          const worldW = 686;
+          const worldH = 210;
+          const ox = (w - worldW * zoom) / 2;
+          const oy = (h - worldH * zoom) / 2;
+
+          ctx.save();
+          ctx.translate(ox, oy);
+          ctx.scale(zoom, zoom);
+
+          if (mode === 1) {
+            // Scheme 1: Minimalist CAD double-rail + pulse blocks (no icons)
+            for (const b of BELTS) {
+              const isJam = state.jammed && b.jamTarget;
+              const chevron = isJam ? 0 : state.phase * tier.speed * 0.65;
+              drawDoubleRailBelt(ctx, b.points, 8, tier.rail, colors.beltBed, tier.arrow, chevron, isJam);
+              drawWaypoint(ctx, b.waypoint, tier.color);
+
+              const len = polylineLength(b.points);
+              const spacing = 36;
+              const offset = isJam ? 12 : (state.phase * tier.speed) % spacing;
+              ctx.fillStyle = isJam ? '#f87171' : b.color;
+              for (let d = offset; d < len - 6; d += spacing) {
+                const pt = samplePolyline(b.points, d);
+                ctx.fillRect(pt.x - 3.5, pt.y - 3.5, 7, 7);
+              }
+            }
+            hud.textContent = `模式：双轨脉冲 | ${tier.name} | 缩放 ${zoom.toFixed(2)}×`;
+          } else if (mode === 2) {
+            // Scheme 2: LOD adaptive (pulse blocks < 0.65x, smooth fade to real item icons >= 0.65x)
+            const iconAlpha = Math.max(0, Math.min(1, (zoom - 0.58) / 0.14));
+            for (const b of BELTS) {
+              const isJam = state.jammed && b.jamTarget;
+              const chevron = isJam ? 0 : state.phase * tier.speed * 0.65;
+              drawDoubleRailBelt(ctx, b.points, 12, tier.rail, colors.beltBed, tier.arrow, chevron, isJam);
+              drawWaypoint(ctx, b.waypoint, tier.color);
+
+              const len = polylineLength(b.points);
+              const spacing = 36;
+              const offset = isJam ? 12 : (state.phase * tier.speed) % spacing;
+              const ico = ICONS[b.item];
+
+              for (let d = offset; d < len - 8; d += spacing) {
+                const pt = samplePolyline(b.points, d);
+                if (iconAlpha < 0.99) {
+                  ctx.globalAlpha = 1 - iconAlpha;
+                  ctx.fillStyle = isJam ? '#f87171' : b.color;
+                  ctx.fillRect(pt.x - 3.5, pt.y - 3.5, 7, 7);
+                }
+                if (iconAlpha > 0.01 && ico && ico.complete && ico.naturalWidth > 0) {
+                  ctx.globalAlpha = iconAlpha;
+                  ctx.fillStyle = colors.panel;
+                  ctx.fillRect(pt.x - 8, pt.y - 8, 16, 16);
+                  ctx.strokeStyle = isJam ? '#f87171' : colors.border;
+                  ctx.lineWidth = 1;
+                  ctx.strokeRect(pt.x - 8, pt.y - 8, 16, 16);
+                  ctx.drawImage(ico, pt.x - 7, pt.y - 7, 14, 14);
+                }
+                ctx.globalAlpha = 1;
+              }
+            }
+            const lodLabel = iconAlpha <= 0.05 ? '远景 · 纯色脉冲' : iconAlpha >= 0.95 ? '近景 · 真实物品图标' : '平滑过渡中...';
+            hud.textContent = `LOD：${lodLabel} | ${tier.name} | 缩放 ${zoom.toFixed(2)}×`;
+          } else {
+            // Scheme 3: Heavy physical belt with real queuing & back-up jam buildup
+            for (const pb of state.physBelts) {
+              const b = pb.belt;
+              const isJam = state.jammed && b.jamTarget;
+              const chevron = isJam ? 0 : state.phase * tier.speed * 0.7;
+              drawDoubleRailBelt(ctx, b.points, 16, tier.color, colors.beltBed, tier.arrow, chevron, isJam);
+              drawWaypoint(ctx, b.waypoint, tier.color);
+
+              const ico = ICONS[b.item];
+              for (const d of pb.items) {
+                const pt = samplePolyline(b.points, d);
+                ctx.fillStyle = colors.panel;
+                ctx.fillRect(pt.x - 9, pt.y - 9, 18, 18);
+                ctx.strokeStyle = isJam ? '#f87171' : tier.color;
+                ctx.lineWidth = 1;
+                ctx.strokeRect(pt.x - 9, pt.y - 9, 18, 18);
+                if (ico && ico.complete && ico.naturalWidth > 0) {
+                  ctx.drawImage(ico, pt.x - 8, pt.y - 8, 16, 16);
+                }
+              }
+            }
+            const totalItems = state.physBelts.reduce((s, p) => s + p.items.length, 0);
+            hud.textContent = `物理载货：${totalItems} 件在途 | ${state.jammed ? '末端回堵堆积中' : tier.name}`;
+          }
+
+          drawNodes(ctx, colors);
+          ctx.restore();
+        }
+
+        // Controls wiring
+        document.querySelectorAll('[data-tier]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            state.tier = Number(btn.getAttribute('data-tier'));
+            document.querySelectorAll('[data-tier]').forEach((b) => b.classList.remove('active'));
+            btn.classList.add('active');
+          });
+        });
+
+        document.querySelectorAll('[data-state]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            state.jammed = btn.getAttribute('data-state') === 'jam';
+            document.querySelectorAll('[data-state]').forEach((b) => b.classList.remove('active'));
+            btn.classList.add('active');
+          });
+        });
+
+        const zoomSlider = document.getElementById('zoomSlider');
+        const zoomVal = document.getElementById('zoomVal');
+        zoomSlider.addEventListener('input', () => {
+          state.zoom = Number(zoomSlider.value);
+          zoomVal.textContent = state.zoom.toFixed(2) + '×';
+        });
+
+        let last = performance.now();
+        function loop(now) {
+          const dt = Math.min((now - last) / 1000, 0.08);
+          last = now;
+          state.phase += dt;
+          stepPhysBelts(dt);
+          drawScene('canvas-s1', 'hud-s1', 1);
+          drawScene('canvas-s2', 'hud-s2', 2);
+          drawScene('canvas-s3', 'hud-s3', 3);
+          requestAnimationFrame(loop);
+        }
+        requestAnimationFrame(loop);
+      })();
+    </script>
+  </body>
+</html>

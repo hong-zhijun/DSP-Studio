@@ -124,8 +124,9 @@ describe('Persistence SaveEnvelope & Migration Pipeline', () => {
   it('generates position-locked irregular starter & expansion terrain and migrates legacy single-column saves', () => {
     const starter = createStarterPlanetWorkspace(20260410);
     const starterGraph = starter.graphs[starter.activeBoardId];
-    expect(starterGraph.nodes.length).toBe(10);
+    expect(starterGraph.nodes.length).toBe(9);
     expect(starterGraph.nodes.every((n) => n.draggable === false)).toBe(true);
+    expect(starterGraph.nodes.some((n) => n.data.buildingId === 'landing_pod')).toBe(false);
 
     const xs = starterGraph.nodes.map((n) => n.position.x);
     expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(1000);
@@ -175,6 +176,7 @@ describe('Persistence SaveEnvelope & Migration Pipeline', () => {
     };
 
     const migrated = normalizeTerrainBoardGraph(legacySingleCol, 42);
+    expect(migrated.nodes.some((n) => n.data.buildingId === 'landing_pod')).toBe(false);
     expect(migrated.nodes.every((n) => n.draggable === false)).toBe(true);
     const migVeinXs = migrated.nodes
       .filter((n) => n.data.buildingId === 'ore_vein')
@@ -188,5 +190,30 @@ describe('Persistence SaveEnvelope & Migration Pipeline', () => {
     expect(exp.nodes.length).toBeGreaterThanOrEqual(6);
     expect(exp.nodes.every((n) => isFixedTerrainBuilding(n.data.buildingId) && n.draggable === false)).toBe(true);
     expect(exp.nodes.every((n) => n.id.startsWith('board-exp-2-'))).toBe(true);
+  });
+
+  it('migrates legacy 2-port storage_mk1 edges cleanly to 1-in/1-out handles', () => {
+    const legacyStorageGraph = {
+      nodes: [
+        { id: 's1', type: 'factoryNode', position: { x: 0, y: 0 }, data: { buildingId: 'arc_smelter' as const, label: '熔炉1', enabled: true, stackCount: 1, recipeId: 'smelt_iron_ingot' as const } },
+        { id: 's2', type: 'factoryNode', position: { x: 0, y: 180 }, data: { buildingId: 'arc_smelter' as const, label: '熔炉2', enabled: true, stackCount: 1, recipeId: 'smelt_iron_ingot' as const } },
+        { id: 'strA', type: 'factoryNode', position: { x: 300, y: 0 }, data: { buildingId: 'storage_mk1' as const, label: '储物仓A', enabled: true, stackCount: 1 } },
+        { id: 'strB', type: 'factoryNode', position: { x: 300, y: 200 }, data: { buildingId: 'storage_mk1' as const, label: '储物仓B', enabled: true, stackCount: 1 } },
+        { id: 'a1', type: 'factoryNode', position: { x: 600, y: 0 }, data: { buildingId: 'assembler_mk1' as const, label: '制造台', enabled: true, stackCount: 1, recipeId: 'craft_gear' as const } },
+      ],
+      edges: [
+        // strA has both in-0 and in-1 -> keeps in-0, drops redundant in-1
+        { id: 'e1', source: 's1', sourceHandle: 'out-0', target: 'strA', targetHandle: 'in-0', data: { beltTier: 1 as const } },
+        { id: 'e2', source: 's2', sourceHandle: 'out-0', target: 'strA', targetHandle: 'in-1', data: { beltTier: 1 as const } },
+        // strB only has in-1 and out-1 -> remaps cleanly to in-0 and out-0
+        { id: 'e3', source: 's2', sourceHandle: 'out-0', target: 'strB', targetHandle: 'in-1', data: { beltTier: 1 as const } },
+        { id: 'e4', source: 'strB', sourceHandle: 'out-1', target: 'a1', targetHandle: 'in-0', data: { beltTier: 1 as const } },
+      ],
+    };
+
+    const migrated = normalizeTerrainBoardGraph(legacyStorageGraph);
+    expect(migrated.edges.map((e) => e.id)).toEqual(['e1', 'e3', 'e4']);
+    expect(migrated.edges.find((e) => e.id === 'e3')?.targetHandle).toBe('in-0');
+    expect(migrated.edges.find((e) => e.id === 'e4')?.sourceHandle).toBe('out-0');
   });
 });

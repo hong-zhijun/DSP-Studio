@@ -220,7 +220,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'vertical',
     accent: 'blue',
     buildCost: { iron_ingot: 4, stone_brick: 4 },
-    description: '左 2 进右 2 出大容量仓库（2,000/层），存入物料自动计入全局材料仓库供建造与手搓使用，同时支持出口继续供给下游产线。',
+    description: '1 进 1 出基础仓储（20 格/层，支持垂直堆叠与锁格限流），右键可将存货取出到背包或存入背包物料。',
   },
 
   // 04 // 能源与终局

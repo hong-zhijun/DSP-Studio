@@ -183,7 +183,9 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     expect(telemetry.nodes.str.status).toBe('RUN');
     expect(storedOre).toBeGreaterThan(25);
     expect(storedOre).toBeLessThan(35);
-    expect(telemetry.nodes.str.bufferRatio).toBeLessThan(0.05);
+    expect(telemetry.nodes.str.storageUsedSlots).toBe(1);
+    expect(telemetry.nodes.str.storageSlotLimit).toBe(20);
+    expect(telemetry.nodes.str.bufferRatio).toBeLessThanOrEqual(0.05);
   });
 
   it('triggers dual-output backpressure BLOCKED on oil_refinery and resolves deadlock via priority splitter + thermal plant', () => {
@@ -489,12 +491,11 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     ).toBe(false);
   });
 
-  it('supports unified warehouse totals (including storage_mk1), hand-mining solid ores, and timed manual craft queue', () => {
+  it('supports backpack 12-slot cap, storage_mk1 20-slot/layer & lock limit, hand-mining, craft queue, and storage <-> backpack transfers', () => {
     const graph: EngineGraphSnapshot = {
       activeBoardId: 'b1',
       nodes: [
-        { id: 'pod', boardId: 'b1', buildingId: 'landing_pod', enabled: true, stackCount: 1 },
-        { id: 'str', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+        { id: 'str', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1, storageLimitRatio: 0.25 },
       ],
       edges: [],
     };
@@ -510,15 +511,29 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
       1,
     );
 
-    // Unified warehouse immediately reflects storage_mk1 contents alongside starter materials
-    const initial = engine.getTelemetrySnapshot().global;
-    expect(initial.materials.iron_ingot).toBe(100); // 80 starter + 20 in storage
-    expect(initial.warehouse.copper_ore).toBe(10);
+    // Backpack starts with 6 starter material slots used out of 12; storage contents stay separate until withdrawn
+    const initial = engine.getTelemetrySnapshot();
+    expect(initial.global.materials.iron_ingot).toBe(80);
+    expect(initial.global.backpackUsedSlots).toBe(6);
+    expect(initial.global.backpackSlotLimit).toBe(12);
+    expect(initial.nodes.str.storageUsedSlots).toBe(2);
+    expect(initial.nodes.str.storageSlotLimit).toBe(20);
+    expect(initial.nodes.str.storageAutoLimitSlots).toBe(5); // 25% of 20 slots
+
+    // Withdraw 20 iron_ingot from storage_mk1 into Backpack (merges into existing iron_ingot stack -> still 6 slots!)
+    expect(engine.transferStorageToBackpack('str', 'iron_ingot', 20)).toBe(20);
+    expect(engine.getTelemetrySnapshot().global.materials.iron_ingot).toBe(100);
+    expect(engine.getTelemetrySnapshot().global.backpackUsedSlots).toBe(6);
+
+    // Deposit 50 iron_ingot from Backpack into storage_mk1
+    expect(engine.transferBackpackToStorage('str', 'iron_ingot', 50)).toBe(50);
+    expect(engine.getTelemetrySnapshot().global.materials.iron_ingot).toBe(50);
 
     // Hand-mining works for solid ores and rejects fluids
     expect(engine.handMine('iron_ore', 5)).toBe(true);
     expect(engine.handMine('crude_oil', 5)).toBe(false);
     expect(engine.getTelemetrySnapshot().global.warehouse.iron_ore).toBe(5);
+    expect(engine.getTelemetrySnapshot().global.backpackUsedSlots).toBe(7);
 
     // Non-hand-craftable recipes (e.g. matrix_blue, refine_plasma) are rejected
     expect(engine.enqueueCraft('matrix_blue', 1)).toBe(false);
@@ -534,10 +549,10 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     // Step 1 second (60 ticks): 1 unit completes (0.8s), 2 remaining
     for (let i = 0; i < 60; i++) engine.stepOnce(1 / 60);
     const mid = engine.getTelemetrySnapshot().global;
-    expect(mid.materials.iron_ingot).toBe(101);
+    expect(mid.materials.iron_ingot).toBe(51);
     expect(mid.craftQueue[0].completedCount).toBe(1);
 
-    // Cancel remaining 2 units -> refunds 2 iron_ore back to warehouse
+    // Cancel remaining 2 units -> refunds 2 iron_ore back to Backpack
     expect(engine.cancelCraft(mid.craftQueue[0].id)).toBe(true);
     const afterCancel = engine.getTelemetrySnapshot().global;
     expect(afterCancel.craftQueue.length).toBe(0);

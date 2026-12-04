@@ -1,10 +1,9 @@
 import {
+  Backpack,
   ChevronDown,
   ChevronRight,
-  Hammer,
   Lock,
   Trash2,
-  Warehouse,
 } from 'lucide-react';
 import { useMemo, useState, type DragEvent } from 'react';
 import {
@@ -34,6 +33,7 @@ import { cn } from '@/lib/cn';
 import { useAuthStore, useGraphStore, useRuntimeStore } from '@/stores';
 import type { BlueprintModuleSpec } from '@/types';
 import { BuildingDetailDialog } from './BuildingDetailDialog';
+import { CraftQueueDialog } from './CraftQueueDialog';
 import { WarehouseDialog } from './WarehouseDialog';
 
 export const DRAG_BUILDING_MIME = 'application/x-dsp-studio-building';
@@ -252,10 +252,12 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
   >({});
   const [detailBuildingId, setDetailBuildingId] = useState<BuildingId | null>(null);
   const [warehouseOpen, setWarehouseOpen] = useState(false);
+  const [craftQueueOpen, setCraftQueueOpen] = useState(false);
 
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
   const materials = useRuntimeStore((s) => s.global.materials);
-  const craftQueue = useRuntimeStore((s) => s.global.craftQueue);
+  const backpackUsedSlots = useRuntimeStore((s) => s.global.backpackUsedSlots);
+  const backpackSlotLimit = useRuntimeStore((s) => s.global.backpackSlotLimit);
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
   const savedBlueprints = useGraphStore((s) => s.savedBlueprints);
   const deleteSavedBlueprint = useGraphStore((s) => s.deleteSavedBlueprint);
@@ -304,15 +306,6 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
       BUILDING_MATERIAL_IDS.filter((matId) => (materials[matId] ?? 0) <= 5)
         .length,
     [materials],
-  );
-
-  const queuedCraftCount = useMemo(
-    () =>
-      craftQueue.reduce(
-        (sum, job) => sum + Math.max(0, job.totalCount - job.completedCount),
-        0,
-      ),
-    [craftQueue],
   );
 
   const anyExpanded = ALL_GROUP_KEYS.some((k) => Boolean(expandedGroups[k]));
@@ -533,32 +526,40 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
           })()}
         </div>
 
-        {/* Bottom-left Warehouse & Replicator Button */}
+        {/* Bottom-left Backpack Button */}
         <div className="border-t border-subtle bg-header p-2.5">
           <AppButton
             size="md"
-            variant={lowMaterialCount > 0 ? 'default' : 'primary'}
+            variant={
+              backpackUsedSlots >= backpackSlotLimit
+                ? 'danger'
+                : lowMaterialCount > 0
+                  ? 'default'
+                  : 'primary'
+            }
             onClick={() => setWarehouseOpen(true)}
             className={cn(
               'w-full justify-between px-2.5',
-              lowMaterialCount > 0 && 'border-amber/70 text-amber hover:border-amber',
+              backpackUsedSlots < backpackSlotLimit &&
+                lowMaterialCount > 0 &&
+                'border-amber/70 text-amber hover:border-amber',
             )}
           >
             <span className="inline-flex items-center gap-1.5">
-              {queuedCraftCount > 0 ? (
-                <Hammer className="h-4 w-4 shrink-0 animate-pulse text-teal" />
-              ) : (
-                <Warehouse className="h-4 w-4 shrink-0" />
-              )}
-              <span className="font-bold">材料仓库 / 手搓</span>
+              <Backpack className="h-4 w-4 shrink-0" />
+              <span className="font-bold">背包</span>
             </span>
-            {queuedCraftCount > 0 ? (
-              <StateTag tone="teal">手搓 {queuedCraftCount}</StateTag>
-            ) : lowMaterialCount > 0 ? (
-              <StateTag tone="orange">缺料 {lowMaterialCount}</StateTag>
-            ) : (
-              <StateTag tone="teal">OPEN</StateTag>
-            )}
+            <StateTag
+              tone={
+                backpackUsedSlots >= backpackSlotLimit
+                  ? 'red'
+                  : backpackUsedSlots >= backpackSlotLimit - 2
+                    ? 'orange'
+                    : 'teal'
+              }
+            >
+              {backpackUsedSlots}/{backpackSlotLimit} 格
+            </StateTag>
           </AppButton>
         </div>
       </aside>
@@ -573,6 +574,12 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
       <WarehouseDialog
         open={warehouseOpen}
         onOpenChange={setWarehouseOpen}
+        onOpenCraftQueue={() => setCraftQueueOpen(true)}
+      />
+
+      <CraftQueueDialog
+        open={craftQueueOpen}
+        onOpenChange={setCraftQueueOpen}
       />
     </>
   );

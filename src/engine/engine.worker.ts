@@ -98,6 +98,22 @@ function handleCommand(cmd: EngineCommand): void {
         });
         break;
       }
+      case 'TRANSFER_STORAGE_TO_BACKPACK': {
+        engine.transferStorageToBackpack(cmd.nodeId, cmd.itemId, cmd.amount);
+        emit({
+          type: 'TICK_TELEMETRY',
+          telemetry: engine.getTelemetrySnapshot(),
+        });
+        break;
+      }
+      case 'TRANSFER_BACKPACK_TO_STORAGE': {
+        engine.transferBackpackToStorage(cmd.nodeId, cmd.itemId, cmd.amount);
+        emit({
+          type: 'TICK_TELEMETRY',
+          telemetry: engine.getTelemetrySnapshot(),
+        });
+        break;
+      }
       case 'STEP_OFFLINE': {
         engine.settleOfflineDelta(cmd.elapsedMs);
         flushTechNotices();

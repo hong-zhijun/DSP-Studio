@@ -6,11 +6,15 @@
 import { BELT_SPECS } from '@/data/belts';
 import { BUILDINGS_BY_ID } from '@/data/buildings';
 import {
+  BACKPACK_SLOT_LIMIT,
   BUILDING_MATERIAL_IDS,
   ITEMS_BY_ID,
   ITEMS_LIST,
   SOLID_ORE_IDS,
   STARTER_MATERIALS,
+  STORAGE_SLOTS_PER_STACK,
+  calcInventoryUsedSlots,
+  calcSlotHeadroom,
   isThermalFuel,
   type BuildingMaterialId,
   type ItemId,
@@ -93,7 +97,6 @@ const RAY_RECEIVER_EFFICIENCY = 0.8;
 const RAY_RECEIVER_MAX_DRAW_KW = RAY_RECEIVER_MAX_OUT_KW / RAY_RECEIVER_EFFICIENCY;
 const LANDING_POD_POWER_KW = 2000;
 const THERMAL_PLANT_POWER_KW = 2160;
-const STORAGE_CAPACITY_PER_STACK = 2000;
 const EJECTOR_MAX_PER_MIN = 10;
 const RESEARCH_RATE_PER_LAYER_PER_SEC = 0.2; // 12 matrices/min per layer
 
@@ -516,6 +519,7 @@ export class FixedTimestepEngine {
             splitterMode: inner.data.splitterMode,
             splitterFilterItem: inner.data.splitterFilterItem,
             storageSyncMaterials: inner.data.storageSyncMaterials,
+            storageLimitRatio: inner.data.storageLimitRatio,
             parentBlueprintId: node.id,
           };
           this.simNodes.set(simId, simNode);
@@ -630,64 +634,46 @@ export class FixedTimestepEngine {
     }
   }
 
-  private getStorageTotalForItem(itemId: ItemId): number {
-    let sum = 0;
-    for (const node of this.simNodes.values()) {
-      if (node.buildingId !== 'storage_mk1') continue;
-      const st = this.nodeStates.get(node.id);
-      const qty = st?.storage[itemId];
-      if (typeof qty === 'number' && qty > 0) {
-        sum += qty;
-      }
-    }
-    return sum;
+  private getStorageTotalSlots(node: InternalSimNode): number {
+    return STORAGE_SLOTS_PER_STACK * Math.max(1, node.stackCount);
   }
 
-  private getUnifiedItemStock(itemId: ItemId): number {
-    return (this.warehouse[itemId] ?? 0) + this.getStorageTotalForItem(itemId);
+  private getStorageAutoLimitSlots(node: InternalSimNode): number {
+    const total = this.getStorageTotalSlots(node);
+    const ratio =
+      typeof node.storageLimitRatio === 'number' &&
+      Number.isFinite(node.storageLimitRatio)
+        ? Math.max(0.05, Math.min(1, node.storageLimitRatio))
+        : 1;
+    return Math.max(1, Math.round(total * ratio));
   }
 
-  private consumeFromUnifiedWarehouse(itemId: ItemId, amount: number): void {
-    if (amount <= 0) return;
-    let remaining = amount;
+  private getStorageHeadroom(
+    node: InternalSimNode,
+    state: NodeSimState,
+    itemId: ItemId,
+    ignoreLock = false,
+  ): number {
+    const limit = ignoreLock
+      ? this.getStorageTotalSlots(node)
+      : this.getStorageAutoLimitSlots(node);
+    return calcSlotHeadroom(state.storage, itemId, limit);
+  }
 
-    const direct = this.warehouse[itemId] ?? 0;
-    if (direct > 0) {
-      const take = Math.min(direct, remaining);
-      const left = direct - take;
-      this.warehouse[itemId] = left <= 0.00001 ? 0 : left;
-      remaining -= take;
-    }
+  getBackpackUsedSlots(): number {
+    return calcInventoryUsedSlots(this.warehouse);
+  }
 
-    if (remaining <= 0.00001) return;
-
-    for (const node of this.simNodes.values()) {
-      if (remaining <= 0.00001) break;
-      if (node.buildingId !== 'storage_mk1') continue;
-      const st = this.nodeStates.get(node.id);
-      const stored = st?.storage[itemId] ?? 0;
-      if (st && stored > 0.00001) {
-        const take = Math.min(stored, remaining);
-        const left = stored - take;
-        if (left <= 0.00001) {
-          delete st.storage[itemId];
-        } else {
-          st.storage[itemId] = left;
-        }
-        remaining -= take;
-      }
-    }
+  getBackpackHeadroom(itemId: ItemId): number {
+    return calcSlotHeadroom(this.warehouse, itemId, BACKPACK_SLOT_LIMIT);
   }
 
   adjustMaterials(deltas: Partial<Record<BuildingMaterialId, number>>): void {
     for (const key of BUILDING_MATERIAL_IDS) {
       const delta = deltas[key];
       if (typeof delta === 'number' && Number.isFinite(delta)) {
-        if (delta < 0) {
-          this.consumeFromUnifiedWarehouse(key, Math.abs(delta));
-        } else if (delta > 0) {
-          this.warehouse[key] = (this.warehouse[key] ?? 0) + delta;
-        }
+        const next = Math.max(0, (this.warehouse[key] ?? 0) + delta);
+        this.warehouse[key] = next <= 0.00001 ? 0 : next;
       }
     }
   }
@@ -696,8 +682,10 @@ export class FixedTimestepEngine {
     if (!SOLID_ORE_IDS.includes(itemId)) return false;
     if (!Number.isFinite(amount) || amount <= 0) return false;
     const clamped = Math.min(50, Math.floor(amount));
-    if (clamped <= 0) return false;
-    this.warehouse[itemId] = (this.warehouse[itemId] ?? 0) + clamped;
+    const headroom = Math.floor(this.getBackpackHeadroom(itemId));
+    const gain = Math.min(clamped, headroom);
+    if (gain <= 0) return false;
+    this.warehouse[itemId] = (this.warehouse[itemId] ?? 0) + gain;
     return true;
   }
 
@@ -710,17 +698,33 @@ export class FixedTimestepEngine {
 
     const count = Math.max(1, Math.min(100, Math.floor(rawCount || 1)));
 
-    // Verify all inputs are available in the unified warehouse
+    // Verify all inputs are available in the Backpack
     for (const slot of recipe.inputs) {
       const need = slot.amount * count;
-      if (this.getUnifiedItemStock(slot.itemId) + 0.00001 < need) {
+      if ((this.warehouse[slot.itemId] ?? 0) + 0.00001 < need) {
         return false;
       }
     }
 
-    // Reserve inputs immediately
+    // Verify resulting output will fit in Backpack slots after inputs are deducted
+    const simulated: Partial<Record<ItemId, number>> = { ...this.warehouse };
     for (const slot of recipe.inputs) {
-      this.consumeFromUnifiedWarehouse(slot.itemId, slot.amount * count);
+      const left = Math.max(0, (simulated[slot.itemId] ?? 0) - slot.amount * count);
+      simulated[slot.itemId] = left <= 0.00001 ? 0 : left;
+    }
+    for (const outSlot of recipe.outputs) {
+      const headroom = calcSlotHeadroom(simulated, outSlot.itemId, BACKPACK_SLOT_LIMIT);
+      if (headroom + 0.00001 < outSlot.amount * count) {
+        return false;
+      }
+      simulated[outSlot.itemId] =
+        (simulated[outSlot.itemId] ?? 0) + outSlot.amount * count;
+    }
+
+    // Reserve inputs immediately from Backpack
+    for (const slot of recipe.inputs) {
+      const left = Math.max(0, (this.warehouse[slot.itemId] ?? 0) - slot.amount * count);
+      this.warehouse[slot.itemId] = left <= 0.00001 ? 0 : left;
     }
 
     const durationSec = getHandCraftDurationSec(recipe);
@@ -754,6 +758,58 @@ export class FixedTimestepEngine {
       }
     }
     return true;
+  }
+
+  transferStorageToBackpack(
+    nodeId: string,
+    itemId: ItemId,
+    rawAmount: number,
+  ): number {
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0) return 0;
+    const node = this.simNodes.get(nodeId);
+    const state = this.nodeStates.get(nodeId);
+    if (!node || !state || node.buildingId !== 'storage_mk1') return 0;
+
+    const stored = Math.floor(state.storage[itemId] ?? 0);
+    if (stored <= 0) return 0;
+
+    const headroom = Math.floor(this.getBackpackHeadroom(itemId));
+    const moved = Math.min(stored, Math.floor(rawAmount), headroom);
+    if (moved <= 0) return 0;
+
+    const left = (state.storage[itemId] ?? 0) - moved;
+    if (left <= 0.00001) {
+      delete state.storage[itemId];
+    } else {
+      state.storage[itemId] = left;
+    }
+    this.warehouse[itemId] = (this.warehouse[itemId] ?? 0) + moved;
+    return moved;
+  }
+
+  transferBackpackToStorage(
+    nodeId: string,
+    itemId: ItemId,
+    rawAmount: number,
+  ): number {
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0) return 0;
+    const node = this.simNodes.get(nodeId);
+    const state = this.nodeStates.get(nodeId);
+    if (!node || !state || node.buildingId !== 'storage_mk1') return 0;
+
+    const inBackpack = Math.floor(this.warehouse[itemId] ?? 0);
+    if (inBackpack <= 0) return 0;
+
+    const headroom = Math.floor(
+      this.getStorageHeadroom(node, state, itemId, true),
+    );
+    const moved = Math.min(inBackpack, Math.floor(rawAmount), headroom);
+    if (moved <= 0) return 0;
+
+    const left = (this.warehouse[itemId] ?? 0) - moved;
+    this.warehouse[itemId] = left <= 0.00001 ? 0 : left;
+    state.storage[itemId] = (state.storage[itemId] ?? 0) + moved;
+    return moved;
   }
 
   private stepCraftQueue(dtSec: number): void {
@@ -791,10 +847,10 @@ export class FixedTimestepEngine {
     return this.craftQueue.map((j) => ({ ...j }));
   }
 
-  getWarehouseTotals(): Partial<Record<ItemId, number>> {
+  getBackpackTotals(): Partial<Record<ItemId, number>> {
     const totals: Partial<Record<ItemId, number>> = {};
     for (const item of ITEMS_LIST) {
-      const qty = Math.floor(this.getUnifiedItemStock(item.id));
+      const qty = Math.floor(this.warehouse[item.id] ?? 0);
       if (qty > 0) {
         totals[item.id] = qty;
       }
@@ -824,7 +880,7 @@ export class FixedTimestepEngine {
   getMaterials(): MaterialPool {
     const out = {} as MaterialPool;
     for (const key of BUILDING_MATERIAL_IDS) {
-      out[key] = this.getUnifiedItemStock(key);
+      out[key] = this.warehouse[key] ?? 0;
     }
     return out;
   }
@@ -1636,10 +1692,9 @@ export class FixedTimestepEngine {
   ): boolean {
     switch (tgt.buildingId) {
       case 'landing_pod':
-        return true;
+        return this.getBackpackHeadroom(itemId) > 0.001;
       case 'storage_mk1': {
-        const cap = STORAGE_CAPACITY_PER_STACK * Math.max(1, tgt.stackCount);
-        return getStorageTotal(tgtState.storage) < cap - 0.001;
+        return this.getStorageHeadroom(tgt, tgtState, itemId, false) > 0.001;
       }
       case 'splitter': {
         const slot = tgtState.inputs[tgtHandle];
@@ -1673,10 +1728,9 @@ export class FixedTimestepEngine {
   ): number {
     switch (tgt.buildingId) {
       case 'landing_pod':
-        return 999;
+        return this.getBackpackHeadroom(itemId);
       case 'storage_mk1': {
-        const cap = STORAGE_CAPACITY_PER_STACK * Math.max(1, tgt.stackCount);
-        return Math.max(0, cap - getStorageTotal(tgtState.storage));
+        return this.getStorageHeadroom(tgt, tgtState, itemId, false);
       }
       case 'splitter': {
         const slot = tgtState.inputs[tgtHandle];
@@ -1728,8 +1782,9 @@ export class FixedTimestepEngine {
 
   private computeBufferRatio(node: InternalSimNode, state: NodeSimState): number {
     if (node.buildingId === 'storage_mk1') {
-      const cap = STORAGE_CAPACITY_PER_STACK * Math.max(1, node.stackCount);
-      return Math.min(1, getStorageTotal(state.storage) / Math.max(1, cap));
+      const totalSlots = this.getStorageTotalSlots(node);
+      const usedSlots = calcInventoryUsedSlots(state.storage);
+      return Math.min(1, usedSlots / Math.max(1, totalSlots));
     }
     if (node.buildingId === 'ore_vein') return 1;
     if (node.buildingId === 'landing_pod' || node.buildingId === 'wind_turbine' || node.buildingId === 'solar_panel') {
@@ -1859,6 +1914,19 @@ export class FixedTimestepEngine {
               })) as Array<{ itemId: ItemId; amount: number }>)
           : undefined;
 
+      const storageUsedSlots =
+        node.buildingId === 'storage_mk1'
+          ? calcInventoryUsedSlots(state.storage)
+          : undefined;
+      const storageSlotLimit =
+        node.buildingId === 'storage_mk1'
+          ? this.getStorageTotalSlots(simNode)
+          : undefined;
+      const storageAutoLimitSlots =
+        node.buildingId === 'storage_mk1'
+          ? this.getStorageAutoLimitSlots(simNode)
+          : undefined;
+
       nodeMetrics[node.id] = {
         nodeId: node.id,
         status: this.speed === 0 && node.enabled ? 'IDLE' : state.status,
@@ -1870,6 +1938,9 @@ export class FixedTimestepEngine {
         inputBuffers: this.toPortBufferList(state.inputs),
         outputBuffers: this.toPortBufferList(state.outputs),
         storageSummary,
+        storageUsedSlots,
+        storageSlotLimit,
+        storageAutoLimitSlots,
         activeTick: this.tickCount,
       };
 
@@ -1911,10 +1982,11 @@ export class FixedTimestepEngine {
 
     const roundedMaterials = {} as MaterialPool;
     for (const key of BUILDING_MATERIAL_IDS) {
-      roundedMaterials[key] = Math.floor(this.getUnifiedItemStock(key));
+      roundedMaterials[key] = Math.floor(this.warehouse[key] ?? 0);
     }
 
-    const unifiedWarehouse = this.getWarehouseTotals();
+    const backpackTotals = this.getBackpackTotals();
+    const backpackUsedSlots = this.getBackpackUsedSlots();
     const craftQueueCopy = this.craftQueue.map((j) => ({
       ...j,
       progressSec: Number(j.progressSec.toFixed(2)),
@@ -1950,7 +2022,9 @@ export class FixedTimestepEngine {
         blueRatePerMin: Number(this.smoothedBlueRate.toFixed(1)),
         redRatePerMin: Number(this.smoothedRedRate.toFixed(1)),
         materials: roundedMaterials,
-        warehouse: unifiedWarehouse,
+        warehouse: backpackTotals,
+        backpackUsedSlots,
+        backpackSlotLimit: BACKPACK_SLOT_LIMIT,
         craftQueue: craftQueueCopy,
         unlockedTechIds: [...this.unlockedTechIds],
         activeTechId: this.activeTechId,

@@ -1,18 +1,20 @@
 import {
   AlertTriangle,
+  ArrowUpFromLine,
   Copy,
   PackageOpen,
   Pickaxe,
   RotateCw,
   Trash2,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   NODE_ROTATION_LIST,
   normalizeNodeRotation,
   stepNodeRotation,
 } from '@/canvas';
 import { RecipePickerPopover } from '@/components/RecipePickerPopover';
+import { StorageTransferDialog } from './StorageTransferDialog';
 import {
   AppButton,
   AppInput,
@@ -35,6 +37,7 @@ import {
   ITEMS_BY_ID,
   ITEMS_LIST,
   SOLID_ORE_IDS,
+  STORAGE_SLOTS_PER_STACK,
   type ItemId,
 } from '@/data/items';
 import { getNodePorts } from '@/data/ports';
@@ -66,6 +69,13 @@ const SPLITTER_MODE_OPTIONS: AppSelectOption[] = [
   { value: 'even', label: '双口均分 (EVEN)', code: '1:1' },
   { value: 'top_priority', label: '上口优先，溢出走下口', code: 'TOP' },
   { value: 'bottom_priority', label: '下口优先，溢出走上口', code: 'BOT' },
+];
+
+const STORAGE_LIMIT_PRESETS: Array<{ ratio: number; label: string }> = [
+  { ratio: 0.25, label: '25%' },
+  { ratio: 0.5, label: '50%' },
+  { ratio: 0.75, label: '75%' },
+  { ratio: 1, label: '100%' },
 ];
 
 function formatPower(kw: number): string {
@@ -287,6 +297,7 @@ function SelectedNodeInspector({
   const updateNodeData = useGraphStore((s) => s.updateNodeData);
   const unpackBlueprintNode = useGraphStore((s) => s.unpackBlueprintNode);
   const confirm = useConfirm();
+  const [transferOpen, setTransferOpen] = useState(false);
 
   const buildingDef = BUILDINGS_BY_ID[data.buildingId];
   const nodePorts = useMemo(() => getNodePorts(data), [data]);
@@ -418,7 +429,7 @@ function SelectedNodeInspector({
             矿脉手动采集
           </div>
           <p className="text-[11.5px] leading-relaxed text-fg-secondary">
-            前期可直接手动采集 {ITEMS_BY_ID[data.veinResource].name} 进入全局材料仓库，用于仓库内手搓基础建材。
+            前期可直接手动采集 {ITEMS_BY_ID[data.veinResource].name} 进入背包，用于背包内手搓基础建材。
           </p>
           <AppButton
             size="sm"
@@ -430,18 +441,6 @@ function SelectedNodeInspector({
             <Pickaxe className="h-3.5 w-3.5" />
             <span>手动采集 {ITEMS_BY_ID[data.veinResource].name} +5</span>
           </AppButton>
-        </div>
-      ) : null}
-
-      {/* Landing Pod Warehouse Intake Info */}
-      {data.buildingId === 'landing_pod' ? (
-        <div className="space-y-1 rounded-[3px] border border-teal/40 bg-teal-soft p-2">
-          <div className="text-[12px] font-semibold text-teal">
-            着陆舱仓库入口
-          </div>
-          <p className="text-[11.5px] leading-relaxed text-fg-secondary">
-            将任意产线物料连入着陆舱入口，即可直接汇入全局材料仓库，供建造设施与手搓合成使用。
-          </p>
         </div>
       ) : null}
 
@@ -588,10 +587,57 @@ function SelectedNodeInspector({
         </div>
       ) : null}
 
-      {/* Storage Unified Warehouse Info */}
+      {/* Storage Controls: Transfer + DSP Slot Lock Limit */}
       {data.buildingId === 'storage_mk1' ? (
-        <div className="rounded-[3px] border border-teal/35 bg-teal-soft px-2.5 py-2 text-[11.5px] leading-relaxed text-fg-secondary">
-          存入本储物仓的所有物料已自动并入<strong className="text-teal">全局材料仓库</strong>，可直接用于建造与手搓，同时右口仍可继续供给下游产线。
+        <div className="space-y-2 border-t border-subtle pt-2">
+          <AppButton
+            size="sm"
+            variant="primary"
+            disabled={isVisitor}
+            onClick={() => setTransferOpen(true)}
+            className="w-full"
+          >
+            <ArrowUpFromLine className="h-3.5 w-3.5" />
+            <span>取出到背包 / 存入储物仓</span>
+          </AppButton>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11.5px] tabular-nums">
+              <span className="text-fg-muted">自动入库上限（锁格）</span>
+              <span className="font-semibold text-sky">
+                {runtime?.storageAutoLimitSlots ??
+                  Math.round(
+                    STORAGE_SLOTS_PER_STACK *
+                      data.stackCount *
+                      (data.storageLimitRatio ?? 1),
+                  )}{' '}
+                / {runtime?.storageSlotLimit ?? STORAGE_SLOTS_PER_STACK * data.stackCount}{' '}
+                格
+              </span>
+            </div>
+            <div className="grid grid-cols-4 gap-1">
+              {STORAGE_LIMIT_PRESETS.map((preset) => (
+                <AppButton
+                  key={preset.ratio}
+                  size="xs"
+                  active={(data.storageLimitRatio ?? 1) === preset.ratio}
+                  disabled={isVisitor}
+                  onClick={() =>
+                    updateNodeData(nodeId, { storageLimitRatio: preset.ratio })
+                  }
+                >
+                  {preset.label}
+                </AppButton>
+              ))}
+            </div>
+          </div>
+
+          <StorageTransferDialog
+            open={transferOpen}
+            onOpenChange={setTransferOpen}
+            nodeId={nodeId}
+            nodeLabel={data.label}
+          />
         </div>
       ) : null}
 
@@ -637,6 +683,13 @@ function SelectedNodeInspector({
             />
           );
         })}
+        {data.buildingId === 'storage_mk1' ? (
+          <KvRow
+            label="已用格位"
+            value={`${runtime?.storageUsedSlots ?? 0} / ${runtime?.storageSlotLimit ?? STORAGE_SLOTS_PER_STACK * data.stackCount} 格`}
+            tone="blue"
+          />
+        ) : null}
         {runtime?.storageSummary && runtime.storageSummary.length > 0 ? (
           <div className="space-y-0.5 border-t border-subtle pt-1">
             {runtime.storageSummary.map((entry) => (
@@ -939,8 +992,11 @@ export function RightTelemetrySidebar() {
 
             {/* Building Materials Summary */}
             <div className="space-y-1 border-t border-subtle pt-1.5">
-              <div className="text-[11.5px] font-semibold text-fg-muted">
-                核心工程建材
+              <div className="flex items-center justify-between text-[11.5px] font-semibold text-fg-muted tabular-nums">
+                <span>背包核心建材</span>
+                <span className="text-teal">
+                  {global.backpackUsedSlots}/{global.backpackSlotLimit} 格
+                </span>
               </div>
               <div className="grid grid-cols-2 gap-1.5">
                 {BUILDING_MATERIAL_IDS.map((mId) => {

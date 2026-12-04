@@ -568,7 +568,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         ...(buildingId === 'splitter'
           ? { splitterMode: 'even' as const, splitterFilterItem: null }
           : {}),
-        ...(buildingId === 'storage_mk1' ? { storageSyncMaterials: false } : {}),
+        ...(buildingId === 'storage_mk1' ? { storageLimitRatio: 1 } : {}),
       },
     };
 
@@ -1185,6 +1185,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           splitterMode: n.data.splitterMode,
           splitterFilterItem: n.data.splitterFilterItem,
           storageSyncMaterials: n.data.storageSyncMaterials,
+          storageLimitRatio: n.data.storageLimitRatio,
           blueprint: n.data.blueprint,
         });
       }

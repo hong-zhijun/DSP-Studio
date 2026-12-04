@@ -180,14 +180,8 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
 
     case 'storage_mk1':
       return {
-        inputs: [
-          { id: 'in-0', direction: 'in', label: '入仓 #1', kind: 'any' },
-          { id: 'in-1', direction: 'in', label: '入仓 #2', kind: 'any' },
-        ],
-        outputs: [
-          { id: 'out-0', direction: 'out', label: '出仓 #1', kind: 'any' },
-          { id: 'out-1', direction: 'out', label: '出仓 #2', kind: 'any' },
-        ],
+        inputs: [{ id: 'in-0', direction: 'in', label: '入仓入口', kind: 'any' }],
+        outputs: [{ id: 'out-0', direction: 'out', label: '出仓出口', kind: 'any' }],
       };
 
     case 'thermal_power_plant':

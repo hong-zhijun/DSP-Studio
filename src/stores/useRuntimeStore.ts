@@ -1,7 +1,9 @@
 import { create } from 'zustand';
 import {
+  BACKPACK_SLOT_LIMIT,
   BUILDING_MATERIAL_IDS,
   STARTER_MATERIALS,
+  calcInventoryUsedSlots,
   isBuildingMaterial,
   type BuildingMaterialId,
   type ItemId,
@@ -49,7 +51,7 @@ const INITIAL_GLOBAL: GlobalTelemetryMetrics = {
   nodeCount: 0,
   edgeCount: 0,
   totalThroughput: 0,
-  powerGenKw: 2000,
+  powerGenKw: 0,
   powerReqKw: 0,
   powerSatisfaction: 1,
   dysonSolarSails: 0,
@@ -59,6 +61,8 @@ const INITIAL_GLOBAL: GlobalTelemetryMetrics = {
   redRatePerMin: 0,
   materials: { ...STARTER_MATERIALS },
   warehouse: { ...STARTER_MATERIALS },
+  backpackUsedSlots: calcInventoryUsedSlots(STARTER_MATERIALS),
+  backpackSlotLimit: BACKPACK_SLOT_LIMIT,
   craftQueue: [],
   unlockedTechIds: [...INITIAL_UNLOCKED_TECHS],
   activeTechId: 'thermal_power',
@@ -126,6 +130,7 @@ export const useRuntimeStore = create<RuntimeState>((set) => ({
           ...state.global,
           materials: nextMaterials,
           warehouse: nextWarehouse,
+          backpackUsedSlots: calcInventoryUsedSlots(nextWarehouse),
         },
       };
     }),
@@ -149,6 +154,7 @@ export const useRuntimeStore = create<RuntimeState>((set) => ({
           ...state.global,
           materials: nextMaterials,
           warehouse: nextWarehouse,
+          backpackUsedSlots: calcInventoryUsedSlots(nextWarehouse),
         },
       };
     }),

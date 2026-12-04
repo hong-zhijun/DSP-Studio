@@ -44,24 +44,11 @@ interface TerrainNodeBlueprint {
 }
 
 /**
- * Wide planetary frontier layout (~4600×3200) around central Icarus Landing Pod:
+ * Wide planetary frontier layout (~4600×3200) with open central plains:
  * Leaves 1000~2000px open plains between resource clusters so players can lay out
- * full smelting arrays, bus corridors, and multi-stage assembly blocks comfortably.
+ * starting wind turbines, smelting arrays, storage hubs, and multi-stage factories.
  */
 const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
-  {
-    id: 'pod-icarus',
-    anchor: { x: 2100, y: 1450 },
-    jitterX: 60,
-    jitterY: 50,
-    data: {
-      buildingId: 'landing_pod',
-      label: '伊卡洛斯着陆舱',
-      enabled: true,
-      stackCount: 1,
-      notes: '母星核心能源 (+2.00 MW) 与工程建材回收入口',
-    },
-  },
   {
     id: 'vein-iron-01',
     anchor: { x: 260, y: 360 },
@@ -252,7 +239,7 @@ function resolveOrganicPositions(
 /**
  * Generates the authoritative V1 starter planet:
  * `[01] 地中海母星`
- * Central landing pod + naturally scattered infinite terrain veins (iron x2, copper x2,
+ * Naturally scattered infinite terrain veins (iron x2, copper x2,
  * stone x1, coal x1, water x1, crude_oil x2), all position-locked (`draggable: false`).
  */
 export function createStarterPlanetWorkspace(seed?: number): StarterWorkspaceData {
@@ -449,14 +436,90 @@ export function isLegacySingleColumnStarterGraph(
 }
 
 /**
- * Enforces `draggable: false` on all fixed terrain nodes (`ore_vein`, `landing_pod`)
+ * Enforces `draggable: false` on all fixed terrain nodes (`ore_vein`),
+ * strips legacy `landing_pod` nodes (and edges touching them),
  * and upgrades untouched legacy single-column starter boards to the organic 2D layout.
  */
 export function normalizeTerrainBoardGraph(
   graph: BoardGraphSnapshot,
   seed?: number,
 ): BoardGraphSnapshot {
-  const shouldMigrateLayout = isLegacySingleColumnStarterGraph(graph);
+  const removedPodIds = new Set(
+    graph.nodes
+      .filter((n) => n.data.buildingId === 'landing_pod')
+      .map((n) => n.id),
+  );
+  const filteredNodes =
+    removedPodIds.size > 0
+      ? graph.nodes.filter((n) => !removedPodIds.has(n.id))
+      : graph.nodes;
+  const podFilteredEdges =
+    removedPodIds.size > 0
+      ? graph.edges.filter(
+          (e) => !removedPodIds.has(e.source) && !removedPodIds.has(e.target),
+        )
+      : graph.edges;
+
+  // Migrate legacy 2-port storage_mk1 edges (in-1 / out-1) to the 1-in/1-out spec:
+  // remap to in-0/out-0 if free, or drop redundant 2nd belt cleanly without ghost handles.
+  const storageNodeIds = new Set(
+    filteredNodes
+      .filter((n) => n.data.buildingId === 'storage_mk1')
+      .map((n) => n.id),
+  );
+  let storageEdgesMigrated = false;
+  let normalizedEdges = podFilteredEdges;
+
+  if (storageNodeIds.size > 0 && podFilteredEdges.length > 0) {
+    const occupiedIn0 = new Set<string>();
+    const occupiedOut0 = new Set<string>();
+    for (const e of podFilteredEdges) {
+      if (storageNodeIds.has(e.target) && (!e.targetHandle || e.targetHandle === 'in-0')) {
+        occupiedIn0.add(e.target);
+      }
+      if (storageNodeIds.has(e.source) && (!e.sourceHandle || e.sourceHandle === 'out-0')) {
+        occupiedOut0.add(e.source);
+      }
+    }
+
+    const nextEdges: Edge<EngineeringEdgeData>[] = [];
+    for (const e of podFilteredEdges) {
+      let nextEdge = e;
+
+      if (storageNodeIds.has(e.target) && e.targetHandle && e.targetHandle !== 'in-0') {
+        storageEdgesMigrated = true;
+        if (!occupiedIn0.has(e.target)) {
+          occupiedIn0.add(e.target);
+          nextEdge = { ...nextEdge, targetHandle: 'in-0' };
+        } else {
+          continue;
+        }
+      }
+
+      if (storageNodeIds.has(e.source) && e.sourceHandle && e.sourceHandle !== 'out-0') {
+        storageEdgesMigrated = true;
+        if (!occupiedOut0.has(e.source)) {
+          occupiedOut0.add(e.source);
+          nextEdge = { ...nextEdge, sourceHandle: 'out-0' };
+        } else {
+          continue;
+        }
+      }
+
+      nextEdges.push(nextEdge);
+    }
+
+    if (storageEdgesMigrated) {
+      normalizedEdges = nextEdges;
+    }
+  }
+
+  const workingGraph: BoardGraphSnapshot =
+    removedPodIds.size > 0 || storageEdgesMigrated
+      ? { ...graph, nodes: filteredNodes, edges: normalizedEdges }
+      : graph;
+
+  const shouldMigrateLayout = isLegacySingleColumnStarterGraph(workingGraph);
   const migratedPositions = shouldMigrateLayout
     ? resolveOrganicPositions(
         STARTER_TERRAIN_BLUEPRINTS,
@@ -464,13 +527,13 @@ export function normalizeTerrainBoardGraph(
       )
     : null;
 
-  let changed = shouldMigrateLayout;
+  let changed = shouldMigrateLayout || removedPodIds.size > 0 || storageEdgesMigrated;
   let fallbackIdx = 0;
   const fallbackAnchors = STARTER_TERRAIN_BLUEPRINTS.filter(
     (bp) => bp.data.buildingId === 'ore_vein',
   );
 
-  const nextNodes = graph.nodes.map((node) => {
+  const nextNodes = workingGraph.nodes.map((node) => {
     const isFixed = isFixedTerrainBuilding(node.data.buildingId);
     let nextPos = node.position;
 
@@ -528,7 +591,7 @@ export function normalizeTerrainBoardGraph(
       : graph.viewport;
 
   return {
-    ...graph,
+    ...workingGraph,
     nodes: nextNodes,
     viewport: nextViewport,
   };

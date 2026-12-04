@@ -43,11 +43,16 @@ export interface ItemDef {
   category: ItemCategory;
   state: ItemState;
   tone: SemanticTone;
+  /** Max items per inventory slot (DSP-style stack size: 100 or 200) */
+  stackSize: number;
   /** Fuel consumption rate (/min) inside thermal_power_plant (+2.16 MW) */
   fuelBurnRatePerMin?: number;
   /** Whether this item belongs to the 6 core engineering building materials */
   isBuildingMaterial?: boolean;
 }
+
+export const BACKPACK_SLOT_LIMIT = 12;
+export const STORAGE_SLOTS_PER_STACK = 20;
 
 export const ITEMS_LIST: ItemDef[] = [
   // Raw resources
@@ -58,6 +63,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'raw',
     state: 'solid',
     tone: 'blue',
+    stackSize: 100,
   },
   {
     id: 'copper_ore',
@@ -66,6 +72,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'raw',
     state: 'solid',
     tone: 'orange',
+    stackSize: 100,
   },
   {
     id: 'stone_ore',
@@ -74,6 +81,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'raw',
     state: 'solid',
     tone: 'muted',
+    stackSize: 100,
   },
   {
     id: 'coal_ore',
@@ -82,6 +90,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'raw',
     state: 'solid',
     tone: 'muted',
+    stackSize: 100,
     fuelBurnRatePerMin: 15,
   },
   {
@@ -91,6 +100,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'raw',
     state: 'fluid',
     tone: 'blue',
+    stackSize: 100,
   },
   {
     id: 'crude_oil',
@@ -99,6 +109,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'raw',
     state: 'fluid',
     tone: 'orange',
+    stackSize: 100,
   },
 
   // Primary smelting
@@ -109,6 +120,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'smelt',
     state: 'solid',
     tone: 'blue',
+    stackSize: 100,
     isBuildingMaterial: true,
   },
   {
@@ -118,6 +130,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'smelt',
     state: 'solid',
     tone: 'orange',
+    stackSize: 100,
     isBuildingMaterial: true,
   },
   {
@@ -127,6 +140,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'smelt',
     state: 'solid',
     tone: 'teal',
+    stackSize: 100,
   },
   {
     id: 'stone_brick',
@@ -135,6 +149,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'smelt',
     state: 'solid',
     tone: 'muted',
+    stackSize: 100,
     isBuildingMaterial: true,
   },
   {
@@ -144,6 +159,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'smelt',
     state: 'solid',
     tone: 'blue',
+    stackSize: 100,
   },
   {
     id: 'energetic_graphite',
@@ -152,6 +168,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'smelt',
     state: 'solid',
     tone: 'orange',
+    stackSize: 100,
     fuelBurnRatePerMin: 7.5,
   },
 
@@ -163,6 +180,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'fluid',
     state: 'fluid',
     tone: 'orange',
+    stackSize: 100,
     fuelBurnRatePerMin: 10,
   },
   {
@@ -172,6 +190,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'fluid',
     state: 'fluid',
     tone: 'blue',
+    stackSize: 100,
     fuelBurnRatePerMin: 10,
   },
 
@@ -183,6 +202,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'component',
     state: 'solid',
     tone: 'teal',
+    stackSize: 100,
     isBuildingMaterial: true,
   },
   {
@@ -192,6 +212,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'component',
     state: 'solid',
     tone: 'orange',
+    stackSize: 100,
     isBuildingMaterial: true,
   },
   {
@@ -201,6 +222,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'component',
     state: 'solid',
     tone: 'teal',
+    stackSize: 200,
     isBuildingMaterial: true,
   },
   {
@@ -210,6 +232,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'component',
     state: 'solid',
     tone: 'blue',
+    stackSize: 100,
   },
   {
     id: 'photon_combiner',
@@ -218,6 +241,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'component',
     state: 'solid',
     tone: 'purple',
+    stackSize: 100,
   },
 
   // Chemicals
@@ -228,6 +252,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'chemical',
     state: 'fluid',
     tone: 'orange',
+    stackSize: 100,
   },
   {
     id: 'graphene',
@@ -236,6 +261,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'chemical',
     state: 'solid',
     tone: 'teal',
+    stackSize: 100,
   },
 
   // Research & Endgame
@@ -246,6 +272,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'endgame',
     state: 'solid',
     tone: 'blue',
+    stackSize: 200,
   },
   {
     id: 'energy_matrix',
@@ -254,6 +281,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'endgame',
     state: 'solid',
     tone: 'red',
+    stackSize: 200,
   },
   {
     id: 'solar_sail',
@@ -262,6 +290,7 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'endgame',
     state: 'solid',
     tone: 'orange',
+    stackSize: 100,
   },
 ];
 
@@ -311,4 +340,48 @@ export function isBuildingMaterial(itemId: ItemId): itemId is BuildingMaterialId
 
 export function isThermalFuel(itemId: ItemId): boolean {
   return ITEMS_BY_ID[itemId]?.fuelBurnRatePerMin !== undefined;
+}
+
+export function getItemStackSize(itemId: ItemId): number {
+  return ITEMS_BY_ID[itemId]?.stackSize ?? 100;
+}
+
+export function calcItemSlots(itemId: ItemId, amount: number): number {
+  if (!Number.isFinite(amount) || amount <= 0.0001) return 0;
+  return Math.ceil(amount / getItemStackSize(itemId));
+}
+
+export function calcInventoryUsedSlots(
+  inventory: Partial<Record<ItemId, number>>,
+): number {
+  let slots = 0;
+  for (const [id, qty] of Object.entries(inventory)) {
+    if (typeof qty === 'number' && qty > 0.0001) {
+      slots += calcItemSlots(id as ItemId, qty);
+    }
+  }
+  return slots;
+}
+
+/**
+ * Maximum additional units of `itemId` that can fit within `slotLimit` slots,
+ * taking into account both remaining space in the current partial stack and empty slots.
+ */
+export function calcSlotHeadroom(
+  inventory: Partial<Record<ItemId, number>>,
+  itemId: ItemId,
+  slotLimit: number,
+): number {
+  const stackSize = getItemStackSize(itemId);
+  const current = Math.max(0, inventory[itemId] ?? 0);
+  const usedSlots = calcInventoryUsedSlots(inventory);
+
+  let partialSpace = 0;
+  if (current > 0.0001) {
+    const itemSlots = Math.ceil(current / stackSize);
+    partialSpace = Math.max(0, itemSlots * stackSize - current);
+  }
+
+  const freeSlots = Math.max(0, slotLimit - usedSlots);
+  return partialSpace + freeSlots * stackSize;
 }

@@ -1,8 +1,10 @@
 import { toast } from '@/components/ui';
 import { BUILDINGS_BY_ID, type BuildingId } from '@/data/buildings';
 import {
+  BACKPACK_SLOT_LIMIT,
   ITEMS_BY_ID,
   SOLID_ORE_IDS,
+  calcSlotHeadroom,
   type BuildingMaterialId,
   type ItemId,
 } from '@/data/items';
@@ -76,8 +78,8 @@ export function tryPlaceBuilding(
   const def = BUILDINGS_BY_ID[buildingId];
   const afford = canAffordMaterialCost(runtimeGlobal.materials, def.buildCost, 1);
   if (!afford.ok) {
-    toast.warning('仓库建材不足', {
-      description: `缺少：${formatMissingMaterials(afford.missing)}（可在材料仓库手搓、矿脉手采，或将产线连入储物仓/着陆舱）`,
+    toast.warning('背包建材不足', {
+      description: `缺少：${formatMissingMaterials(afford.missing)}（可右键画布储物仓取出到背包，或在背包中手搓）`,
     });
     return false;
   }
@@ -226,10 +228,21 @@ export function handMineResource(itemId: ItemId, amount = 5): boolean {
     toast.warning('该流体资源需建造专用采集站获取');
     return false;
   }
+  const warehouse = useRuntimeStore.getState().global.warehouse;
+  const headroom = Math.floor(
+    calcSlotHeadroom(warehouse, itemId, BACKPACK_SLOT_LIMIT),
+  );
+  const gain = Math.min(amount, headroom);
+  if (gain <= 0) {
+    toast.warning('背包格位已满', {
+      description: `背包上限 ${BACKPACK_SLOT_LIMIT} 格，请先将多余材料存入储物仓或消耗库存。`,
+    });
+    return false;
+  }
   useRuntimeStore
     .getState()
-    .applyOptimisticWarehouseDelta({ [itemId]: amount });
-  engineClient.send({ type: 'HAND_MINE', itemId, amount });
+    .applyOptimisticWarehouseDelta({ [itemId]: gain });
+  engineClient.send({ type: 'HAND_MINE', itemId, amount: gain });
   return true;
 }
 
@@ -256,6 +269,7 @@ export function enqueueManualCraft(recipeId: RecipeId, count = 1): boolean {
 
   const missing: string[] = [];
   const deltas: Partial<Record<ItemId, number>> = {};
+  const simulated: Partial<Record<ItemId, number>> = { ...runtimeGlobal.warehouse };
   for (const slot of recipe.inputs) {
     const need = slot.amount * count;
     const have = Math.floor(runtimeGlobal.warehouse[slot.itemId] ?? 0);
@@ -263,13 +277,26 @@ export function enqueueManualCraft(recipeId: RecipeId, count = 1): boolean {
       missing.push(`${ITEMS_BY_ID[slot.itemId].name}×${need - have}`);
     }
     deltas[slot.itemId] = (deltas[slot.itemId] ?? 0) - need;
+    simulated[slot.itemId] = Math.max(0, have - need);
   }
 
   if (missing.length > 0) {
-    toast.warning('仓库原料不足，无法手搓', {
-      description: `缺少：${missing.join('、')}`,
+    toast.warning('背包原料不足，无法手搓', {
+      description: `缺少：${missing.join('、')}（可右键储物仓取出到背包）`,
     });
     return false;
+  }
+
+  for (const outSlot of recipe.outputs) {
+    const headroom = calcSlotHeadroom(simulated, outSlot.itemId, BACKPACK_SLOT_LIMIT);
+    if (headroom < outSlot.amount * count) {
+      toast.warning('背包格位空间不足，无法容纳合成产物', {
+        description: `请先清理背包格位或存入储物仓后再手搓。`,
+      });
+      return false;
+    }
+    simulated[outSlot.itemId] =
+      (simulated[outSlot.itemId] ?? 0) + outSlot.amount * count;
   }
 
   useRuntimeStore.getState().applyOptimisticWarehouseDelta(deltas);
@@ -280,6 +307,61 @@ export function enqueueManualCraft(recipeId: RecipeId, count = 1): boolean {
 export function cancelManualCraft(jobId: string): void {
   if (useAuthStore.getState().visitorMode.active) return;
   engineClient.send({ type: 'CANCEL_CRAFT', jobId });
+}
+
+export function transferFromStorageToBackpack(
+  nodeId: string,
+  itemId: ItemId,
+  amount: number,
+): boolean {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式不可存取物品');
+    return false;
+  }
+  if (amount <= 0) return false;
+  const runtime = useRuntimeStore.getState();
+  const headroom = Math.floor(
+    calcSlotHeadroom(runtime.global.warehouse, itemId, BACKPACK_SLOT_LIMIT),
+  );
+  if (headroom <= 0) {
+    toast.warning('背包格位已满，无法继续取出', {
+      description: `背包上限 ${BACKPACK_SLOT_LIMIT} 格，请先消耗或存入部分物品。`,
+    });
+    return false;
+  }
+  const actual = Math.min(Math.floor(amount), headroom);
+  runtime.applyOptimisticWarehouseDelta({ [itemId]: actual });
+  engineClient.send({
+    type: 'TRANSFER_STORAGE_TO_BACKPACK',
+    nodeId,
+    itemId,
+    amount: actual,
+  });
+  return true;
+}
+
+export function transferFromBackpackToStorage(
+  nodeId: string,
+  itemId: ItemId,
+  amount: number,
+): boolean {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式不可存取物品');
+    return false;
+  }
+  if (amount <= 0) return false;
+  const runtime = useRuntimeStore.getState();
+  const have = Math.floor(runtime.global.warehouse[itemId] ?? 0);
+  const actual = Math.min(have, Math.floor(amount));
+  if (actual <= 0) return false;
+  runtime.applyOptimisticWarehouseDelta({ [itemId]: -actual });
+  engineClient.send({
+    type: 'TRANSFER_BACKPACK_TO_STORAGE',
+    nodeId,
+    itemId,
+    amount: actual,
+  });
+  return true;
 }
 
 export function selectActiveTech(techId: TechId | null): void {

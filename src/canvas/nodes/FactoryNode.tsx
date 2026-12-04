@@ -1,6 +1,7 @@
 import { useUpdateNodeInternals, type Node, type NodeProps } from '@xyflow/react';
 import {
   ArrowRight,
+  ArrowUpFromLine,
   Copy,
   PackageOpen,
   Pickaxe,
@@ -9,6 +10,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { memo, useEffect, useMemo, useState } from 'react';
+import { StorageTransferDialog } from '@/app/components/StorageTransferDialog';
 import { RecipePickerPopover } from '@/components/RecipePickerPopover';
 import {
   AppContextMenu,
@@ -21,7 +23,12 @@ import {
   type AppMenuEntry,
 } from '@/components/ui';
 import { BUILDINGS_BY_ID } from '@/data/buildings';
-import { ITEMS_BY_ID, SOLID_ORE_IDS, type ItemId } from '@/data/items';
+import {
+  ITEMS_BY_ID,
+  SOLID_ORE_IDS,
+  STORAGE_SLOTS_PER_STACK,
+  type ItemId,
+} from '@/data/items';
 import { getNodePorts } from '@/data/ports';
 import { RECIPES_BY_ID, getRecipesForBuilding } from '@/data/recipes';
 import { isFixedTerrainBuilding } from '@/data/starterPlanet';
@@ -131,6 +138,7 @@ export const FactoryNode = memo(function FactoryNode({
   const confirm = useConfirm();
   const updateNodeInternals = useUpdateNodeInternals();
   const [recipePickerOpen, setRecipePickerOpen] = useState(false);
+  const [storageTransferOpen, setStorageTransferOpen] = useState(false);
   const [minePulse, setMinePulse] = useState(0);
 
   const hasInputConnected = useGraphStore((s) => {
@@ -200,6 +208,15 @@ export const FactoryNode = memo(function FactoryNode({
     const entries: AppMenuEntry[] = [
       { type: 'label', id: 'hdr', label: `UNIT // ${code}` },
     ];
+
+    if (data.buildingId === 'storage_mk1') {
+      entries.push({
+        id: 'storage-transfer',
+        label: '取出材料到背包 / 存取',
+        icon: <ArrowUpFromLine className="h-3.5 w-3.5 text-teal" />,
+        onSelect: () => setStorageTransferOpen(true),
+      });
+    }
 
     if (canRotate) {
       entries.push({
@@ -340,7 +357,10 @@ export const FactoryNode = memo(function FactoryNode({
           (runtime?.storageSummary ?? []).reduce((a, b) => a + b.amount, 0),
         )
       : 0;
-  const storageCap = 2000 * stackCount;
+  const storageUsedSlots = runtime?.storageUsedSlots ?? 0;
+  const storageSlotLimit =
+    runtime?.storageSlotLimit ?? STORAGE_SLOTS_PER_STACK * stackCount;
+  const storageAutoLimitRatio = data.storageLimitRatio ?? 1;
   const topStoredItem =
     data.buildingId === 'storage_mk1' && runtime?.storageSummary?.[0]
       ? ITEMS_BY_ID[runtime.storageSummary[0].itemId]
@@ -404,8 +424,11 @@ export const FactoryNode = memo(function FactoryNode({
     headerMeta = '2进 / 2出';
     headerMetaTone = 'blue';
   } else if (data.buildingId === 'storage_mk1') {
-    headerMeta = '全局仓库';
-    headerMetaTone = 'teal';
+    headerMeta =
+      storageAutoLimitRatio < 1
+        ? `${storageUsedSlots}/${storageSlotLimit}格 · 限${Math.round(storageAutoLimitRatio * 100)}%`
+        : `${storageUsedSlots}/${storageSlotLimit} 格`;
+    headerMetaTone = storageUsedSlots >= storageSlotLimit ? 'orange' : 'blue';
   } else if (
     data.buildingId === 'wind_turbine' ||
     data.buildingId === 'solar_panel'
@@ -560,7 +583,7 @@ export const FactoryNode = memo(function FactoryNode({
       );
     }
 
-    // 5. Storage Mk.I (md: 210px, compact icon + count, zero dead space)
+    // 5. Storage Mk.I (md: 210px, compact icon + count + slot readout, right-click to transfer)
     if (data.buildingId === 'storage_mk1') {
       return (
         <div className="flex w-full items-center gap-2">
@@ -575,17 +598,17 @@ export const FactoryNode = memo(function FactoryNode({
                 fallbackTone={topStoredItem.tone}
               />
             ) : (
-              <span className="text-[10px] font-bold text-fg-muted">空仓</span>
+              <span className="text-[10.5px] font-bold text-fg-muted">空仓</span>
             )}
           </div>
           <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-            <span className="truncate text-[11px] font-semibold leading-tight text-fg-primary">
-              {topStoredItem ? topStoredItem.name : '待入库缓冲'}
+            <span className="truncate text-[12px] font-semibold leading-tight text-fg-primary">
+              {topStoredItem ? topStoredItem.name : '待入库仓储'}
             </span>
             <span className="truncate text-[15px] font-extrabold leading-tight text-sky tabular-nums">
               {storedCount}{' '}
               <span className="text-[10.5px] font-semibold text-fg-muted">
-                / {storageCap}
+                · 右键取货
               </span>
             </span>
           </div>
@@ -1124,55 +1147,66 @@ export const FactoryNode = memo(function FactoryNode({
   ]);
 
   return (
-    <AppContextMenu items={menuItems}>
-      <div
-        className={isLockedTerrain ? 'cursor-default' : undefined}
-        onContextMenu={(e) => {
-          e.stopPropagation();
-          useGraphStore.getState().setSelectedNodeId(id);
-        }}
-      >
-        <AppTooltip
-          content={recipeIoTooltip}
-          side="top"
-          className="max-w-none px-2.5 py-2"
+    <>
+      <AppContextMenu items={menuItems}>
+        <div
+          className={isLockedTerrain ? 'cursor-default' : undefined}
+          onContextMenu={(e) => {
+            e.stopPropagation();
+            useGraphStore.getState().setSelectedNodeId(id);
+          }}
         >
-          <div>
-            <EngineeringNodeShell
-              sizeTier={sizeTier}
-              accentTone={buildingDef.accent}
-              icon={
-                <GameIcon
-                  kind="building"
-                  id={data.buildingId}
-                  size={tierSpec.compactDock ? 26 : 30}
-                  alt={buildingDef.name}
-                  fallbackCode={shellCode}
-                  fallbackTone={buildingDef.accent}
-                />
-              }
-              code={shellCode}
-              title={displayTitle}
-              parallelCount={stackCount}
-              flowArrow={canRotate ? rotationSpec.arrow : undefined}
-              flowRotated={rotation !== 0}
-              headerMeta={headerMeta}
-              headerMetaTone={headerMetaTone}
-              statusLabel={formatStatusLabel(status)}
-              statusTone={statusTone}
-              faultTone={faultTone}
-              bufferRatio={bufferRatio}
-              showBufferBar={showBufferBar}
-              selected={selected}
-              disabled={!data.enabled}
-              locked={isLockedTerrain}
-              handles={handles}
-            >
-              {renderBody()}
-            </EngineeringNodeShell>
-          </div>
-        </AppTooltip>
-      </div>
-    </AppContextMenu>
+          <AppTooltip
+            content={recipeIoTooltip}
+            side="top"
+            className="max-w-none px-2.5 py-2"
+          >
+            <div>
+              <EngineeringNodeShell
+                sizeTier={sizeTier}
+                accentTone={buildingDef.accent}
+                icon={
+                  <GameIcon
+                    kind="building"
+                    id={data.buildingId}
+                    size={tierSpec.compactDock ? 26 : 30}
+                    alt={buildingDef.name}
+                    fallbackCode={shellCode}
+                    fallbackTone={buildingDef.accent}
+                  />
+                }
+                code={shellCode}
+                title={displayTitle}
+                parallelCount={stackCount}
+                flowArrow={canRotate ? rotationSpec.arrow : undefined}
+                flowRotated={rotation !== 0}
+                headerMeta={headerMeta}
+                headerMetaTone={headerMetaTone}
+                statusLabel={formatStatusLabel(status)}
+                statusTone={statusTone}
+                faultTone={faultTone}
+                bufferRatio={bufferRatio}
+                showBufferBar={showBufferBar}
+                selected={selected}
+                disabled={!data.enabled}
+                locked={isLockedTerrain}
+                handles={handles}
+              >
+                {renderBody()}
+              </EngineeringNodeShell>
+            </div>
+          </AppTooltip>
+        </div>
+      </AppContextMenu>
+
+      {data.buildingId === 'storage_mk1' ? (
+        <StorageTransferDialog
+          open={storageTransferOpen}
+          onOpenChange={setStorageTransferOpen}
+          nodeId={id}
+          nodeLabel={data.label}
+        />
+      ) : null}
+    </>
   );
 });

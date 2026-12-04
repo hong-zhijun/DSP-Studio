@@ -39,6 +39,7 @@ export interface EngineNodeDescriptor {
   splitterMode?: SplitterMode;
   splitterFilterItem?: ItemId | null;
   storageSyncMaterials?: boolean;
+  storageLimitRatio?: number;
   blueprint?: BlueprintModuleSpec;
 }
 
@@ -76,6 +77,9 @@ export interface NodeRuntimeMetrics {
   inputBuffers: PortBufferSnapshot[];
   outputBuffers: PortBufferSnapshot[];
   storageSummary?: Array<{ itemId: ItemId; amount: number }>;
+  storageUsedSlots?: number;
+  storageSlotLimit?: number;
+  storageAutoLimitSlots?: number;
   activeTick: number;
 }
 
@@ -119,6 +123,8 @@ export interface GlobalTelemetryMetrics {
   redRatePerMin: number;
   materials: MaterialPool;
   warehouse: Partial<Record<ItemId, number>>;
+  backpackUsedSlots: number;
+  backpackSlotLimit: number;
   craftQueue: ManualCraftJob[];
   unlockedTechIds: TechId[];
   activeTechId: TechId | null;
@@ -207,6 +213,18 @@ export type EngineCommand =
   | {
       type: 'CANCEL_CRAFT';
       jobId: string;
+    }
+  | {
+      type: 'TRANSFER_STORAGE_TO_BACKPACK';
+      nodeId: string;
+      itemId: ItemId;
+      amount: number;
+    }
+  | {
+      type: 'TRANSFER_BACKPACK_TO_STORAGE';
+      nodeId: string;
+      itemId: ItemId;
+      amount: number;
     }
   | {
       type: 'STEP_OFFLINE';
