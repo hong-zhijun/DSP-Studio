@@ -46,6 +46,7 @@ import {
 import { BUILDINGS_BY_ID, type BuildingId } from '@/data/buildings';
 import { getNodePorts } from '@/data/ports';
 import {
+  GAS_GIANT_BOARD_ID,
   STARTER_DEFAULT_VIEWPORT,
   isFixedTerrainBuilding,
 } from '@/data/starterPlanet';
@@ -53,12 +54,17 @@ import { getMaxBeltTier, getUnlockedBuildings } from '@/data/techTree';
 import { cn } from '@/lib/cn';
 import {
   clearBoardWithRefund,
-  demolishEdgeWithRefund,
-  demolishNodeWithRefund,
+  demolishEdgesWithRefund,
+  demolishNodesWithRefund,
   tryConnectBelt,
+  tryCopySelectedNodes,
+  tryDuplicateNode,
   tryMergeBeltOntoEdge,
+  tryPasteCopiedNodes,
   tryPlaceBlueprint,
   tryPlaceBuilding,
+  tryRedoGraphAction,
+  tryUndoGraphAction,
 } from '@/services/factoryActions';
 import {
   useAuthStore,
@@ -131,6 +137,9 @@ function CanvasStageInner() {
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
 
   const activeBoardId = useGraphStore((s) => s.activeBoardId);
+  const activeBoard = useGraphStore((s) =>
+    s.boards.find((b) => b.id === s.activeBoardId),
+  );
   const graph = useGraphStore((s) => s.graphs[s.activeBoardId]);
   const onNodesChange = useGraphStore((s) => s.onNodesChange);
   const onEdgesChange = useGraphStore((s) => s.onEdgesChange);
@@ -309,13 +318,14 @@ function CanvasStageInner() {
   );
 
   // Keyboard shortcuts:
+  // - Ctrl/Cmd+Z: undo topology action
+  // - Ctrl/Cmd+Y / Ctrl/Cmd+Shift+Z: redo topology action
+  // - Ctrl/Cmd+C / Ctrl/Cmd+V: copy & paste selected nodes (with internal edges)
+  // - Ctrl/Cmd+D: duplicate selected node
   // - R / Shift+R: rotate selected nodes 90°
   // - 1 / 2 / 3: switch active conveyor belt tier (Mk.I / Mk.II / Mk.III)
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (isVisitor) return;
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
-
       const target = event.target as HTMLElement | null;
       if (
         target &&
@@ -327,6 +337,53 @@ function CanvasStageInner() {
         return;
       }
       if (document.querySelector('[role="dialog"]')) return;
+
+      const isMod = event.ctrlKey || event.metaKey;
+      if (isMod && !event.altKey) {
+        const lower = event.key.toLowerCase();
+        if (lower === 'z') {
+          if (isVisitor) return;
+          event.preventDefault();
+          if (event.shiftKey) {
+            tryRedoGraphAction();
+          } else {
+            tryUndoGraphAction();
+          }
+          return;
+        }
+        if (lower === 'y') {
+          if (isVisitor) return;
+          event.preventDefault();
+          tryRedoGraphAction();
+          return;
+        }
+        if (lower === 'c') {
+          const textSelection = window.getSelection()?.toString();
+          if (textSelection && textSelection.length > 0) return;
+          event.preventDefault();
+          tryCopySelectedNodes();
+          return;
+        }
+        if (lower === 'v') {
+          if (isVisitor) return;
+          event.preventDefault();
+          tryPasteCopiedNodes();
+          return;
+        }
+        if (lower === 'd') {
+          if (isVisitor) return;
+          const selId = useGraphStore.getState().selectedNodeId;
+          if (selId) {
+            event.preventDefault();
+            tryDuplicateNode(selId);
+          }
+          return;
+        }
+        return;
+      }
+
+      if (isVisitor) return;
+      if (event.altKey) return;
 
       if (event.key === '1' || event.key === '2' || event.key === '3') {
         const tier = Number(event.key) as BeltTier;
@@ -364,11 +421,16 @@ function CanvasStageInner() {
       if (rotatable.length === 0) return;
 
       event.preventDefault();
+      state.pushHistorySnapshot();
       const delta: 90 | -90 = event.shiftKey ? -90 : 90;
       for (const node of rotatable) {
-        state.updateNodeData(node.id, {
-          rotation: stepNodeRotation(node.data.rotation, delta),
-        });
+        state.updateNodeData(
+          node.id,
+          {
+            rotation: stepNodeRotation(node.data.rotation, delta),
+          },
+          { skipHistory: true },
+        );
       }
     };
 
@@ -390,8 +452,14 @@ function CanvasStageInner() {
       ];
     }
 
+    const isGasGiant =
+      activeBoard?.planetKind === 'gas_giant' ||
+      activeBoardId === GAS_GIANT_BOARD_ID;
     const unlocked = getUnlockedBuildings(unlockedTechIds);
-    const quickAvailable = QUICK_ADD_BUILDINGS.filter((id) => unlocked.has(id));
+    const quickCandidates: BuildingId[] = isGasGiant
+      ? ['orbital_collector']
+      : QUICK_ADD_BUILDINGS;
+    const quickAvailable = quickCandidates.filter((id) => unlocked.has(id));
 
     return [
       { type: 'label', id: 'ctx-lbl-add', label: 'CANVAS // 在此处部署设施' },
@@ -437,7 +505,15 @@ function CanvasStageInner() {
         },
       },
     ];
-  }, [confirm, fitView, isVisitor, screenToFlowPosition, unlockedTechIds]);
+  }, [
+    activeBoard?.planetKind,
+    activeBoardId,
+    confirm,
+    fitView,
+    isVisitor,
+    screenToFlowPosition,
+    unlockedTechIds,
+  ]);
 
   return (
     <AppContextMenu items={canvasContextItems}>
@@ -483,8 +559,8 @@ function CanvasStageInner() {
                   if (otherChanges.length > 0) {
                     onNodesChange(otherChanges);
                   }
-                  for (const rem of removeChanges) {
-                    demolishNodeWithRefund(rem.id);
+                  if (removeChanges.length > 0) {
+                    demolishNodesWithRefund(removeChanges.map((rem) => rem.id));
                   }
                 }
           }
@@ -500,9 +576,16 @@ function CanvasStageInner() {
                   if (otherChanges.length > 0) {
                     onEdgesChange(otherChanges);
                   }
-                  for (const rem of removeChanges) {
-                    demolishEdgeWithRefund(rem.id);
+                  if (removeChanges.length > 0) {
+                    demolishEdgesWithRefund(removeChanges.map((rem) => rem.id));
                   }
+                }
+          }
+          onNodeDragStart={
+            isVisitor
+              ? undefined
+              : () => {
+                  useGraphStore.getState().pushHistorySnapshot();
                 }
           }
           onConnect={handleConnect}

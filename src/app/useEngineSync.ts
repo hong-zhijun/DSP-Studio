@@ -1,5 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { toast } from '@/components/ui';
+import { getSolarSystemPlanetById } from '@/data/starterPlanet';
+import type { TechId } from '@/data/techTree';
 import type { EngineStateSnapshot } from '@/engine/protocol';
 import {
   fetchMySave,
@@ -36,11 +38,34 @@ export function useEngineSync(): void {
   const dirtyForCloudRef = useRef(false);
   const lastCloudTechCountRef = useRef(1);
   const lastCloudSailsRef = useRef(0);
+  const lastSyncedTechKeyRef = useRef('');
   const latestEngineStateRef = useRef<EngineStateSnapshot | null>(null);
 
   useEffect(() => {
     engineClient.start();
     const debouncedSaver = createDebouncedSaver(900);
+
+    const syncUnlockedPlanetsForTechs = (unlockedTechIds: readonly TechId[]) => {
+      if (useAuthStore.getState().visitorMode.active) {
+        lastSyncedTechKeyRef.current = '';
+        return;
+      }
+      const addedBoardIds = useGraphStore
+        .getState()
+        .syncUnlockedPlanets(unlockedTechIds);
+      if (addedBoardIds.length > 0) {
+        dirtyForCloudRef.current = true;
+        const labels = addedBoardIds
+          .map((id) => {
+            const tpl = getSolarSystemPlanetById(id);
+            return tpl ? `[${tpl.code}] ${tpl.name}` : id;
+          })
+          .join('、');
+        toast.success('已解锁新行星航线', {
+          description: `现可在顶栏切换前往：${labels}`,
+        });
+      }
+    };
 
     const unsubscribeWorker = engineClient.subscribe((event) => {
       const runtime = useRuntimeStore.getState();
@@ -48,23 +73,39 @@ export function useEngineSync(): void {
         case 'WORKER_READY':
           runtime.setWorkerConnected(true);
           break;
-        case 'TICK_TELEMETRY':
+        case 'TICK_TELEMETRY': {
           runtime.applyTelemetry(event.telemetry);
-          if (
-            !useAuthStore.getState().visitorMode.active &&
-            (event.telemetry.global.unlockedTechIds.length !==
-              lastCloudTechCountRef.current ||
+          const isVisitor = useAuthStore.getState().visitorMode.active;
+          if (isVisitor) {
+            lastSyncedTechKeyRef.current = '';
+          } else {
+            const techIds = event.telemetry.global.unlockedTechIds;
+            const techKey = techIds.join(',');
+            if (techKey !== lastSyncedTechKeyRef.current) {
+              lastSyncedTechKeyRef.current = techKey;
+              syncUnlockedPlanetsForTechs(techIds);
+            }
+            if (
+              techIds.length !== lastCloudTechCountRef.current ||
               Math.abs(
                 event.telemetry.global.dysonSolarSails -
                   lastCloudSailsRef.current,
-              ) >= 5)
-          ) {
-            dirtyForCloudRef.current = true;
+              ) >= 5
+            ) {
+              dirtyForCloudRef.current = true;
+            }
           }
           break;
+        }
         case 'TECH_UNLOCKED':
           if (!useAuthStore.getState().visitorMode.active) {
             dirtyForCloudRef.current = true;
+            const currentUnlocked = useRuntimeStore.getState().global.unlockedTechIds;
+            const merged = currentUnlocked.includes(event.notice.techId)
+              ? currentUnlocked
+              : [...currentUnlocked, event.notice.techId];
+            lastSyncedTechKeyRef.current = merged.join(',');
+            syncUnlockedPlanetsForTechs(merged);
             toast.success(`科技研究完成：${event.notice.techName}`, {
               description: '已解锁全新建筑与配方，可在科技树中选择下一项研究。',
             });
@@ -203,6 +244,7 @@ export function useEngineSync(): void {
         engineClient.send({
           type: 'PATCH_GRAPH',
           activeBoardId: snapshot.activeBoardId,
+          boards: snapshot.boards,
           nodes: snapshot.nodes,
           edges: snapshot.edges,
         });

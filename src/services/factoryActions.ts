@@ -1,4 +1,4 @@
-import type { Connection } from '@xyflow/react';
+import type { Connection, Edge, Node } from '@xyflow/react';
 import { toast } from '@/components/ui';
 import {
   BELT_SPECS,
@@ -7,7 +7,11 @@ import {
   computeBeltTransitionDelta,
   type BeltTier,
 } from '@/data/belts';
-import { BUILDINGS_BY_ID, type BuildingId } from '@/data/buildings';
+import {
+  BUILDINGS_BY_ID,
+  type BuildingId,
+  type MaterialCost,
+} from '@/data/buildings';
 import {
   BACKPACK_SLOT_LIMIT,
   ITEMS_BY_ID,
@@ -21,8 +25,10 @@ import {
   validateConnection,
 } from '@/data/ports';
 import { RECIPES_BY_ID, type RecipeId } from '@/data/recipes';
+import { GAS_GIANT_BOARD_ID } from '@/data/starterPlanet';
 import {
   TECH_BY_ID,
+  TECH_TREE_LIST,
   getMaxBeltTier,
   getMaxStackCount,
   getRequiredTechForBuilding,
@@ -50,7 +56,50 @@ import {
   usePreferencesStore,
   useRuntimeStore,
 } from '@/stores';
-import type { BlueprintModuleSpec, NodeRotation } from '@/types';
+import { computeGraphTotalBuildCost } from '@/stores/useGraphStore';
+import type {
+  BlueprintModuleSpec,
+  EngineeringEdgeData,
+  FactoryNodeData,
+  NodeRotation,
+} from '@/types';
+
+const COPIED_BLUEPRINTS_STORAGE_KEY = 'dsp-studio:copied-blueprints';
+
+interface GraphClipboard {
+  nodes: Node<FactoryNodeData>[];
+  edges: Edge<EngineeringEdgeData>[];
+  pasteCount: number;
+}
+
+let graphClipboard: GraphClipboard | null = null;
+
+function isActiveBoardGasGiant(): boolean {
+  const state = useGraphStore.getState();
+  const board = state.boards.find((b) => b.id === state.activeBoardId);
+  return (
+    board?.planetKind === 'gas_giant' ||
+    state.activeBoardId === GAS_GIANT_BOARD_ID
+  );
+}
+
+function checkPlanetPlacementRule(buildingId: BuildingId): boolean {
+  if (isActiveBoardGasGiant()) {
+    if (buildingId !== 'orbital_collector') {
+      toast.warning('环带气态巨星无固态陆地，仅可部署 [ORB] 轨道采集器');
+      return false;
+    }
+    return true;
+  }
+
+  if (buildingId === 'orbital_collector') {
+    toast.warning('轨道采集器仅可部署于气态巨星', {
+      description: '请先切换至 [04] 环带气态巨星画布后再部署 [ORB] 轨道采集器。',
+    });
+    return false;
+  }
+  return true;
+}
 
 function formatMaterialSummary(
   cost: Partial<Record<ItemId, number>>,
@@ -76,6 +125,10 @@ export function tryPlaceUndergroundTunnelPair(
     toast.warning('当前处于只读观摩模式', {
       description: '请先返回自己的母星再建造地下隧道。',
     });
+    return false;
+  }
+
+  if (!checkPlanetPlacementRule('underground_tunnel')) {
     return false;
   }
 
@@ -125,6 +178,10 @@ export function tryPlaceBuilding(
     toast.warning('当前处于只读观摩模式', {
       description: '请先返回自己的母星再建造新设施。',
     });
+    return false;
+  }
+
+  if (!checkPlanetPlacementRule(buildingId)) {
     return false;
   }
 
@@ -472,6 +529,20 @@ export function demolishEdgeWithRefund(edgeId: string): boolean {
   return true;
 }
 
+export function demolishEdgesWithRefund(edgeIds: readonly string[]): boolean {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止拆除传送带');
+    return false;
+  }
+  if (edgeIds.length === 0) return false;
+  if (edgeIds.length === 1) {
+    return demolishEdgeWithRefund(edgeIds[0]);
+  }
+  const refund = useGraphStore.getState().deleteEdgesBatch(edgeIds);
+  applyMaterialDelta(refund);
+  return true;
+}
+
 export function tryPlaceBlueprint(
   blueprint: BlueprintModuleSpec,
   position?: { x: number; y: number },
@@ -479,6 +550,22 @@ export function tryPlaceBlueprint(
   if (useAuthStore.getState().visitorMode.active) {
     toast.warning('当前处于只读观摩模式', {
       description: '观摩期间无法放置封装子模块。',
+    });
+    return false;
+  }
+
+  if (isActiveBoardGasGiant()) {
+    toast.warning('环带气态巨星无固态陆地，仅可部署 [ORB] 轨道采集器');
+    return false;
+  }
+
+  if (
+    blueprint.internalNodes.some(
+      (n) => n.data.buildingId === 'orbital_collector',
+    )
+  ) {
+    toast.warning('轨道采集器仅可部署于气态巨星', {
+      description: '该蓝图包含轨道采集器，请前往 [04] 环带气态巨星单独部署。',
     });
     return false;
   }
@@ -515,6 +602,9 @@ export function tryDuplicateNode(nodeId: string): boolean {
     original.data.buildingId === 'landing_pod'
   ) {
     toast.warning('该核心地形/基地节点不可复制');
+    return false;
+  }
+  if (!checkPlanetPlacementRule(original.data.buildingId)) {
     return false;
   }
   if (original.data.buildingId === 'underground_tunnel') {
@@ -599,10 +689,244 @@ export function demolishNodeWithRefund(nodeId: string): boolean {
   return true;
 }
 
+export function demolishNodesWithRefund(nodeIds: readonly string[]): boolean {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止拆除设施');
+    return false;
+  }
+  if (nodeIds.length === 0) return false;
+  if (nodeIds.length === 1) {
+    return demolishNodeWithRefund(nodeIds[0]);
+  }
+  const refund = useGraphStore.getState().deleteNodesBatch(nodeIds);
+  applyMaterialDelta(refund);
+  return true;
+}
+
 export function clearBoardWithRefund(): void {
   if (useAuthStore.getState().visitorMode.active) return;
   const refund = useGraphStore.getState().clearActiveBoard();
   applyMaterialDelta(refund);
+}
+
+function applyHistoryTransition(direction: 'undo' | 'redo'): boolean {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止撤销或重做');
+    return false;
+  }
+
+  const graphState = useGraphStore.getState();
+  const current = graphState.graphs[graphState.activeBoardId];
+  if (!current) return false;
+
+  const target =
+    direction === 'undo'
+      ? graphState.peekUndoSnapshot()
+      : graphState.peekRedoSnapshot();
+  if (!target) return false;
+
+  const currentCost = computeGraphTotalBuildCost(current);
+  const targetCost = computeGraphTotalBuildCost(target);
+  const allKeys = new Set<ItemId>([
+    ...(Object.keys(currentCost) as ItemId[]),
+    ...(Object.keys(targetCost) as ItemId[]),
+  ]);
+
+  const spend: MaterialCost = {};
+  const netDeltas: Partial<Record<ItemId, number>> = {};
+  for (const key of allKeys) {
+    const diff = (targetCost[key] ?? 0) - (currentCost[key] ?? 0);
+    if (diff > 0) {
+      spend[key] = diff;
+      netDeltas[key] = -diff;
+    } else if (diff < 0) {
+      netDeltas[key] = -diff;
+    }
+  }
+
+  if (Object.keys(spend).length > 0) {
+    const afford = canAffordMaterialCost(
+      useRuntimeStore.getState().global.warehouse,
+      spend,
+      1,
+    );
+    if (!afford.ok) {
+      toast.warning(
+        direction === 'undo'
+          ? '背包材料不足，无法撤销'
+          : '背包材料不足，无法重做',
+        {
+          description: `恢复设施需补扣：${formatMaterialSummary(afford.missing)}`,
+        },
+      );
+      return false;
+    }
+  }
+
+  const committed =
+    direction === 'undo' ? graphState.commitUndo() : graphState.commitRedo();
+  if (!committed) return false;
+
+  applyMaterialDelta(netDeltas);
+  toast.info(direction === 'undo' ? '已撤销上一步操作' : '已重做操作');
+  return true;
+}
+
+export function tryUndoGraphAction(): boolean {
+  return applyHistoryTransition('undo');
+}
+
+export function tryRedoGraphAction(): boolean {
+  return applyHistoryTransition('redo');
+}
+
+export function tryCopySelectedNodes(): boolean {
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId];
+  if (!activeGraph) return false;
+
+  const rawSelected = activeGraph.nodes.filter((n) => n.selected);
+  const candidates =
+    rawSelected.length > 0
+      ? rawSelected
+      : graphState.selectedNodeId
+        ? activeGraph.nodes.filter((n) => n.id === graphState.selectedNodeId)
+        : [];
+
+  const selectedIds = new Set<string>();
+  for (const n of candidates) {
+    if (
+      n.data.buildingId === 'ore_vein' ||
+      n.data.buildingId === 'landing_pod'
+    ) {
+      continue;
+    }
+    selectedIds.add(n.id);
+    if (
+      n.data.buildingId === 'underground_tunnel' &&
+      n.data.tunnelPairId &&
+      activeGraph.nodes.some((other) => other.id === n.data.tunnelPairId)
+    ) {
+      selectedIds.add(n.data.tunnelPairId);
+    }
+  }
+
+  const copiedNodes = activeGraph.nodes.filter((n) => selectedIds.has(n.id));
+  if (copiedNodes.length === 0) {
+    toast.info('请先选中可复制的生产或物流节点');
+    return false;
+  }
+
+  const copiedEdges = activeGraph.edges.filter(
+    (e) =>
+      selectedIds.has(e.source) &&
+      selectedIds.has(e.target) &&
+      !e.data?.isVeinCoupling,
+  );
+
+  graphClipboard = {
+    nodes: structuredClone(copiedNodes),
+    edges: structuredClone(copiedEdges),
+    pasteCount: 0,
+  };
+
+  toast.success('已复制节点', {
+    description: `共 ${copiedNodes.length} 个节点、${copiedEdges.length} 条内部连线（按 Ctrl+V 粘贴）`,
+  });
+  return true;
+}
+
+export function tryPasteCopiedNodes(): boolean {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止粘贴节点');
+    return false;
+  }
+
+  if (!graphClipboard || graphClipboard.nodes.length === 0) {
+    toast.info('剪贴板为空，请先选中节点并按 Ctrl+C 复制');
+    return false;
+  }
+
+  const runtimeGlobal = useRuntimeStore.getState().global;
+  const unlocked = getUnlockedBuildings(runtimeGlobal.unlockedTechIds);
+  const maxBeltTier = getMaxBeltTier(runtimeGlobal.unlockedTechIds);
+
+  for (const n of graphClipboard.nodes) {
+    if (!checkPlanetPlacementRule(n.data.buildingId)) {
+      return false;
+    }
+    if (
+      n.data.buildingId === 'blueprint_module' &&
+      n.data.blueprint?.internalNodes.some(
+        (inner) => inner.data.buildingId === 'orbital_collector',
+      ) &&
+      !isActiveBoardGasGiant()
+    ) {
+      toast.warning('轨道采集器仅可部署于 [04] 环带气态巨星');
+      return false;
+    }
+    if (!unlocked.has(n.data.buildingId)) {
+      const reqTech = getRequiredTechForBuilding(n.data.buildingId);
+      toast.warning('无法粘贴未解锁建筑', {
+        description: reqTech
+          ? `请先研究科技：${reqTech.name}`
+          : `建筑 [${BUILDINGS_BY_ID[n.data.buildingId]?.code ?? n.data.buildingId}] 尚未解锁`,
+      });
+      return false;
+    }
+  }
+
+  const normalizedEdges: Edge<EngineeringEdgeData>[] = graphClipboard.edges.map(
+    (e) => {
+      const origTier = e.data?.beltTier ?? 1;
+      const clampedTier = Math.min(origTier, maxBeltTier) as BeltTier;
+      const segs = e.data?.billedSegments ?? 1;
+      const paidCost =
+        clampedTier === origTier && e.data?.paidCost
+          ? e.data.paidCost
+          : segs > 0
+            ? computeBeltBuildCost(clampedTier, segs)
+            : {};
+      return {
+        ...e,
+        data: {
+          ...(e.data ?? { beltTier: clampedTier }),
+          beltTier: clampedTier,
+          billedSegments: segs,
+          paidCost,
+        },
+      };
+    },
+  );
+
+  const totalCost = mergeMaterialCosts(
+    ...graphClipboard.nodes.map((n) => computeNodeTotalBuildCost(n.data)),
+    ...normalizedEdges.map((e) => e.data?.paidCost),
+  );
+
+  const afford = canAffordMaterialCost(runtimeGlobal.warehouse, totalCost, 1);
+  if (!afford.ok) {
+    toast.warning('背包建材不足，无法粘贴', {
+      description: `缺少：${formatMaterialSummary(afford.missing)}`,
+    });
+    return false;
+  }
+
+  graphClipboard.pasteCount += 1;
+  const offset = {
+    x: 40 * graphClipboard.pasteCount,
+    y: 40 * graphClipboard.pasteCount,
+  };
+
+  const result = useGraphStore
+    .getState()
+    .pasteNodesAndEdges(graphClipboard.nodes, normalizedEdges, offset);
+  applyMaterialDelta(negateMaterialCost(totalCost, 1));
+
+  toast.success('已粘贴节点', {
+    description: `已部署 ${result.nodes.length} 个节点、${result.edges.length} 条内部连线`,
+  });
+  return true;
 }
 
 export function handMineResource(itemId: ItemId, amount = 5): boolean {
@@ -614,14 +938,16 @@ export function handMineResource(itemId: ItemId, amount = 5): boolean {
     toast.warning('该流体资源需建造专用采集站获取');
     return false;
   }
-  const warehouse = useRuntimeStore.getState().global.warehouse;
+  const runtimeGlobal = useRuntimeStore.getState().global;
+  const slotLimit = runtimeGlobal.backpackSlotLimit || BACKPACK_SLOT_LIMIT;
+  const warehouse = runtimeGlobal.warehouse;
   const headroom = Math.floor(
-    calcSlotHeadroom(warehouse, itemId, BACKPACK_SLOT_LIMIT),
+    calcSlotHeadroom(warehouse, itemId, slotLimit),
   );
   const gain = Math.min(amount, headroom);
   if (gain <= 0) {
     toast.warning('背包格位已满', {
-      description: `背包上限 ${BACKPACK_SLOT_LIMIT} 格，请先将多余材料存入储物仓或消耗库存。`,
+      description: `背包上限 ${slotLimit} 格，请先将多余材料存入储物仓或消耗库存。`,
     });
     return false;
   }
@@ -673,8 +999,9 @@ export function enqueueManualCraft(recipeId: RecipeId, count = 1): boolean {
     return false;
   }
 
+  const craftSlotLimit = runtimeGlobal.backpackSlotLimit || BACKPACK_SLOT_LIMIT;
   for (const outSlot of recipe.outputs) {
-    const headroom = calcSlotHeadroom(simulated, outSlot.itemId, BACKPACK_SLOT_LIMIT);
+    const headroom = calcSlotHeadroom(simulated, outSlot.itemId, craftSlotLimit);
     if (headroom < outSlot.amount * count) {
       toast.warning('背包格位空间不足，无法容纳合成产物', {
         description: `请先清理背包格位或存入储物仓后再手搓。`,
@@ -706,12 +1033,13 @@ export function transferFromStorageToBackpack(
   }
   if (amount <= 0) return false;
   const runtime = useRuntimeStore.getState();
+  const slotLimit = runtime.global.backpackSlotLimit || BACKPACK_SLOT_LIMIT;
   const headroom = Math.floor(
-    calcSlotHeadroom(runtime.global.warehouse, itemId, BACKPACK_SLOT_LIMIT),
+    calcSlotHeadroom(runtime.global.warehouse, itemId, slotLimit),
   );
   if (headroom <= 0) {
     toast.warning('背包格位已满，无法继续取出', {
-      description: `背包上限 ${BACKPACK_SLOT_LIMIT} 格，请先消耗或存入部分物品。`,
+      description: `背包上限 ${slotLimit} 格，请先消耗或存入部分物品。`,
     });
     return false;
   }
@@ -783,7 +1111,7 @@ export async function syncSaveToCloudNow(silent = false): Promise<boolean> {
 
     if (!silent) {
       toast.success('云端快照已同步', {
-        description: `发电 ${summary.powerGenMW.toFixed(2)} MW · 太阳帆 ${summary.solarSails} · 科技 ${summary.techUnlocked}/12`,
+        description: `发电 ${summary.powerGenMW.toFixed(2)} MW · 太阳帆 ${summary.solarSails} · 科技 ${summary.techUnlocked}/${TECH_TREE_LIST.length}`,
       });
     }
     return true;
@@ -868,6 +1196,35 @@ export function returnToOwnPlanet(): void {
     updatedAt: backup.updatedAt,
   });
 
+  // Merge any cross-planet copied blueprints stashed in localStorage during neighbor visit
+  let mergedCount = 0;
+  try {
+    const raw = window.localStorage.getItem(COPIED_BLUEPRINTS_STORAGE_KEY);
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const validBlueprints = parsed.filter(
+          (item): item is BlueprintModuleSpec =>
+            Boolean(
+              item &&
+                typeof item === 'object' &&
+                typeof (item as BlueprintModuleSpec).templateId === 'string' &&
+                typeof (item as BlueprintModuleSpec).name === 'string' &&
+                Array.isArray((item as BlueprintModuleSpec).internalNodes),
+            ),
+        );
+        if (validBlueprints.length > 0) {
+          mergedCount = useGraphStore
+            .getState()
+            .mergeSavedBlueprints(validBlueprints);
+        }
+      }
+      window.localStorage.removeItem(COPIED_BLUEPRINTS_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore malformed localStorage cache
+  }
+
   engineClient.send({
     type: 'INIT_SNAPSHOT',
     snapshot: useGraphStore.getState().toEngineSnapshot(),
@@ -877,6 +1234,9 @@ export function returnToOwnPlanet(): void {
   });
 
   toast.success('已返回我的母星', {
-    description: '你的产线状态与编辑权限已完整恢复。',
+    description:
+      mergedCount > 0
+        ? `你的产线状态已恢复，并已带回 ${mergedCount} 个跨星复制蓝图。`
+        : '你的产线状态与编辑权限已完整恢复。',
   });
 }

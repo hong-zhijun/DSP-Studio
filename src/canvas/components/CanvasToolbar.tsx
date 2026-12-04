@@ -5,8 +5,11 @@ import {
   Maximize2,
   Minus,
   Package,
+  Plane,
   Plus,
+  Redo2,
   RotateCcw,
+  Undo2,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { PackBlueprintDialog } from '@/app/components/PackBlueprintDialog';
@@ -16,11 +19,22 @@ import { ITEMS_BY_ID, type ItemId } from '@/data/items';
 import { TECH_BY_ID, getMaxBeltTier } from '@/data/techTree';
 import { cn } from '@/lib/cn';
 import {
+  tryRedoGraphAction,
+  tryUndoGraphAction,
+} from '@/services/factoryActions';
+import {
   useAuthStore,
   useGraphStore,
   usePreferencesStore,
   useRuntimeStore,
 } from '@/stores';
+import type { FlightOverlayMode } from '@/stores/usePreferencesStore';
+
+const FLIGHT_MODE_LABELS: Record<FlightOverlayMode, string> = {
+  all: '全显',
+  selected: '仅选中',
+  off: '隐藏',
+};
 
 function formatUnitCost(cost: Partial<Record<ItemId, number>>): string {
   return Object.entries(cost)
@@ -36,6 +50,10 @@ export function CanvasToolbar() {
   const setShowGrid = usePreferencesStore((s) => s.setShowGrid);
   const activeBeltTier = usePreferencesStore((s) => s.activeBeltTier);
   const setActiveBeltTier = usePreferencesStore((s) => s.setActiveBeltTier);
+  const flightOverlayMode = usePreferencesStore((s) => s.flightOverlayMode);
+  const cycleFlightOverlayMode = usePreferencesStore(
+    (s) => s.cycleFlightOverlayMode,
+  );
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
 
@@ -43,6 +61,12 @@ export function CanvasToolbar() {
   const effectiveBeltTier = Math.min(activeBeltTier, maxUnlockedTier) as BeltTier;
 
   const activeGraph = useGraphStore((s) => s.graphs[s.activeBoardId]);
+  const canUndo = useGraphStore(
+    (s) => (s.historyByBoard[s.activeBoardId]?.past.length ?? 0) > 0,
+  );
+  const canRedo = useGraphStore(
+    (s) => (s.historyByBoard[s.activeBoardId]?.future.length ?? 0) > 0,
+  );
   const selectedNodeIds = useMemo(
     () => (activeGraph?.nodes ?? []).filter((n) => n.selected).map((n) => n.id),
     [activeGraph?.nodes],
@@ -205,6 +229,32 @@ export function CanvasToolbar() {
 
         <IconButton
           size="xs"
+          tooltip="撤销上一步拓扑变更"
+          tooltipSide="top"
+          shortcut="Ctrl+Z"
+          disabled={isVisitor || !canUndo}
+          onClick={() => tryUndoGraphAction()}
+          aria-label="撤销"
+        >
+          <Undo2 className="h-3.5 w-3.5" />
+        </IconButton>
+
+        <IconButton
+          size="xs"
+          tooltip="重做拓扑变更"
+          tooltipSide="top"
+          shortcut="Ctrl+Y"
+          disabled={isVisitor || !canRedo}
+          onClick={() => tryRedoGraphAction()}
+          aria-label="重做"
+        >
+          <Redo2 className="h-3.5 w-3.5" />
+        </IconButton>
+
+        <div className="mx-0.5 h-4 w-px bg-subtle" />
+
+        <IconButton
+          size="xs"
           active={showGrid}
           tooltip={showGrid ? '隐藏 CAD 网格' : '显示 CAD 网格'}
           tooltipSide="top"
@@ -213,6 +263,30 @@ export function CanvasToolbar() {
         >
           <Grid3X3 className="h-3.5 w-3.5" />
         </IconButton>
+
+        <AppTooltip
+          side="top"
+          content="切换高空无人机航道与星际运输船起降动效（全显 / 仅选中塔 / 隐藏）"
+        >
+          <AppButton
+            size="xs"
+            active={flightOverlayMode !== 'off'}
+            onClick={cycleFlightOverlayMode}
+            className="gap-1 tabular-nums"
+          >
+            <Plane
+              className={cn(
+                'h-3 w-3',
+                flightOverlayMode === 'all'
+                  ? 'text-sky'
+                  : flightOverlayMode === 'selected'
+                    ? 'text-teal'
+                    : 'text-fg-muted',
+              )}
+            />
+            <span>[航线: {FLIGHT_MODE_LABELS[flightOverlayMode]}]</span>
+          </AppButton>
+        </AppTooltip>
 
         <AppButton
           size="xs"

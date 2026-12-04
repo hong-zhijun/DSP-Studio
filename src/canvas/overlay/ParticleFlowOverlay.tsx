@@ -1,4 +1,4 @@
-import { useStoreApi } from '@xyflow/react';
+import { useStoreApi, type InternalNode } from '@xyflow/react';
 import { useEffect, useRef } from 'react';
 import {
   buildSmoothStepGeometry,
@@ -7,9 +7,9 @@ import {
   type PolylineGeometry,
 } from '@/canvas/beltGeometry';
 import type { BeltTier } from '@/data/belts';
-import type { ItemId } from '@/data/items';
+import { ITEMS_BY_ID, type ItemId } from '@/data/items';
 import { isVeinCouplingBuildingPair } from '@/data/ports';
-import { usePreferencesStore, useRuntimeStore } from '@/stores';
+import { useGraphStore, usePreferencesStore, useRuntimeStore } from '@/stores';
 import { getCanvasPalette, type CanvasPalette } from '@/styles/canvasPalette';
 import type { EngineeringEdgeData, FactoryNodeData, SemanticTone } from '@/types';
 
@@ -154,24 +154,192 @@ function drawDoubleRailTrack(
   }
 }
 
+function hashString01(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 1000) / 1000;
+}
+
+function getNodeTopAnchor(nodeInternal: InternalNode): { x: number; y: number } {
+  const abs = nodeInternal.internals.positionAbsolute;
+  const w = nodeInternal.measured?.width ?? 272;
+  const h = nodeInternal.measured?.height ?? 120;
+  return {
+    x: abs.x + w / 2,
+    y: abs.y + Math.min(18, h * 0.16),
+  };
+}
+
+function evalQuadBezier(
+  p0: { x: number; y: number },
+  p1: { x: number; y: number },
+  p2: { x: number; y: number },
+  t: number,
+): { x: number; y: number; tx: number; ty: number } {
+  const omt = 1 - t;
+  const x = omt * omt * p0.x + 2 * omt * t * p1.x + t * t * p2.x;
+  const y = omt * omt * p0.y + 2 * omt * t * p1.y + t * t * p2.y;
+  const tx = 2 * omt * (p1.x - p0.x) + 2 * t * (p2.x - p1.x);
+  const ty = 2 * omt * (p1.y - p0.y) + 2 * t * (p2.y - p1.y);
+  return { x, y, tx, ty };
+}
+
+function drawDeltaDrone(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  angle: number,
+  loaded: boolean,
+  cargoColor: string,
+  palette: CanvasPalette,
+): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+
+  ctx.beginPath();
+  ctx.moveTo(8.5, 0);
+  ctx.lineTo(-6, -5.8);
+  ctx.lineTo(-3.2, 0);
+  ctx.lineTo(-6, 5.8);
+  ctx.closePath();
+
+  if (loaded) {
+    ctx.globalAlpha = 0.96;
+    ctx.fillStyle = cargoColor;
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = palette.fgPrimary;
+    ctx.stroke();
+
+    // Small glowing thruster point at tail
+    ctx.fillStyle = palette.teal;
+    ctx.fillRect(-5.2, -1.2, 2.4, 2.4);
+  } else {
+    ctx.globalAlpha = 0.62;
+    ctx.strokeStyle = palette.fgMuted;
+    ctx.lineWidth = 1.35;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawInterstellarVessel(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  angle: number,
+  alpha: number,
+  cargoColor: string,
+  accentColor: string,
+  palette: CanvasPalette,
+): void {
+  if (alpha <= 0.02) return;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+
+  // Twin engine exhaust plumes
+  ctx.globalAlpha = alpha * 0.72;
+  ctx.strokeStyle = palette.orange;
+  ctx.lineWidth = 2.1;
+  ctx.beginPath();
+  ctx.moveTo(-9, -4.4);
+  ctx.lineTo(-17, -4.4);
+  ctx.moveTo(-9, 4.4);
+  ctx.lineTo(-17, 4.4);
+  ctx.stroke();
+
+  // Heavy twin-wing vessel hull
+  ctx.globalAlpha = alpha * 0.96;
+  ctx.beginPath();
+  ctx.moveTo(13, 0);
+  ctx.lineTo(3, -3.2);
+  ctx.lineTo(-5.5, -9.5);
+  ctx.lineTo(-9.5, -8);
+  ctx.lineTo(-7.2, -3.2);
+  ctx.lineTo(-9.5, 0);
+  ctx.lineTo(-7.2, 3.2);
+  ctx.lineTo(-9.5, 8);
+  ctx.lineTo(-5.5, 9.5);
+  ctx.lineTo(3, 3.2);
+  ctx.closePath();
+  ctx.fillStyle = cargoColor;
+  ctx.fill();
+
+  ctx.lineWidth = 1.25;
+  ctx.strokeStyle = palette.fgPrimary;
+  ctx.stroke();
+
+  // Center fuselage spine & cockpit stripe
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(8, 0);
+  ctx.lineTo(-6, 0);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawFadingDashedCurve(
+  ctx: CanvasRenderingContext2D,
+  p0: { x: number; y: number },
+  p1: { x: number; y: number },
+  p2: { x: number; y: number },
+  color: string,
+  dashOffset: number,
+): void {
+  const bands = 6;
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.8;
+  ctx.setLineDash([7, 5]);
+  ctx.lineDashOffset = dashOffset;
+
+  for (let b = 0; b < bands; b++) {
+    const tStart = b / bands;
+    const tEnd = (b + 1) / bands;
+    const fade = Math.max(0.06, 0.72 * (1 - tStart * 0.92));
+    ctx.globalAlpha = fade;
+    ctx.beginPath();
+    const steps = 6;
+    for (let s = 0; s <= steps; s++) {
+      const t = tStart + ((tEnd - tStart) * s) / steps;
+      const pt = evalQuadBezier(p0, p1, p2, t);
+      if (s === 0) ctx.moveTo(pt.x, pt.y);
+      else ctx.lineTo(pt.x, pt.y);
+    }
+    ctx.stroke();
+  }
+
+  ctx.setLineDash([]);
+  ctx.restore();
+}
+
 /**
- * Scheme 2 — LOD Adaptive Double-Rail Conveyor Belt & Pulse Canvas Layer.
- * - Renders beneath React Flow nodes (`z-[1]`, above CAD grid) so tracks never overlap cards.
- * - Viewport AABB culling skips off-screen belts in O(1).
- * - Smooth LOD cross-fade around zoom 0.65×:
- *     zoom < 0.58× -> ultra-clean solid square pulses
- *     zoom > 0.72× -> pre-decoded real item icons inside engineering trays on double-rail belts
- * - Underground tunnel edges draw lightweight dashed-link pulses (no heavy rail track).
+ * Scheme 2 — LOD Adaptive Double-Rail Conveyor Belt & Pulse Canvas Layer
+ * + High-Altitude Logistics Drone & Interstellar Vessel Flight Overlay.
+ * - Belt canvas renders beneath React Flow nodes (`z-[1]`) so tracks never overlap cards.
+ * - Flight canvas renders above React Flow nodes (`z-[15]`, below toolbar `z-20`) so
+ *   drones and interstellar vessels soar cleanly above ground buildings with zero React re-renders.
  */
 export function ParticleFlowOverlay() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const flightCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const storeApi = useStoreApi();
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    const flightCanvas = flightCanvasRef.current;
+    if (!canvas || !flightCanvas) return;
     const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    const fCtx = flightCanvas.getContext('2d');
+    if (!ctx || !fCtx) return;
 
     let width = 0;
     let height = 0;
@@ -184,10 +352,16 @@ export function ParticleFlowOverlay() {
       width = Math.max(1, Math.floor(rect.width));
       height = Math.max(1, Math.floor(rect.height));
       dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.floor(width * dpr);
-      canvas.height = Math.floor(height * dpr);
+      const pw = Math.floor(width * dpr);
+      const ph = Math.floor(height * dpr);
+      canvas.width = pw;
+      canvas.height = ph;
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
+      flightCanvas.width = pw;
+      flightCanvas.height = ph;
+      flightCanvas.style.width = `${width}px`;
+      flightCanvas.style.height = `${height}px`;
     };
 
     resize();
@@ -212,24 +386,26 @@ export function ParticleFlowOverlay() {
 
       const rfState = storeApi.getState();
       const [vx, vy, zoom] = rfState.transform;
-      const resolvedTheme = usePreferencesStore.getState().resolvedTheme;
-      const palette = getCanvasPalette(resolvedTheme);
+      const prefs = usePreferencesStore.getState();
+      const palette = getCanvasPalette(prefs.resolvedTheme);
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
+      fCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      fCtx.clearRect(0, 0, width, height);
 
       const edges = rfState.edges;
       const nodeLookup = rfState.nodeLookup;
 
+      // World-space viewport culling bounds (padded by 80px)
+      const pad = zoom > 0.01 ? 80 / zoom : 80;
+      const viewMinX = zoom > 0.01 ? -vx / zoom - pad : -Infinity;
+      const viewMinY = zoom > 0.01 ? -vy / zoom - pad : -Infinity;
+      const viewMaxX = zoom > 0.01 ? (width - vx) / zoom + pad : Infinity;
+      const viewMaxY = zoom > 0.01 ? (height - vy) / zoom + pad : Infinity;
+
       if (edges.length > 0 && zoom > 0.01) {
         ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, dpr * vx, dpr * vy);
-
-        // World-space viewport culling bounds (padded by 80px)
-        const pad = 80 / zoom;
-        const viewMinX = -vx / zoom - pad;
-        const viewMinY = -vy / zoom - pad;
-        const viewMaxX = (width - vx) / zoom + pad;
-        const viewMaxY = (height - vy) / zoom + pad;
 
         // LOD cross-fade centered at zoom = 0.65 (0.58 -> 0.72)
         const iconAlpha = Math.max(0, Math.min(1, (zoom - 0.58) / 0.14));
@@ -404,6 +580,250 @@ export function ParticleFlowOverlay() {
         }
       }
 
+      // High-altitude logistics flight layer (drones + interstellar vessels)
+      const flightMode = prefs.flightOverlayMode;
+      const flights = runtime.global.logisticsFlights;
+      if (flightMode !== 'off' && flights.length > 0 && zoom > 0.01) {
+        const activeBoardId = useGraphStore.getState().activeBoardId;
+        fCtx.setTransform(dpr * zoom, 0, 0, dpr * zoom, dpr * vx, dpr * vy);
+
+        // Track per-station vessel lane index to fan multiple routes gracefully
+        const vesselLaneCount = new Map<string, number>();
+
+        for (let i = 0; i < flights.length; i++) {
+          const flight = flights[i];
+          const itemDef = ITEMS_BY_ID[flight.itemId];
+          const cargoColor = toneToColor(itemDef?.tone, palette);
+          const routeSeed = hashString01(
+            `${flight.sourceNodeId}->${flight.targetNodeId}:${flight.itemId}`,
+          );
+
+          // 1. Planetary Drone Air Route (same board)
+          if (flight.kind === 'drone' && flight.boardId === activeBoardId) {
+            const srcNode = nodeLookup.get(flight.sourceNodeId);
+            const tgtNode = nodeLookup.get(flight.targetNodeId);
+            if (!srcNode || !tgtNode) continue;
+            if (
+              flightMode === 'selected' &&
+              !srcNode.selected &&
+              !tgtNode.selected
+            ) {
+              continue;
+            }
+
+            const p0 = getNodeTopAnchor(srcNode);
+            const p2 = getNodeTopAnchor(tgtNode);
+            const dx = p2.x - p0.x;
+            const dy = p2.y - p0.y;
+            const dist = Math.max(1, Math.hypot(dx, dy));
+
+            // Arc gently upward + perpendicular offset so bidirectional lanes separate cleanly
+            const lift = Math.min(150, Math.max(42, dist * 0.18));
+            const nx = -dy / dist;
+            const ny = dx / dist;
+            const laneSep = (routeSeed - 0.5) * 36 + 14;
+            const p1 = {
+              x: (p0.x + p2.x) / 2 + nx * laneSep,
+              y: (p0.y + p2.y) / 2 - lift + ny * laneSep,
+            };
+
+            const minX = Math.min(p0.x, p1.x, p2.x);
+            const maxX = Math.max(p0.x, p1.x, p2.x);
+            const minY = Math.min(p0.y, p1.y, p2.y);
+            const maxY = Math.max(p0.y, p1.y, p2.y);
+            if (
+              maxX < viewMinX ||
+              minX > viewMaxX ||
+              maxY < viewMinY ||
+              minY > viewMaxY
+            ) {
+              continue;
+            }
+
+            // Semi-transparent sky-blue dashed airlane arc
+            fCtx.save();
+            fCtx.strokeStyle = palette.blue;
+            fCtx.globalAlpha = 0.44;
+            fCtx.lineWidth = 1.6;
+            fCtx.setLineDash([8, 6]);
+            fCtx.lineDashOffset = -elapsedSec * 24;
+            fCtx.beginPath();
+            fCtx.moveTo(p0.x, p0.y);
+            fCtx.quadraticCurveTo(p1.x, p1.y, p2.x, p2.y);
+            fCtx.stroke();
+            fCtx.setLineDash([]);
+
+            // Square station flight-pad anchor markers
+            fCtx.globalAlpha = 0.72;
+            fCtx.fillStyle = palette.blue;
+            fCtx.fillRect(p0.x - 2.5, p0.y - 2.5, 5, 5);
+            fCtx.fillRect(p2.x - 2.5, p2.y - 2.5, 5, 5);
+            fCtx.restore();
+
+            // 1~4 round-trip delta-wing drones scaled by ratePerMin
+            const droneCount = Math.max(
+              1,
+              Math.min(4, Math.ceil(flight.ratePerMin / 96)),
+            );
+            const legDuration = Math.max(1.8, Math.min(6.4, dist / 240));
+
+            for (let d = 0; d < droneCount; d++) {
+              const phase =
+                (elapsedSec / legDuration + d / droneCount + routeSeed * 2) % 2;
+              const loaded = phase < 1;
+              const t = loaded ? phase : 2 - phase;
+              const pos = evalQuadBezier(p0, p1, p2, t);
+              const heading = Math.atan2(pos.ty, pos.tx) + (loaded ? 0 : Math.PI);
+
+              // Subtle glowing contrail
+              const tailT = loaded
+                ? Math.max(0, t - 0.075)
+                : Math.min(1, t + 0.075);
+              const tailPos = evalQuadBezier(p0, p1, p2, tailT);
+              fCtx.save();
+              fCtx.strokeStyle = loaded ? cargoColor : palette.fgMuted;
+              fCtx.globalAlpha = loaded ? 0.48 : 0.22;
+              fCtx.lineWidth = loaded ? 2.1 : 1.1;
+              fCtx.beginPath();
+              fCtx.moveTo(tailPos.x, tailPos.y);
+              fCtx.lineTo(pos.x, pos.y);
+              fCtx.stroke();
+              fCtx.restore();
+
+              drawDeltaDrone(
+                fCtx,
+                pos.x,
+                pos.y,
+                heading,
+                loaded,
+                cargoColor,
+                palette,
+              );
+            }
+            continue;
+          }
+
+          // 2. Interstellar Vessel Launch / Landing Trajectory (cross-board)
+          if (flight.kind === 'vessel') {
+            const endpoints: Array<{ nodeId: string; departing: boolean }> = [];
+            if (flight.sourceBoardId === activeBoardId) {
+              endpoints.push({ nodeId: flight.sourceNodeId, departing: true });
+            }
+            if (flight.targetBoardId === activeBoardId) {
+              endpoints.push({ nodeId: flight.targetNodeId, departing: false });
+            }
+
+            for (const ep of endpoints) {
+              const stationNode = nodeLookup.get(ep.nodeId);
+              if (!stationNode) continue;
+              if (flightMode === 'selected' && !stationNode.selected) continue;
+
+              const laneKey = `${ep.nodeId}:${ep.departing ? 'out' : 'in'}`;
+              const laneIdx = vesselLaneCount.get(laneKey) ?? 0;
+              vesselLaneCount.set(laneKey, laneIdx + 1);
+
+              const base = getNodeTopAnchor(stationNode);
+              const dirSign = ep.departing ? 1 : -1;
+              const fan = (laneIdx % 3) * 32;
+              const sky = {
+                x: base.x + dirSign * (175 + fan),
+                y: base.y - (225 + (laneIdx % 2) * 28),
+              };
+              const ctrl = {
+                x: base.x + dirSign * (55 + fan * 0.4),
+                y: base.y - 150,
+              };
+
+              const minX = Math.min(base.x, ctrl.x, sky.x) - 24;
+              const maxX = Math.max(base.x, ctrl.x, sky.x) + 24;
+              const minY = Math.min(base.y, ctrl.y, sky.y) - 24;
+              const maxY = Math.max(base.y, ctrl.y, sky.y) + 24;
+              if (
+                maxX < viewMinX ||
+                minX > viewMaxX ||
+                maxY < viewMinY ||
+                minY > viewMaxY
+              ) {
+                continue;
+              }
+
+              const railColor = ep.departing ? palette.purple : palette.blue;
+              drawFadingDashedCurve(
+                fCtx,
+                base,
+                ctrl,
+                sky,
+                railColor,
+                ep.departing ? -elapsedSec * 34 : elapsedSec * 34,
+              );
+
+              // Orbital docking ring at station top
+              fCtx.save();
+              fCtx.strokeStyle = railColor;
+              fCtx.globalAlpha = 0.78;
+              fCtx.lineWidth = 1.4;
+              fCtx.strokeRect(base.x - 4, base.y - 4, 8, 8);
+              fCtx.restore();
+
+              const vesselCount = Math.max(
+                1,
+                Math.min(2, Math.ceil(flight.ratePerMin / 240)),
+              );
+              for (let v = 0; v < vesselCount; v++) {
+                const u =
+                  (elapsedSec / 3.8 + v / vesselCount + routeSeed + laneIdx * 0.27) %
+                  1;
+
+                if (ep.departing) {
+                  // Accelerate upward into high orbit and fade out
+                  const curveT = u * u;
+                  const alpha =
+                    u < 0.1
+                      ? u / 0.1
+                      : u > 0.7
+                        ? Math.max(0, (1 - u) / 0.3)
+                        : 1;
+                  const pos = evalQuadBezier(base, ctrl, sky, curveT);
+                  const heading = Math.atan2(pos.ty, pos.tx);
+                  drawInterstellarVessel(
+                    fCtx,
+                    pos.x,
+                    pos.y,
+                    heading,
+                    alpha,
+                    cargoColor,
+                    palette.purple,
+                    palette,
+                  );
+                } else {
+                  // Dive from high sky and decelerate into landing bay
+                  const curveT = Math.pow(1 - u, 1.85);
+                  const alpha =
+                    u < 0.22
+                      ? u / 0.22
+                      : u > 0.88
+                        ? Math.max(0, (1 - u) / 0.12)
+                        : 1;
+                  const pos = evalQuadBezier(base, ctrl, sky, curveT);
+                  const heading = Math.atan2(-pos.ty, -pos.tx);
+                  drawInterstellarVessel(
+                    fCtx,
+                    pos.x,
+                    pos.y,
+                    heading,
+                    alpha,
+                    cargoColor,
+                    palette.blue,
+                    palette,
+                  );
+                }
+              }
+            }
+          }
+        }
+        fCtx.globalAlpha = 1;
+      }
+
       rafId = requestAnimationFrame(renderFrame);
     };
 
@@ -416,10 +836,17 @@ export function ParticleFlowOverlay() {
   }, [storeApi]);
 
   return (
-    <canvas
-      ref={canvasRef}
-      aria-hidden="true"
-      className="pointer-events-none absolute inset-0 z-[1]"
-    />
+    <>
+      <canvas
+        ref={canvasRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-[1]"
+      />
+      <canvas
+        ref={flightCanvasRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-[15]"
+      />
+    </>
   );
 }

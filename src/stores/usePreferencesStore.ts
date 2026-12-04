@@ -16,6 +16,8 @@ export function resolveThemeMode(mode: ThemeMode): ResolvedTheme {
   return mode === 'system' ? resolveSystemTheme() : mode;
 }
 
+export type FlightOverlayMode = 'all' | 'selected' | 'off';
+
 export interface PreferencesState {
   theme: ThemeMode;
   resolvedTheme: ResolvedTheme;
@@ -24,6 +26,7 @@ export interface PreferencesState {
   showGrid: boolean;
   simulationSpeed: SimulationSpeed;
   activeBeltTier: BeltTier;
+  flightOverlayMode: FlightOverlayMode;
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   syncSystemTheme: () => void;
@@ -32,7 +35,15 @@ export interface PreferencesState {
   setShowGrid: (show: boolean) => void;
   setSimulationSpeed: (speed: SimulationSpeed) => void;
   setActiveBeltTier: (tier: BeltTier) => void;
+  setFlightOverlayMode: (mode: FlightOverlayMode) => void;
+  cycleFlightOverlayMode: () => void;
 }
+
+const FLIGHT_OVERLAY_ORDER: readonly FlightOverlayMode[] = [
+  'all',
+  'selected',
+  'off',
+];
 
 export const usePreferencesStore = create<PreferencesState>()(
   persist(
@@ -44,6 +55,7 @@ export const usePreferencesStore = create<PreferencesState>()(
       showGrid: true,
       simulationSpeed: 1,
       activeBeltTier: 1,
+      flightOverlayMode: 'all',
 
       setTheme: (theme) =>
         set({
@@ -75,6 +87,15 @@ export const usePreferencesStore = create<PreferencesState>()(
       setSimulationSpeed: (simulationSpeed) => set({ simulationSpeed }),
 
       setActiveBeltTier: (activeBeltTier) => set({ activeBeltTier }),
+
+      setFlightOverlayMode: (flightOverlayMode) => set({ flightOverlayMode }),
+
+      cycleFlightOverlayMode: () => {
+        const cur = get().flightOverlayMode;
+        const idx = FLIGHT_OVERLAY_ORDER.indexOf(cur);
+        const next = FLIGHT_OVERLAY_ORDER[(idx + 1) % FLIGHT_OVERLAY_ORDER.length];
+        set({ flightOverlayMode: next });
+      },
     }),
     {
       name: 'dsp-studio:preferences',
@@ -85,11 +106,19 @@ export const usePreferencesStore = create<PreferencesState>()(
         showGrid: state.showGrid,
         simulationSpeed: state.simulationSpeed,
         activeBeltTier: state.activeBeltTier,
+        flightOverlayMode: state.flightOverlayMode,
       }),
       onRehydrateStorage: () => (state) => {
         if (state) {
           state.resolvedTheme = resolveThemeMode(state.theme);
           state.simulationSpeed = 1;
+          if (
+            state.flightOverlayMode !== 'all' &&
+            state.flightOverlayMode !== 'selected' &&
+            state.flightOverlayMode !== 'off'
+          ) {
+            state.flightOverlayMode = 'all';
+          }
         }
       },
     },

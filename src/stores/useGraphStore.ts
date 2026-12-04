@@ -29,9 +29,11 @@ import { getDefaultRecipeForBuilding } from '@/data/recipes';
 import {
   createExpansionPlanetGraph,
   createStarterPlanetWorkspace,
+  ensureUnlockedPlanetBoards,
   isFixedTerrainBuilding,
   normalizeTerrainBoardGraph,
 } from '@/data/starterPlanet';
+import type { TechId } from '@/data/techTree';
 import type {
   EngineEdgeDescriptor,
   EngineGraphSnapshot,
@@ -132,6 +134,17 @@ export function computeNodeTotalBuildCost(data: FactoryNodeData): MaterialCost {
   return scaleMaterialCost(def.buildCost, Math.max(1, data.stackCount || 1));
 }
 
+export function computeGraphTotalBuildCost(
+  graph: Pick<BoardGraphState, 'nodes' | 'edges'>,
+): MaterialCost {
+  return mergeMaterialCosts(
+    ...graph.nodes
+      .filter((n) => BUILDINGS_BY_ID[n.data.buildingId]?.destructible !== false)
+      .map((n) => computeNodeTotalBuildCost(n.data)),
+    ...graph.edges.map((e) => e.data?.paidCost),
+  );
+}
+
 export function computeSaveSummary(
   boards: CanvasBoard[],
   graphs: Record<string, BoardGraphState>,
@@ -146,11 +159,55 @@ export function computeSaveSummary(
     powerReqMW: Number((global.powerReqKw / 1000).toFixed(2)),
     solarSails: Math.floor(global.dysonSolarSails),
     dysonPowerMW: Number((global.dysonOrbitPowerKw / 1000).toFixed(2)),
+    dysonStructurePoints: Math.floor(global.dysonStructurePoints ?? 0),
+    dysonCellSails: Math.floor(global.dysonCellSails ?? 0),
     blueRate: Number(global.blueRatePerMin.toFixed(1)),
     redRate: Number(global.redRatePerMin.toFixed(1)),
+    yellowRate: Number((global.yellowRatePerMin ?? 0).toFixed(1)),
+    purpleRate: Number((global.purpleRatePerMin ?? 0).toFixed(1)),
     techUnlocked: global.unlockedTechIds.length,
     nodeCount,
     boardCount: boards.length,
+  };
+}
+
+const MAX_HISTORY_STEPS = 30;
+
+export interface GraphHistorySnapshot {
+  nodes: Node<FactoryNodeData>[];
+  edges: Edge<EngineeringEdgeData>[];
+}
+
+export interface BoardHistoryStack {
+  past: GraphHistorySnapshot[];
+  future: GraphHistorySnapshot[];
+}
+
+function cloneGraphSnapshot(
+  graph: Pick<BoardGraphState, 'nodes' | 'edges'>,
+): GraphHistorySnapshot {
+  return {
+    nodes: structuredClone(graph.nodes).map((n) => ({ ...n, selected: false })),
+    edges: structuredClone(graph.edges).map((e) => ({ ...e, selected: false })),
+  };
+}
+
+function withPushedHistory(
+  historyByBoard: Record<string, BoardHistoryStack>,
+  boardId: string,
+  current: BoardGraphState,
+): Record<string, BoardHistoryStack> {
+  const existing = historyByBoard[boardId] ?? { past: [], future: [] };
+  const nextPast = [...existing.past, cloneGraphSnapshot(current)];
+  if (nextPast.length > MAX_HISTORY_STEPS) {
+    nextPast.splice(0, nextPast.length - MAX_HISTORY_STEPS);
+  }
+  return {
+    ...historyByBoard,
+    [boardId]: {
+      past: nextPast,
+      future: [],
+    },
   };
 }
 
@@ -186,6 +243,7 @@ export interface GraphState {
   activeBoardId: string;
   graphs: Record<string, BoardGraphState>;
   savedBlueprints: BlueprintModuleSpec[];
+  historyByBoard: Record<string, BoardHistoryStack>;
   selectedNodeId: string | null;
   selectedEdgeId: string | null;
   createdAt: number;
@@ -196,6 +254,15 @@ export interface GraphState {
   setActiveBoard: (boardId: string) => void;
   addBoard: (name?: string) => CanvasBoard;
   removeBoard: (boardId: string) => void;
+  syncUnlockedPlanets: (unlockedTechIds: readonly TechId[]) => string[];
+  mergeSavedBlueprints: (blueprints: readonly BlueprintModuleSpec[]) => number;
+
+  // Undo / Redo history actions
+  pushHistorySnapshot: (boardId?: string) => void;
+  peekUndoSnapshot: () => GraphHistorySnapshot | null;
+  peekRedoSnapshot: () => GraphHistorySnapshot | null;
+  commitUndo: () => boolean;
+  commitRedo: () => boolean;
 
   // React Flow topology actions
   onNodesChange: (changes: NodeChange<Node<FactoryNodeData>>[]) => void;
@@ -237,9 +304,20 @@ export interface GraphState {
     position?: { x: number; y: number },
   ) => Node<FactoryNodeData>;
   duplicateNode: (nodeId: string) => Node<FactoryNodeData> | null;
+  pasteNodesAndEdges: (
+    nodes: readonly Node<FactoryNodeData>[],
+    edges: readonly Edge<EngineeringEdgeData>[],
+    offset: { x: number; y: number },
+  ) => { nodes: Node<FactoryNodeData>[]; edges: Edge<EngineeringEdgeData>[] };
   deleteNode: (nodeId: string) => MaterialCost | null;
+  deleteNodesBatch: (nodeIds: readonly string[]) => MaterialCost;
   deleteEdge: (edgeId: string) => MaterialCost | null;
-  updateNodeData: (nodeId: string, patch: Partial<FactoryNodeData>) => void;
+  deleteEdgesBatch: (edgeIds: readonly string[]) => MaterialCost;
+  updateNodeData: (
+    nodeId: string,
+    patch: Partial<FactoryNodeData>,
+    options?: { skipHistory?: boolean },
+  ) => void;
   updateEdgeBeltTier: (
     edgeId: string,
     beltTier: BeltTier,
@@ -308,6 +386,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
   activeBoardId: initial.activeBoardId,
   graphs: initial.graphs,
   savedBlueprints: [],
+  historyByBoard: {},
   selectedNodeId: 'pod-icarus',
   selectedEdgeId: null,
   createdAt: Date.now(),
@@ -364,16 +443,180 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const remaining = state.boards.filter((b) => b.id !== boardId);
     const nextGraphs = { ...state.graphs };
     delete nextGraphs[boardId];
+    const nextHistory = { ...state.historyByBoard };
+    delete nextHistory[boardId];
     const nextActive =
       state.activeBoardId === boardId ? remaining[0].id : state.activeBoardId;
     set({
       boards: remaining,
       activeBoardId: nextActive,
       graphs: nextGraphs,
+      historyByBoard: nextHistory,
       selectedNodeId: null,
       selectedEdgeId: null,
       revision: state.revision + 1,
     });
+  },
+
+  syncUnlockedPlanets: (unlockedTechIds) => {
+    const state = get();
+    const res = ensureUnlockedPlanetBoards(
+      state.boards,
+      state.graphs,
+      unlockedTechIds,
+    );
+    const boardsChanged =
+      res.addedBoardIds.length > 0 ||
+      res.boards.length !== state.boards.length ||
+      res.boards.some((b, idx) => b !== state.boards[idx]);
+    const graphsChanged =
+      Object.keys(res.graphs).length !== Object.keys(state.graphs).length ||
+      Object.entries(res.graphs).some(([k, v]) => state.graphs[k] !== v);
+
+    if (boardsChanged || graphsChanged) {
+      set((s) => ({
+        boards: res.boards,
+        graphs: res.graphs,
+        revision: s.revision + 1,
+      }));
+    }
+    return res.addedBoardIds;
+  },
+
+  mergeSavedBlueprints: (blueprints) => {
+    if (!blueprints || blueprints.length === 0) return 0;
+    const state = get();
+    const existingIds = new Set(state.savedBlueprints.map((b) => b.templateId));
+    const additions: BlueprintModuleSpec[] = [];
+    for (const bp of blueprints) {
+      if (!bp || !bp.templateId || existingIds.has(bp.templateId)) continue;
+      existingIds.add(bp.templateId);
+      additions.push(structuredClone(bp));
+    }
+    if (additions.length === 0) return 0;
+    set((s) => ({
+      savedBlueprints: [...s.savedBlueprints, ...additions],
+      revision: s.revision + 1,
+    }));
+    return additions.length;
+  },
+
+  pushHistorySnapshot: (boardIdArg) => {
+    const state = get();
+    const boardId = boardIdArg ?? state.activeBoardId;
+    const current = state.graphs[boardId];
+    if (!current) return;
+    set((s) => ({
+      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
+    }));
+  },
+
+  peekUndoSnapshot: () => {
+    const state = get();
+    const stack = state.historyByBoard[state.activeBoardId];
+    if (!stack || stack.past.length === 0) return null;
+    return stack.past[stack.past.length - 1];
+  },
+
+  peekRedoSnapshot: () => {
+    const state = get();
+    const stack = state.historyByBoard[state.activeBoardId];
+    if (!stack || stack.future.length === 0) return null;
+    return stack.future[stack.future.length - 1];
+  },
+
+  commitUndo: () => {
+    const state = get();
+    const boardId = state.activeBoardId;
+    const current = state.graphs[boardId];
+    const stack = state.historyByBoard[boardId];
+    if (!current || !stack || stack.past.length === 0) return false;
+
+    const target = stack.past[stack.past.length - 1];
+    const nextPast = stack.past.slice(0, -1);
+    const nextFuture = [...stack.future, cloneGraphSnapshot(current)];
+    if (nextFuture.length > MAX_HISTORY_STEPS) {
+      nextFuture.splice(0, nextFuture.length - MAX_HISTORY_STEPS);
+    }
+
+    const restoredNodes = structuredClone(target.nodes).map((n) => ({
+      ...n,
+      selected: false,
+      ...(isFixedTerrainBuilding(n.data.buildingId) ? { draggable: false } : {}),
+    }));
+    const restoredEdges = structuredClone(target.edges).map((e) => ({
+      ...e,
+      selected: false,
+    }));
+
+    set((s) => ({
+      graphs: {
+        ...s.graphs,
+        [boardId]: {
+          ...current,
+          nodes: restoredNodes,
+          edges: restoredEdges,
+        },
+      },
+      historyByBoard: {
+        ...s.historyByBoard,
+        [boardId]: {
+          past: nextPast,
+          future: nextFuture,
+        },
+      },
+      selectedNodeId: null,
+      selectedEdgeId: null,
+      revision: s.revision + 1,
+    }));
+    return true;
+  },
+
+  commitRedo: () => {
+    const state = get();
+    const boardId = state.activeBoardId;
+    const current = state.graphs[boardId];
+    const stack = state.historyByBoard[boardId];
+    if (!current || !stack || stack.future.length === 0) return false;
+
+    const target = stack.future[stack.future.length - 1];
+    const nextFuture = stack.future.slice(0, -1);
+    const nextPast = [...stack.past, cloneGraphSnapshot(current)];
+    if (nextPast.length > MAX_HISTORY_STEPS) {
+      nextPast.splice(0, nextPast.length - MAX_HISTORY_STEPS);
+    }
+
+    const restoredNodes = structuredClone(target.nodes).map((n) => ({
+      ...n,
+      selected: false,
+      ...(isFixedTerrainBuilding(n.data.buildingId) ? { draggable: false } : {}),
+    }));
+    const restoredEdges = structuredClone(target.edges).map((e) => ({
+      ...e,
+      selected: false,
+    }));
+
+    set((s) => ({
+      graphs: {
+        ...s.graphs,
+        [boardId]: {
+          ...current,
+          nodes: restoredNodes,
+          edges: restoredEdges,
+        },
+      },
+      historyByBoard: {
+        ...s.historyByBoard,
+        [boardId]: {
+          past: nextPast,
+          future: nextFuture,
+        },
+      },
+      selectedNodeId: null,
+      selectedEdgeId: null,
+      revision: s.revision + 1,
+    }));
+    return true;
   },
 
   onNodesChange: (changes) => {
@@ -509,6 +752,20 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         ? matchedTgtPort.itemId
         : null;
 
+    // V2 Smart auto-bind: when an unfiltered PLS, ILS, or fluid_tank output handle
+    // connects directly to a concrete single-item downstream port, lock portOutFilters[srcHandle].
+    const isMultiPortFilterSource =
+      sourceNode?.data.buildingId === 'planetary_logistics_station' ||
+      sourceNode?.data.buildingId === 'interstellar_logistics_station' ||
+      sourceNode?.data.buildingId === 'fluid_tank';
+    const autoBindPortFilterItem =
+      isMultiPortFilterSource &&
+      !sourceNode.data.portOutFilters?.[srcHandle] &&
+      matchedTgtPort?.kind === 'item' &&
+      matchedTgtPort.itemId
+        ? matchedTgtPort.itemId
+        : null;
+
     const isVeinCoupling =
       options?.isVeinCoupling ??
       isVeinCouplingBuildingPair(
@@ -529,7 +786,11 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       type: 'engineering',
       data: {
         beltTier: options?.beltTier ?? 1,
-        itemId: matchedSrcPort?.itemId ?? autoBindStorageItem ?? undefined,
+        itemId:
+          matchedSrcPort?.itemId ??
+          autoBindStorageItem ??
+          autoBindPortFilterItem ??
+          undefined,
         isVeinCoupling,
         ...(isUnderground ? { isUnderground: true } : {}),
         billedSegments: isVeinCoupling ? 0 : (options?.billedSegments ?? 1),
@@ -549,7 +810,22 @@ export const useGraphStore = create<GraphState>((set, get) => ({
               }
             : n,
         )
-      : current.nodes;
+      : autoBindPortFilterItem
+        ? current.nodes.map((n) =>
+            n.id === sourceNode!.id
+              ? {
+                  ...n,
+                  data: {
+                    ...n.data,
+                    portOutFilters: {
+                      ...(n.data.portOutFilters ?? {}),
+                      [srcHandle]: autoBindPortFilterItem,
+                    },
+                  },
+                }
+              : n,
+          )
+        : current.nodes;
 
     set((s) => ({
       graphs: {
@@ -560,6 +836,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           edges: addEdge(newEdge, current.edges),
         },
       },
+      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       revision: s.revision + 1,
     }));
 
@@ -686,6 +963,36 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         ...(buildingId === 'storage_mk1'
           ? { storageLimitRatio: 1, storageOutFilter: null }
           : {}),
+        ...(buildingId === 'fluid_tank'
+          ? { portOutFilters: {}, storageLimitRatio: 1 }
+          : {}),
+        ...(buildingId === 'planetary_logistics_station'
+          ? {
+              logisticsSlots: Array.from({ length: 3 }, () => ({
+                itemId: null,
+                localMode: 'storage' as const,
+                maxQuota: 5000,
+              })),
+              portOutFilters: {},
+              droneCount: 0,
+            }
+          : {}),
+        ...(buildingId === 'interstellar_logistics_station'
+          ? {
+              logisticsSlots: Array.from({ length: 5 }, () => ({
+                itemId: null,
+                localMode: 'storage' as const,
+                remoteMode: 'storage' as const,
+                maxQuota: 10000,
+              })),
+              portOutFilters: {},
+              droneCount: 0,
+              vesselCount: 0,
+            }
+          : {}),
+        ...(buildingId === 'energy_exchanger'
+          ? { exchangerMode: 'standby' as const }
+          : {}),
       },
     };
 
@@ -701,6 +1008,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           edges: current.edges.map((e) => ({ ...e, selected: false })),
         },
       },
+      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       selectedNodeId: newNode.id,
       selectedEdgeId: null,
       revision: s.revision + 1,
@@ -798,6 +1106,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           ],
         },
       },
+      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       selectedNodeId: entryId,
       selectedEdgeId: null,
       revision: s.revision + 1,
@@ -955,6 +1264,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           ],
         },
       },
+      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       selectedNodeId: null,
       selectedEdgeId: edgeUg.id,
       revision: s.revision + 1,
@@ -1084,6 +1394,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           ],
         },
       },
+      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       revision: s.revision + 1,
     }));
 
@@ -1122,6 +1433,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           edges: current.edges.map((e) => ({ ...e, selected: false })),
         },
       },
+      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       selectedNodeId: newNode.id,
       selectedEdgeId: null,
       revision: s.revision + 1,
@@ -1144,6 +1456,17 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       return null;
     }
 
+    const clonedData = structuredClone(original.data);
+    if (
+      clonedData.buildingId === 'planetary_logistics_station' ||
+      clonedData.buildingId === 'interstellar_logistics_station'
+    ) {
+      clonedData.droneCount = 0;
+      if (clonedData.buildingId === 'interstellar_logistics_station') {
+        clonedData.vesselCount = 0;
+      }
+    }
+
     const clone: Node<FactoryNodeData> = {
       ...original,
       id: nextId('node'),
@@ -1153,7 +1476,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       },
       selected: true,
       data: {
-        ...structuredClone(original.data),
+        ...clonedData,
         label: `${original.data.label} (副本)`,
       },
     };
@@ -1170,12 +1493,137 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           edges: current.edges.map((e) => ({ ...e, selected: false })),
         },
       },
+      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       selectedNodeId: clone.id,
       selectedEdgeId: null,
       revision: s.revision + 1,
     }));
 
     return clone;
+  },
+
+  pasteNodesAndEdges: (srcNodes, srcEdges, offset) => {
+    const state = get();
+    const boardId = state.activeBoardId;
+    const current = state.graphs[boardId] ?? { nodes: [], edges: [] };
+    if (srcNodes.length === 0) return { nodes: [], edges: [] };
+
+    const idMap = new Map<string, string>();
+    for (const n of srcNodes) {
+      const prefix =
+        n.data.buildingId === 'blueprint_module'
+          ? 'bp'
+          : n.data.buildingId === 'belt_junction'
+            ? 'jnc'
+            : n.data.buildingId === 'underground_tunnel'
+              ? n.data.tunnelRole === 'exit'
+                ? 'tun-out'
+                : 'tun-in'
+              : 'node';
+      idMap.set(n.id, nextId(prefix));
+    }
+
+    let tunnelSeq = current.nodes.filter(
+      (n) =>
+        n.data.buildingId === 'underground_tunnel' &&
+        n.data.tunnelRole !== 'exit',
+    ).length;
+    const tunnelCodeMap = new Map<string, string>();
+    for (const n of srcNodes) {
+      if (
+        n.data.buildingId === 'underground_tunnel' &&
+        n.data.tunnelRole !== 'exit'
+      ) {
+        tunnelSeq += 1;
+        const code = `T${String(tunnelSeq).padStart(2, '0')}`;
+        tunnelCodeMap.set(n.id, code);
+        if (n.data.tunnelPairId) {
+          tunnelCodeMap.set(n.data.tunnelPairId, code);
+        }
+      }
+    }
+
+    const pastedNodes: Node<FactoryNodeData>[] = srcNodes.map((n) => {
+      const freshId = idMap.get(n.id)!;
+      const data = structuredClone(n.data);
+      if (
+        data.buildingId === 'planetary_logistics_station' ||
+        data.buildingId === 'interstellar_logistics_station'
+      ) {
+        data.droneCount = 0;
+        if (data.buildingId === 'interstellar_logistics_station') {
+          data.vesselCount = 0;
+        }
+      }
+      if (data.buildingId === 'underground_tunnel') {
+        if (data.tunnelPairId && idMap.has(data.tunnelPairId)) {
+          data.tunnelPairId = idMap.get(data.tunnelPairId);
+        }
+        const nextCode = tunnelCodeMap.get(n.id);
+        if (nextCode) {
+          data.tunnelCode = nextCode;
+          data.label =
+            data.tunnelRole === 'exit'
+              ? `隧道 ${nextCode} 出地`
+              : `隧道 ${nextCode} 入地`;
+        }
+      }
+      return {
+        ...n,
+        id: freshId,
+        position: {
+          x: Math.round(n.position.x + offset.x),
+          y: Math.round(n.position.y + offset.y),
+        },
+        selected: true,
+        data,
+      };
+    });
+
+    const pastedEdges: Edge<EngineeringEdgeData>[] = [];
+    for (const e of srcEdges) {
+      const newSrc = idMap.get(e.source);
+      const newTgt = idMap.get(e.target);
+      if (!newSrc || !newTgt) continue;
+      const edgeData = e.data ? structuredClone(e.data) : { beltTier: 1 as BeltTier };
+      if (edgeData.isUnderground) {
+        const nextCode = tunnelCodeMap.get(e.source);
+        if (nextCode) {
+          edgeData.label = `地下 ${nextCode}`;
+        }
+      }
+      pastedEdges.push({
+        ...e,
+        id: nextId(edgeData.isUnderground ? 'edge-ug' : 'edge'),
+        source: newSrc,
+        target: newTgt,
+        selected: false,
+        data: edgeData,
+      });
+    }
+
+    set((s) => ({
+      graphs: {
+        ...s.graphs,
+        [boardId]: {
+          ...current,
+          nodes: [
+            ...current.nodes.map((n) => ({ ...n, selected: false })),
+            ...pastedNodes,
+          ],
+          edges: [
+            ...current.edges.map((e) => ({ ...e, selected: false })),
+            ...pastedEdges,
+          ],
+        },
+      },
+      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
+      selectedNodeId: pastedNodes.length === 1 ? pastedNodes[0].id : pastedNodes[0]?.id ?? null,
+      selectedEdgeId: null,
+      revision: s.revision + 1,
+    }));
+
+    return { nodes: pastedNodes, edges: pastedEdges };
   },
 
   deleteNode: (nodeId) => {
@@ -1219,6 +1667,66 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           ),
         },
       },
+      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
+      selectedNodeId:
+        s.selectedNodeId && idsToDelete.has(s.selectedNodeId)
+          ? null
+          : s.selectedNodeId,
+      selectedEdgeId:
+        s.selectedEdgeId && removedEdges.some((e) => e.id === s.selectedEdgeId)
+          ? null
+          : s.selectedEdgeId,
+      revision: s.revision + 1,
+    }));
+
+    return refund;
+  },
+
+  deleteNodesBatch: (nodeIds) => {
+    const state = get();
+    const boardId = state.activeBoardId;
+    const current = state.graphs[boardId];
+    if (!current || nodeIds.length === 0) return {};
+
+    const idsToDelete = new Set<string>();
+    for (const nid of nodeIds) {
+      const target = current.nodes.find((n) => n.id === nid);
+      if (!target) continue;
+      if (BUILDINGS_BY_ID[target.data.buildingId]?.destructible === false) {
+        continue;
+      }
+      idsToDelete.add(nid);
+      if (
+        target.data.buildingId === 'underground_tunnel' &&
+        target.data.tunnelPairId
+      ) {
+        idsToDelete.add(target.data.tunnelPairId);
+      }
+    }
+
+    if (idsToDelete.size === 0) return {};
+
+    const removedNodes = current.nodes.filter((n) => idsToDelete.has(n.id));
+    const removedEdges = current.edges.filter(
+      (e) => idsToDelete.has(e.source) || idsToDelete.has(e.target),
+    );
+    const refund = mergeMaterialCosts(
+      ...removedNodes.map((n) => computeNodeTotalBuildCost(n.data)),
+      ...removedEdges.map((e) => e.data?.paidCost),
+    );
+
+    set((s) => ({
+      graphs: {
+        ...s.graphs,
+        [boardId]: {
+          ...current,
+          nodes: current.nodes.filter((n) => !idsToDelete.has(n.id)),
+          edges: current.edges.filter(
+            (e) => !idsToDelete.has(e.source) && !idsToDelete.has(e.target),
+          ),
+        },
+      },
+      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       selectedNodeId:
         s.selectedNodeId && idsToDelete.has(s.selectedNodeId)
           ? null
@@ -1303,6 +1811,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           edges: nextEdges,
         },
       },
+      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       selectedEdgeId: s.selectedEdgeId === edgeId ? null : s.selectedEdgeId,
       revision: s.revision + 1,
     }));
@@ -1310,7 +1819,115 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     return refund;
   },
 
-  updateNodeData: (nodeId, patch) => {
+  deleteEdgesBatch: (edgeIds) => {
+    const state = get();
+    const boardId = state.activeBoardId;
+    const current = state.graphs[boardId];
+    if (!current || edgeIds.length === 0) return {};
+
+    const removeSet = new Set(edgeIds);
+    const targetEdges = current.edges.filter((e) => removeSet.has(e.id));
+    if (targetEdges.length === 0) return {};
+
+    // If any underground edge is included, cascade delete its paired tunnel nodes too
+    const ugNodeIds = new Set<string>();
+    for (const e of targetEdges) {
+      if (e.data?.isUnderground) {
+        ugNodeIds.add(e.source);
+        ugNodeIds.add(e.target);
+      }
+    }
+
+    const removedNodes = current.nodes.filter((n) => ugNodeIds.has(n.id));
+    const allRemovedEdges = current.edges.filter(
+      (e) =>
+        removeSet.has(e.id) ||
+        ugNodeIds.has(e.source) ||
+        ugNodeIds.has(e.target),
+    );
+    const allRemovedEdgeIds = new Set(allRemovedEdges.map((e) => e.id));
+
+    const refund = mergeMaterialCosts(
+      ...removedNodes.map((n) => computeNodeTotalBuildCost(n.data)),
+      ...allRemovedEdges.map((e) => e.data?.paidCost),
+    );
+
+    let nextNodes = current.nodes.filter((n) => !ugNodeIds.has(n.id));
+    let nextEdges = current.edges.filter((e) => !allRemovedEdgeIds.has(e.id));
+
+    const touchedIds = new Set<string>();
+    for (const e of allRemovedEdges) {
+      touchedIds.add(e.source);
+      touchedIds.add(e.target);
+    }
+
+    for (const candidateId of touchedIds) {
+      const jnc = nextNodes.find(
+        (n) => n.id === candidateId && n.data.buildingId === 'belt_junction',
+      );
+      if (!jnc) continue;
+      const inEdges = nextEdges.filter((e) => e.target === jnc.id);
+      const outEdges = nextEdges.filter((e) => e.source === jnc.id);
+      if (inEdges.length === 0 && outEdges.length === 0) {
+        nextNodes = nextNodes.filter((n) => n.id !== jnc.id);
+      } else if (
+        inEdges.length === 1 &&
+        outEdges.length === 1 &&
+        (inEdges[0].data?.beltTier ?? 1) === (outEdges[0].data?.beltTier ?? 1) &&
+        !inEdges[0].data?.isUnderground &&
+        !outEdges[0].data?.isUnderground
+      ) {
+        const up = inEdges[0];
+        const down = outEdges[0];
+        const mergedEdge: Edge<EngineeringEdgeData> = {
+          id: nextId('edge'),
+          source: up.source,
+          sourceHandle: up.sourceHandle ?? 'out-0',
+          target: down.target,
+          targetHandle: down.targetHandle ?? 'in-0',
+          type: 'engineering',
+          data: {
+            beltTier: up.data?.beltTier ?? 1,
+            itemId: up.data?.itemId ?? down.data?.itemId,
+            isVeinCoupling: false,
+            billedSegments:
+              (up.data?.billedSegments ?? 0) + (down.data?.billedSegments ?? 0),
+            paidCost: mergeMaterialCosts(up.data?.paidCost, down.data?.paidCost),
+          },
+        };
+        nextNodes = nextNodes.filter((n) => n.id !== jnc.id);
+        nextEdges = [
+          ...nextEdges.filter((e) => e.id !== up.id && e.id !== down.id),
+          mergedEdge,
+        ];
+      }
+    }
+
+    set((s) => ({
+      graphs: {
+        ...s.graphs,
+        [boardId]: {
+          ...current,
+          nodes: nextNodes,
+          edges: nextEdges,
+        },
+      },
+      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
+      selectedNodeId:
+        s.selectedNodeId && ugNodeIds.has(s.selectedNodeId)
+          ? null
+          : s.selectedNodeId,
+      selectedEdgeId:
+        s.selectedEdgeId && allRemovedEdgeIds.has(s.selectedEdgeId)
+          ? null
+          : s.selectedEdgeId,
+      revision: s.revision + 1,
+    }));
+
+    return refund;
+  },
+
+  updateNodeData: (nodeId, patch, options) => {
     const state = get();
     const boardId = state.activeBoardId;
     const current = state.graphs[boardId];
@@ -1350,6 +1967,9 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           edges: nextEdges,
         },
       },
+      historyByBoard: options?.skipHistory
+        ? s.historyByBoard
+        : withPushedHistory(s.historyByBoard, boardId, current),
       revision: s.revision + 1,
     }));
   },
@@ -1379,6 +1999,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           ),
         },
       },
+      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       revision: s.revision + 1,
     }));
   },
@@ -1578,6 +2199,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           edges: [...unaffectedEdges, ...rewiredIncoming, ...rewiredOutgoing],
         },
       },
+      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       savedBlueprints: [...s.savedBlueprints, structuredClone(spec)],
       selectedNodeId: bpNode.id,
       selectedEdgeId: null,
@@ -1684,6 +2306,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           edges: [...rewiredExternalEdges, ...restoredInternalEdges],
         },
       },
+      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       selectedNodeId: restoredNodes[0]?.id ?? null,
       selectedEdgeId: null,
       revision: s.revision + 1,
@@ -1725,6 +2348,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           edges: [],
         },
       },
+      historyByBoard: withPushedHistory(s.historyByBoard, boardId, current),
       selectedNodeId: null,
       selectedEdgeId: null,
       revision: s.revision + 1,
@@ -1740,6 +2364,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       activeBoardId: fresh.activeBoardId,
       graphs: fresh.graphs,
       savedBlueprints: [],
+      historyByBoard: {},
       selectedNodeId: 'pod-icarus',
       selectedEdgeId: null,
       revision: s.revision + 1,
@@ -1834,6 +2459,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       activeBoardId,
       graphs: normalizedGraphs,
       savedBlueprints: payload.savedBlueprints ?? [],
+      historyByBoard: {},
       selectedNodeId: null,
       selectedEdgeId: null,
       createdAt: meta?.createdAt ?? s.createdAt,
