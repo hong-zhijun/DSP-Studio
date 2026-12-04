@@ -45,7 +45,7 @@ export function AppTooltip({
             className,
           )}
         >
-          <span>{content}</span>
+          <div className="min-w-0 flex-1">{content}</div>
           {shortcut ? (
             <kbd className="rounded-[2px] border border-subtle bg-base px-1 py-0.5 text-[10px] text-fg-muted">
               {shortcut}

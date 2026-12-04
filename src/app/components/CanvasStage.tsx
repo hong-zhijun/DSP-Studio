@@ -11,6 +11,7 @@ import {
 import { Maximize2, PlusCircle, Trash2 } from 'lucide-react';
 import {
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   type DragEvent,
@@ -21,6 +22,7 @@ import {
   EngineeringEdge,
   FactoryNode,
   ParticleFlowOverlay,
+  stepNodeRotation,
 } from '@/canvas';
 import {
   AppContextMenu,
@@ -29,6 +31,7 @@ import {
   type AppMenuEntry,
 } from '@/components/ui';
 import { BUILDINGS_BY_ID, type BuildingId } from '@/data/buildings';
+import { getNodePorts } from '@/data/ports';
 import {
   STARTER_DEFAULT_VIEWPORT,
   isFixedTerrainBuilding,
@@ -192,6 +195,56 @@ function CanvasStageInner() {
     },
     [],
   );
+
+  // Keyboard shortcut: press R (clockwise) / Shift+R (counter-clockwise) to rotate selected nodes
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (isVisitor) return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.key !== 'r' && event.key !== 'R') return;
+
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"]')) return;
+
+      const state = useGraphStore.getState();
+      const activeGraph = state.graphs[state.activeBoardId];
+      if (!activeGraph) return;
+
+      const selectedNodes = activeGraph.nodes.filter((n) => n.selected);
+      const targets =
+        selectedNodes.length > 0
+          ? selectedNodes
+          : state.selectedNodeId
+            ? activeGraph.nodes.filter((n) => n.id === state.selectedNodeId)
+            : [];
+
+      const rotatable = targets.filter((n) => {
+        const ports = getNodePorts(n.data);
+        return ports.inputs.length > 0 || ports.outputs.length > 0;
+      });
+      if (rotatable.length === 0) return;
+
+      event.preventDefault();
+      const delta: 90 | -90 = event.shiftKey ? -90 : 90;
+      for (const node of rotatable) {
+        state.updateNodeData(node.id, {
+          rotation: stepNodeRotation(node.data.rotation, delta),
+        });
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isVisitor]);
 
   const canvasContextItems = useMemo<AppMenuEntry[]>(() => {
     if (isVisitor) {

@@ -130,6 +130,10 @@ export interface EngineeringNodeShellProps {
   title: string;
   /** Optional parallel/stack multiplier shown as ×N when > 1 */
   parallelCount?: number;
+  /** Optional flow direction arrow indicator (→ / ↓ / ← / ↑) */
+  flowArrow?: string;
+  /** Highlight flow arrow when node is rotated away from default 0° */
+  flowRotated?: boolean;
   /** Secondary telemetry shown on header row 2 right side (e.g. "-720 kW", "∞ 储量") */
   headerMeta?: ReactNode;
   /** Semantic tone for headerMeta */
@@ -164,6 +168,8 @@ export function EngineeringNodeShell({
   code,
   title,
   parallelCount = 1,
+  flowArrow,
+  flowRotated = false,
   headerMeta,
   headerMetaTone = 'muted',
   statusLabel,
@@ -245,14 +251,27 @@ export function EngineeringNodeShell({
             </StateTag>
           </div>
 
-          {/* Row 2: [CODE×N] + secondary telemetry (power / capacity) */}
+          {/* Row 2: [CODE×N] + flow arrow + secondary telemetry (power / capacity) */}
           <div className="flex min-w-0 items-center justify-between gap-1 text-[10px] leading-tight tabular-nums">
-            <span className="shrink-0 font-semibold text-fg-secondary">
-              [{code}
-              {parallelCount > 1 ? (
-                <span className="text-teal">×{parallelCount}</span>
+            <span className="inline-flex shrink-0 items-center gap-1 font-semibold text-fg-secondary">
+              <span>
+                [{code}
+                {parallelCount > 1 ? (
+                  <span className="text-teal">×{parallelCount}</span>
+                ) : null}
+                ]
+              </span>
+              {flowArrow ? (
+                <span
+                  title="端口流向（按 R 旋转 90°）"
+                  className={cn(
+                    'text-[10px] leading-none',
+                    flowRotated ? 'font-bold text-teal' : 'text-fg-muted',
+                  )}
+                >
+                  {flowArrow}
+                </span>
               ) : null}
-              ]
             </span>
             {headerMeta ? (
               <span

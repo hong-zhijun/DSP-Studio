@@ -57,7 +57,7 @@ export function AppSelect({
             'z-50 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-[4px] border border-strong bg-panel p-1 shadow-panel',
           )}
         >
-          <SelectPrimitive.Viewport className="space-y-0.5">
+          <SelectPrimitive.Viewport className="max-h-[min(300px,var(--radix-select-content-available-height))] space-y-0.5 overflow-y-auto">
             {options.map((opt) => (
               <SelectPrimitive.Item
                 key={opt.value}

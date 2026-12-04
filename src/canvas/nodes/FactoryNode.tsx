@@ -1,18 +1,20 @@
-import type { Node, NodeProps } from '@xyflow/react';
+import { useUpdateNodeInternals, type Node, type NodeProps } from '@xyflow/react';
 import {
-  ChevronDown,
+  ArrowRight,
   Copy,
   PackageOpen,
   Power,
+  RotateCw,
   Trash2,
 } from 'lucide-react';
-import { memo, useMemo } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
+import { RecipePickerPopover } from '@/components/RecipePickerPopover';
 import {
-  AppButton,
   AppContextMenu,
-  AppPopover,
+  AppTooltip,
   GameIcon,
   KvRow,
+  StateTag,
   toast,
   useConfirm,
   type AppMenuEntry,
@@ -42,6 +44,11 @@ import {
   NODE_TIER_SPECS,
   getBuildingSizeTier,
 } from '../components/EngineeringNodeShell';
+import {
+  getRotationSpec,
+  normalizeNodeRotation,
+  stepNodeRotation,
+} from '../rotation';
 
 const TONE_TEXT_CLASS: Record<SemanticTone, string> = {
   teal: 'text-teal',
@@ -120,11 +127,31 @@ export const FactoryNode = memo(function FactoryNode({
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
   const activeTechId = useRuntimeStore((s) => s.global.activeTechId);
   const confirm = useConfirm();
+  const updateNodeInternals = useUpdateNodeInternals();
+  const [recipePickerOpen, setRecipePickerOpen] = useState(false);
+
+  const hasInputConnected = useGraphStore((s) => {
+    const edges = s.graphs[s.activeBoardId]?.edges;
+    if (!edges) return false;
+    return edges.some((e) => e.target === id);
+  });
+  const hasOutputConnected = useGraphStore((s) => {
+    const edges = s.graphs[s.activeBoardId]?.edges;
+    if (!edges) return false;
+    return edges.some((e) => e.source === id);
+  });
 
   const buildingDef = BUILDINGS_BY_ID[data.buildingId];
   const sizeTier = getBuildingSizeTier(data.buildingId);
   const tierSpec = NODE_TIER_SPECS[sizeTier];
   const ports = useMemo(() => getNodePorts(data), [data]);
+  const rotation = normalizeNodeRotation(data.rotation);
+  const rotationSpec = getRotationSpec(rotation);
+  const canRotate = ports.inputs.length > 0 || ports.outputs.length > 0;
+
+  useEffect(() => {
+    updateNodeInternals(id);
+  }, [id, rotation, ports.inputs.length, ports.outputs.length, updateNodeInternals]);
 
   const status: EngineNodeStatus =
     runtime?.status ?? (data.enabled ? 'IDLE' : 'HALT');
@@ -170,6 +197,20 @@ export const FactoryNode = memo(function FactoryNode({
     const entries: AppMenuEntry[] = [
       { type: 'label', id: 'hdr', label: `UNIT // ${code}` },
     ];
+
+    if (canRotate) {
+      entries.push({
+        id: 'rotate',
+        label: `顺时针旋转 90° (${rotationSpec.shortLabel})`,
+        icon: <RotateCw className="h-3.5 w-3.5 text-teal" />,
+        shortcut: 'R',
+        onSelect: () => {
+          useGraphStore.getState().updateNodeData(id, {
+            rotation: stepNodeRotation(rotation, 90),
+          });
+        },
+      });
+    }
 
     if (buildingDef.destructible) {
       entries.push({
@@ -244,6 +285,7 @@ export const FactoryNode = memo(function FactoryNode({
   }, [
     buildingDef.code,
     buildingDef.destructible,
+    canRotate,
     confirm,
     data.blueprint,
     data.buildingId,
@@ -251,6 +293,8 @@ export const FactoryNode = memo(function FactoryNode({
     data.label,
     id,
     isVisitor,
+    rotation,
+    rotationSpec.shortLabel,
   ]);
 
   const handles = (
@@ -260,9 +304,10 @@ export const FactoryNode = memo(function FactoryNode({
           key={port.id}
           id={port.id}
           direction="in"
+          position={rotationSpec.inputPosition}
           portIndex={idx}
           portTotal={ports.inputs.length}
-          title={`输入口: ${port.label}`}
+          title={`输入口 (${rotationSpec.inputSideLabel}): ${port.label}`}
         />
       ))}
       {ports.outputs.map((port, idx) => (
@@ -270,9 +315,10 @@ export const FactoryNode = memo(function FactoryNode({
           key={port.id}
           id={port.id}
           direction="out"
+          position={rotationSpec.outputPosition}
           portIndex={idx}
           portTotal={ports.outputs.length}
-          title={`输出口: ${port.label}`}
+          title={`输出口 (${rotationSpec.outputSideLabel}): ${port.label}`}
         />
       ))}
     </>
@@ -722,58 +768,23 @@ export const FactoryNode = memo(function FactoryNode({
                 {activeRecipe?.name ?? '未选配方'}
               </span>
             ) : (
-              <AppPopover
-                title="RECIPE // 快速切换配方"
-                trigger={
-                  <button
-                    type="button"
-                    className="nodrag flex w-full cursor-pointer items-center justify-between gap-1 rounded-[2px] border border-subtle bg-cell px-1.5 py-[2px] text-[11px] font-semibold leading-tight text-fg-primary transition-colors hover:border-teal hover:bg-hover"
-                  >
-                    <span className="truncate">
-                      {activeRecipe?.name ?? '选择配方'}
-                    </span>
-                    <ChevronDown className="h-3 w-3 shrink-0 text-fg-muted" />
-                  </button>
-                }
-              >
-                <div className="space-y-1">
-                  {buildingRecipes.map((r) => {
-                    const locked = !unlockedRecipes.has(r.id);
-                    const outItem = ITEMS_BY_ID[r.outputs[0].itemId];
-                    return (
-                      <AppButton
-                        key={r.id}
-                        size="xs"
-                        active={data.recipeId === r.id}
-                        disabled={locked}
-                        onClick={() => {
-                          useGraphStore
-                            .getState()
-                            .updateNodeData(id, { recipeId: r.id });
-                          toast.info('已切换配方', {
-                            description: `${data.label} → ${r.name}`,
-                          });
-                        }}
-                        className="w-full justify-between"
-                      >
-                        <span className="inline-flex items-center gap-1.5 truncate">
-                          <GameIcon
-                            kind="item"
-                            id={outItem.id}
-                            size={14}
-                            fallbackCode={outItem.shortCode}
-                            fallbackTone={outItem.tone}
-                          />
-                          <span className="truncate">{r.name}</span>
-                        </span>
-                        <span className="text-[10px] text-fg-muted">
-                          {locked ? 'LOCKED' : `${r.durationSec}s`}
-                        </span>
-                      </AppButton>
-                    );
-                  })}
-                </div>
-              </AppPopover>
+              <RecipePickerPopover
+                recipes={buildingRecipes}
+                activeRecipeId={data.recipeId}
+                unlockedRecipeIds={unlockedRecipes}
+                speedMultiplier={buildingDef.speedMultiplier}
+                variant="node"
+                open={recipePickerOpen}
+                onOpenChange={setRecipePickerOpen}
+                onSelect={(r) => {
+                  useGraphStore
+                    .getState()
+                    .updateNodeData(id, { recipeId: r.id });
+                  toast.info('已切换配方', {
+                    description: `${data.label} → ${r.name}`,
+                  });
+                }}
+              />
             )}
 
             <div className="flex items-baseline justify-between gap-1.5">
@@ -956,6 +967,136 @@ export const FactoryNode = memo(function FactoryNode({
 
   const isLockedTerrain = isFixedTerrainBuilding(data.buildingId);
 
+  const isRecipeFlowing =
+    status === 'RUN' &&
+    throughput > 0.05 &&
+    hasInputConnected &&
+    hasOutputConnected;
+
+  const recipeIoTooltip = useMemo(() => {
+    if (!isRecipeMachine || !activeRecipe || isRecipeFlowing || recipePickerOpen) {
+      return null;
+    }
+
+    const rateScale = (60 / activeRecipe.durationSec) * buildingDef.speedMultiplier * stackCount;
+    let hintBadge = '产线未接通';
+    let hintTone: SemanticTone = 'orange';
+    if (!data.enabled || status === 'HALT') {
+      hintBadge = '设施已停机';
+      hintTone = 'red';
+    } else if (status === 'BLOCKED') {
+      hintBadge = '输出已满堵塞';
+      hintTone = 'red';
+    } else if (!hasInputConnected) {
+      hintBadge = '待接入原料';
+      hintTone = 'orange';
+    } else if (!hasOutputConnected) {
+      hintBadge = '待连接输出';
+      hintTone = 'orange';
+    } else if (status === 'STARVED') {
+      hintBadge = '原料供给不足';
+      hintTone = 'orange';
+    } else if (status === 'LOW_PWR') {
+      hintBadge = '电力不足';
+      hintTone = 'orange';
+    }
+
+    return (
+      <div className="min-w-[230px] max-w-[290px] space-y-2 py-0.5 tabular-nums">
+        <div className="flex items-center justify-between gap-2 border-b border-subtle pb-1">
+          <span className="truncate text-[11.5px] font-bold text-fg-primary">
+            配方：{activeRecipe.name}
+          </span>
+          <StateTag tone={hintTone}>{hintBadge}</StateTag>
+        </div>
+
+        {/* Required Inputs */}
+        <div className="space-y-1">
+          <div className="text-[10.5px] font-semibold text-sky">
+            需要输入材料（{rotationSpec.inputSideLabel}）
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {activeRecipe.inputs.map((slot, idx) => {
+              const item = ITEMS_BY_ID[slot.itemId];
+              const buf = runtime?.inputBuffers[idx];
+              const hasStock = (buf?.amount ?? 0) > 0.05;
+              const needRate = (slot.amount * rateScale).toFixed(0);
+              return (
+                <div
+                  key={slot.itemId}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-[3px] border px-1.5 py-1 text-[11.5px]',
+                    hasStock
+                      ? 'border-subtle bg-cell text-fg-primary'
+                      : 'border-amber/50 bg-amber-soft/50 text-fg-primary',
+                  )}
+                >
+                  <GameIcon
+                    kind="item"
+                    id={item.id}
+                    size={16}
+                    alt={item.name}
+                    fallbackCode={item.shortCode}
+                    fallbackTone={item.tone}
+                  />
+                  <span className="font-semibold">{item.name}</span>
+                  <span className="font-bold text-sky">×{slot.amount}</span>
+                  <span className="text-[10px] text-fg-muted">{needRate}/m</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Produced Outputs */}
+        <div className="space-y-1 border-t border-subtle pt-1.5">
+          <div className="flex items-center gap-1 text-[10.5px] font-semibold text-teal">
+            <ArrowRight className="h-3 w-3" />
+            <span>将会输出材料（{rotationSpec.outputSideLabel}）</span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {activeRecipe.outputs.map((slot) => {
+              const item = ITEMS_BY_ID[slot.itemId];
+              const outRate = (slot.amount * rateScale).toFixed(0);
+              return (
+                <div
+                  key={slot.itemId}
+                  className="inline-flex items-center gap-1.5 rounded-[3px] border border-subtle bg-cell px-1.5 py-1 text-[11.5px] text-fg-primary"
+                >
+                  <GameIcon
+                    kind="item"
+                    id={item.id}
+                    size={16}
+                    alt={item.name}
+                    fallbackCode={item.shortCode}
+                    fallbackTone={item.tone}
+                  />
+                  <span className="font-semibold">{item.name}</span>
+                  <span className="font-bold text-teal">×{slot.amount}</span>
+                  <span className="text-[10px] text-fg-muted">{outRate}/m</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  }, [
+    activeRecipe,
+    buildingDef.speedMultiplier,
+    data.enabled,
+    hasInputConnected,
+    hasOutputConnected,
+    isRecipeFlowing,
+    isRecipeMachine,
+    recipePickerOpen,
+    rotationSpec.inputSideLabel,
+    rotationSpec.outputSideLabel,
+    runtime?.inputBuffers,
+    stackCount,
+    status,
+  ]);
+
   return (
     <AppContextMenu items={menuItems}>
       <div
@@ -965,36 +1106,46 @@ export const FactoryNode = memo(function FactoryNode({
           useGraphStore.getState().setSelectedNodeId(id);
         }}
       >
-        <EngineeringNodeShell
-          sizeTier={sizeTier}
-          accentTone={buildingDef.accent}
-          icon={
-            <GameIcon
-              kind="building"
-              id={data.buildingId}
-              size={tierSpec.compactDock ? 26 : 30}
-              alt={buildingDef.name}
-              fallbackCode={shellCode}
-              fallbackTone={buildingDef.accent}
-            />
-          }
-          code={shellCode}
-          title={displayTitle}
-          parallelCount={stackCount}
-          headerMeta={headerMeta}
-          headerMetaTone={headerMetaTone}
-          statusLabel={formatStatusLabel(status)}
-          statusTone={statusTone}
-          faultTone={faultTone}
-          bufferRatio={bufferRatio}
-          showBufferBar={showBufferBar}
-          selected={selected}
-          disabled={!data.enabled}
-          locked={isLockedTerrain}
-          handles={handles}
+        <AppTooltip
+          content={recipeIoTooltip}
+          side="top"
+          className="max-w-none px-2.5 py-2"
         >
-          {renderBody()}
-        </EngineeringNodeShell>
+          <div>
+            <EngineeringNodeShell
+              sizeTier={sizeTier}
+              accentTone={buildingDef.accent}
+              icon={
+                <GameIcon
+                  kind="building"
+                  id={data.buildingId}
+                  size={tierSpec.compactDock ? 26 : 30}
+                  alt={buildingDef.name}
+                  fallbackCode={shellCode}
+                  fallbackTone={buildingDef.accent}
+                />
+              }
+              code={shellCode}
+              title={displayTitle}
+              parallelCount={stackCount}
+              flowArrow={canRotate ? rotationSpec.arrow : undefined}
+              flowRotated={rotation !== 0}
+              headerMeta={headerMeta}
+              headerMetaTone={headerMetaTone}
+              statusLabel={formatStatusLabel(status)}
+              statusTone={statusTone}
+              faultTone={faultTone}
+              bufferRatio={bufferRatio}
+              showBufferBar={showBufferBar}
+              selected={selected}
+              disabled={!data.enabled}
+              locked={isLockedTerrain}
+              handles={handles}
+            >
+              {renderBody()}
+            </EngineeringNodeShell>
+          </div>
+        </AppTooltip>
       </div>
     </AppContextMenu>
   );

@@ -1,4 +1,9 @@
-import { useStoreApi, type InternalNode } from '@xyflow/react';
+import {
+  getSmoothStepPath,
+  Position,
+  useStoreApi,
+  type InternalNode,
+} from '@xyflow/react';
 import { useEffect, useRef } from 'react';
 import { usePreferencesStore, useRuntimeStore } from '@/stores';
 import { getCanvasPalette, type CanvasPalette } from '@/styles/canvasPalette';
@@ -30,31 +35,49 @@ function toneToColor(
   }
 }
 
-function buildOrthogonalPolyline(
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
+interface ResolvedHandle {
+  x: number;
+  y: number;
+  position: Position;
+}
+
+const SVG_SEGMENT_RE = /([MLQ])\s*([-\d.]+)[,\s]+([-\d.]+)(?:[,\s]+([-\d.]+)[,\s]+([-\d.]+))?/g;
+
+function buildSmoothStepPolyline(
+  start: ResolvedHandle,
+  end: ResolvedHandle,
 ): Point2D[] {
-  const offset = 18;
-  if (x2 >= x1 + offset * 2) {
-    const midX = (x1 + x2) / 2;
-    return [
-      { x: x1, y: y1 },
-      { x: midX, y: y1 },
-      { x: midX, y: y2 },
-      { x: x2, y: y2 },
-    ];
+  const [svgPath] = getSmoothStepPath({
+    sourceX: start.x,
+    sourceY: start.y,
+    sourcePosition: start.position,
+    targetX: end.x,
+    targetY: end.y,
+    targetPosition: end.position,
+    borderRadius: 0,
+    offset: 18,
+  });
+
+  const points: Point2D[] = [];
+  SVG_SEGMENT_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = SVG_SEGMENT_RE.exec(svgPath)) !== null) {
+    const cmd = match[1];
+    const x = Number(cmd === 'Q' && match[4] !== undefined ? match[4] : match[2]);
+    const y = Number(cmd === 'Q' && match[5] !== undefined ? match[5] : match[3]);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    const prev = points[points.length - 1];
+    if (!prev || Math.abs(prev.x - x) > 0.01 || Math.abs(prev.y - y) > 0.01) {
+      points.push({ x, y });
+    }
   }
-  const midY = (y1 + y2) / 2;
-  return [
-    { x: x1, y: y1 },
-    { x: x1 + offset, y: y1 },
-    { x: x1 + offset, y: midY },
-    { x: x2 - offset, y: midY },
-    { x: x2 - offset, y: y2 },
-    { x: x2, y: y2 },
-  ];
+
+  return points.length >= 2
+    ? points
+    : [
+        { x: start.x, y: start.y },
+        { x: end.x, y: end.y },
+      ];
 }
 
 function samplePointOnPolyline(points: Point2D[], t: number): Point2D {
@@ -92,16 +115,27 @@ function resolveHandlePosition(
   nodeInternal: InternalNode,
   kind: 'source' | 'target',
   handleId?: string | null,
-): Point2D {
+): ResolvedHandle {
   const abs = nodeInternal.internals.positionAbsolute;
+  const fallbackPosition = kind === 'source' ? Position.Right : Position.Left;
   const list = nodeInternal.internals.handleBounds?.[kind];
   if (list && list.length > 0) {
     const matched =
       (handleId ? list.find((h) => h.id === handleId) : undefined) ?? list[0];
-    return {
-      x: abs.x + matched.x + matched.width / 2,
-      y: abs.y + matched.y + matched.height / 2,
-    };
+    const pos = matched.position ?? fallbackPosition;
+    const hx = abs.x + matched.x;
+    const hy = abs.y + matched.y;
+    switch (pos) {
+      case Position.Top:
+        return { x: hx + matched.width / 2, y: hy, position: pos };
+      case Position.Right:
+        return { x: hx + matched.width, y: hy + matched.height / 2, position: pos };
+      case Position.Bottom:
+        return { x: hx + matched.width / 2, y: hy + matched.height, position: pos };
+      case Position.Left:
+      default:
+        return { x: hx, y: hy + matched.height / 2, position: pos };
+    }
   }
 
   const width = nodeInternal.measured?.width ?? 220;
@@ -109,6 +143,7 @@ function resolveHandlePosition(
   return {
     x: kind === 'source' ? abs.x + width : abs.x,
     y: abs.y + height / 2,
+    position: fallbackPosition,
   };
 }
 
@@ -203,12 +238,7 @@ export function ParticleFlowOverlay() {
             edge.targetHandle,
           );
 
-          const polyline = buildOrthogonalPolyline(
-            start.x,
-            start.y,
-            end.x,
-            end.y,
-          );
+          const polyline = buildSmoothStepPolyline(start, end);
 
           const data = edge.data as EngineeringEdgeData | undefined;
           const utilization = edgeMetric.utilization;

@@ -12,6 +12,7 @@ export type SimulationSpeed = 0 | 1 | 2 | 4;
 
 export type SplitterMode = 'even' | 'top_priority' | 'bottom_priority';
 export type LabMode = 'craft' | 'research';
+export type NodeRotation = 0 | 90 | 180 | 270;
 
 export interface BlueprintPortMapping {
   handleId: string;
@@ -53,6 +54,8 @@ export interface FactoryNodeData extends Record<string, unknown> {
   label: string;
   enabled: boolean;
   stackCount: number;
+  /** Port flow orientation in degrees: 0 (L->R), 90 (T->B), 180 (R->L), 270 (B->T) */
+  rotation?: NodeRotation;
   /** For ore_vein */
   veinResource?: ItemId;
   veinPorts?: number;

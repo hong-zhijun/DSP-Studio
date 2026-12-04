@@ -4,6 +4,8 @@ import { cn } from '@/lib/cn';
 export interface EngineeringHandleProps
   extends Omit<HandleProps, 'position' | 'type'> {
   direction: 'in' | 'out';
+  /** Explicit side of the node; defaults to Left for 'in' and Right for 'out' */
+  position?: Position;
   /** Zero-based index when rendering multiple ports on the same side */
   portIndex?: number;
   /** Total number of ports on this side */
@@ -13,8 +15,16 @@ export interface EngineeringHandleProps
   className?: string;
 }
 
+const POSITION_OFFSET_CLASS: Record<Position, string> = {
+  [Position.Left]: '!-left-[5px]',
+  [Position.Right]: '!-right-[5px]',
+  [Position.Top]: '!-top-[5px]',
+  [Position.Bottom]: '!-bottom-[5px]',
+};
+
 export function EngineeringHandle({
   direction,
+  position,
   portIndex = 0,
   portTotal = 1,
   title,
@@ -23,19 +33,28 @@ export function EngineeringHandle({
   ...props
 }: EngineeringHandleProps) {
   const isInput = direction === 'in';
-  const topPercent =
+  const resolvedPosition = position ?? (isInput ? Position.Left : Position.Right);
+  const offsetPercent =
     portTotal <= 1 ? 50 : ((portIndex + 1) / (portTotal + 1)) * 100;
+
+  const isVerticalEdge =
+    resolvedPosition === Position.Left || resolvedPosition === Position.Right;
+
+  const axisStyle = isVerticalEdge
+    ? { top: `${offsetPercent}%`, left: undefined }
+    : { left: `${offsetPercent}%`, top: undefined };
 
   return (
     <Handle
       {...props}
       type={isInput ? 'target' : 'source'}
-      position={isInput ? Position.Left : Position.Right}
+      position={resolvedPosition}
       title={title}
-      style={{ top: `${topPercent}%`, ...style }}
+      style={{ ...axisStyle, ...style }}
       className={cn(
         '!z-20 !h-2 !w-2 !rounded-none !border-2 !bg-panel transition-transform duration-100 hover:scale-125',
-        isInput ? '!border-sky !-left-[5px]' : '!border-teal !-right-[5px]',
+        isInput ? '!border-sky' : '!border-teal',
+        POSITION_OFFSET_CLASS[resolvedPosition],
         className,
       )}
     />

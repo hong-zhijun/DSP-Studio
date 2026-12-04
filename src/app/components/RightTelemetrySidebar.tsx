@@ -3,9 +3,16 @@ import {
   Copy,
   Gift,
   PackageOpen,
+  RotateCw,
   Trash2,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef } from 'react';
+import {
+  NODE_ROTATION_LIST,
+  normalizeNodeRotation,
+  stepNodeRotation,
+} from '@/canvas';
+import { RecipePickerPopover } from '@/components/RecipePickerPopover';
 import {
   AppButton,
   AppInput,
@@ -24,12 +31,12 @@ import {
 import { BELT_SPECS, BELT_TIER_LIST, type BeltTier } from '@/data/belts';
 import { BUILDINGS_BY_ID } from '@/data/buildings';
 import { BUILDING_MATERIAL_IDS, ITEMS_BY_ID, ITEMS_LIST, type ItemId } from '@/data/items';
+import { getNodePorts } from '@/data/ports';
 import { RECIPES_BY_ID, getRecipesForBuilding } from '@/data/recipes';
 import {
   TECH_BY_ID,
   getMaxBeltTier,
   getMaxStackCount,
-  getRequiredTechForRecipe,
   getUnlockedRecipes,
 } from '@/data/techTree';
 import {
@@ -276,6 +283,9 @@ function SelectedNodeInspector({
   const confirm = useConfirm();
 
   const buildingDef = BUILDINGS_BY_ID[data.buildingId];
+  const nodePorts = useMemo(() => getNodePorts(data), [data]);
+  const canRotate = nodePorts.inputs.length > 0 || nodePorts.outputs.length > 0;
+  const currentRotation = normalizeNodeRotation(data.rotation);
   const maxStack = getMaxStackCount(data.buildingId, unlockedTechIds);
   const buildingRecipes = useMemo(
     () => getRecipesForBuilding(data.buildingId),
@@ -284,22 +294,6 @@ function SelectedNodeInspector({
   const unlockedRecipes = useMemo(
     () => getUnlockedRecipes(unlockedTechIds),
     [unlockedTechIds],
-  );
-
-  const recipeOptions = useMemo<AppSelectOption[]>(
-    () =>
-      buildingRecipes.map((r) => {
-        const locked = !unlockedRecipes.has(r.id);
-        const reqTech = locked ? getRequiredTechForRecipe(r.id) : undefined;
-        return {
-          value: r.id,
-          label: locked
-            ? `${r.name} (需 ${reqTech?.name ?? '科技'})`
-            : `${r.name} (${r.durationSec}s)`,
-          disabled: locked,
-        };
-      }),
-    [buildingRecipes, unlockedRecipes],
   );
 
   const filterItemOptions = useMemo<AppSelectOption[]>(
@@ -370,6 +364,45 @@ function SelectedNodeInspector({
         />
       </div>
 
+      {/* Port Flow Rotation Control */}
+      {canRotate ? (
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-[10.5px]">
+            <span className="text-fg-muted">端口流向朝向</span>
+            <button
+              type="button"
+              disabled={isVisitor}
+              onClick={() =>
+                updateNodeData(nodeId, {
+                  rotation: stepNodeRotation(currentRotation, 90),
+                })
+              }
+              title="顺时针旋转 90°（快捷键 R）"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-[2px] px-1 py-0.5 text-[10px] font-semibold text-teal hover:bg-hover disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <RotateCw className="h-3 w-3" />
+              <span>旋转 [R]</span>
+            </button>
+          </div>
+          <div className="grid grid-cols-4 gap-1">
+            {NODE_ROTATION_LIST.map((opt) => (
+              <AppButton
+                key={opt.rotation}
+                size="xs"
+                active={currentRotation === opt.rotation}
+                disabled={isVisitor}
+                title={`${opt.shortLabel} (${opt.rotation}°)`}
+                onClick={() => updateNodeData(nodeId, { rotation: opt.rotation })}
+                className="px-1 tabular-nums"
+              >
+                <span className="font-bold">{opt.arrow}</span>
+                <span className="text-[9.5px]">{opt.rotation}°</span>
+              </AppButton>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
       {/* Landing Pod Emergency Supply */}
       {data.buildingId === 'landing_pod' ? (
         <div className="space-y-1.5 rounded-[3px] border border-teal/40 bg-teal-soft p-2">
@@ -420,28 +453,61 @@ function SelectedNodeInspector({
       {/* Recipe Selector */}
       {buildingRecipes.length > 0 &&
       !(data.buildingId === 'matrix_lab' && data.labMode === 'research') ? (
-        <div className="space-y-1">
+        <div className="space-y-1.5">
           <span className="text-[10.5px] text-fg-muted">生产配方</span>
-          <AppSelect
-            value={data.recipeId ?? buildingRecipes[0]?.id ?? ''}
-            options={recipeOptions}
+          <RecipePickerPopover
+            recipes={buildingRecipes}
+            activeRecipeId={data.recipeId ?? buildingRecipes[0]?.id}
+            unlockedRecipeIds={unlockedRecipes}
+            speedMultiplier={buildingDef.speedMultiplier}
             disabled={isVisitor}
-            onValueChange={(val) =>
-              updateNodeData(nodeId, {
-                recipeId: val as FactoryNodeData['recipeId'],
-              })
-            }
-            ariaLabel="选择生产配方"
+            variant="inspector"
+            onSelect={(recipe) => {
+              updateNodeData(nodeId, { recipeId: recipe.id });
+              toast.info('已切换配方', {
+                description: `${data.label} → ${recipe.name}`,
+              });
+            }}
           />
           {data.recipeId && RECIPES_BY_ID[data.recipeId] ? (
-            <div className="rounded-[2px] border border-subtle bg-panel px-2 py-1 text-[10px] text-fg-secondary">
-              {RECIPES_BY_ID[data.recipeId].inputs
-                .map((s) => `${ITEMS_BY_ID[s.itemId].name}×${s.amount}`)
-                .join(' + ')}
-              {' → '}
-              {RECIPES_BY_ID[data.recipeId].outputs
-                .map((s) => `${ITEMS_BY_ID[s.itemId].name}×${s.amount}`)
-                .join(' + ')}
+            <div className="flex flex-wrap items-center gap-1 rounded-[2px] border border-subtle bg-panel px-2 py-1 text-[10.5px] text-fg-secondary tabular-nums">
+              {RECIPES_BY_ID[data.recipeId].inputs.map((s, idx) => {
+                const inp = ITEMS_BY_ID[s.itemId];
+                return (
+                  <span key={s.itemId} className="inline-flex items-center gap-0.5">
+                    {idx > 0 ? <span className="text-fg-muted">+</span> : null}
+                    <GameIcon
+                      kind="item"
+                      id={inp.id}
+                      size={14}
+                      alt={inp.name}
+                      fallbackCode={inp.shortCode}
+                      fallbackTone={inp.tone}
+                    />
+                    <span>{inp.name}</span>
+                    <span className="font-semibold text-sky">×{s.amount}</span>
+                  </span>
+                );
+              })}
+              <span className="mx-0.5 font-bold text-teal">→</span>
+              {RECIPES_BY_ID[data.recipeId].outputs.map((s, idx) => {
+                const out = ITEMS_BY_ID[s.itemId];
+                return (
+                  <span key={s.itemId} className="inline-flex items-center gap-0.5">
+                    {idx > 0 ? <span className="text-fg-muted">+</span> : null}
+                    <GameIcon
+                      kind="item"
+                      id={out.id}
+                      size={14}
+                      alt={out.name}
+                      fallbackCode={out.shortCode}
+                      fallbackTone={out.tone}
+                    />
+                    <span>{out.name}</span>
+                    <span className="font-semibold text-teal">×{s.amount}</span>
+                  </span>
+                );
+              })}
             </div>
           ) : null}
         </div>

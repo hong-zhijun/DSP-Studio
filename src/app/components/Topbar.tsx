@@ -266,9 +266,19 @@ export function Topbar({
       <header className="flex h-[44px] items-center justify-between gap-2 border-b border-subtle bg-panel px-2.5 text-[12px]">
         {/* Left Zone: Brand + Worker Telemetry + Sidebar Toggles */}
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className="shrink-0 rounded-[3px] border border-teal bg-teal-soft px-2 py-[2px] text-[12px] font-bold tracking-wider text-teal">
-            DSP//STUDIO
-          </span>
+          <div className="flex shrink-0 items-center gap-1.5 rounded-[3px] border border-teal bg-teal-soft px-1.5 py-[2px]">
+            <img
+              src="/logo.png"
+              alt="DSP-Studio Logo"
+              width={18}
+              height={18}
+              draggable={false}
+              className="h-[18px] w-[18px] shrink-0 aspect-square object-contain"
+            />
+            <span className="text-[12px] font-bold tracking-wider text-teal">
+              DSP//STUDIO
+            </span>
+          </div>
 
           <div className="hidden items-center gap-1 text-[10.5px] text-fg-muted tabular-nums 2xl:flex">
             <StateTag tone={workerConnected ? 'teal' : 'red'}>

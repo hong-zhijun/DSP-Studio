@@ -14,3 +14,11 @@ export {
 export { EngineeringEdge } from './edges/EngineeringEdge';
 export { FactoryNode } from './nodes/FactoryNode';
 export { ParticleFlowOverlay } from './overlay/ParticleFlowOverlay';
+export {
+  getRotationSpec,
+  NODE_ROTATION_LIST,
+  NODE_ROTATION_SPECS,
+  normalizeNodeRotation,
+  stepNodeRotation,
+  type NodeRotationSpec,
+} from './rotation';

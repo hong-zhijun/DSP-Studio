@@ -138,9 +138,19 @@ export function AuthPage() {
       {/* Top engineering utility strip */}
       <header className="z-10 flex h-[44px] shrink-0 items-center justify-between border-b border-subtle bg-panel px-3 text-[12px]">
         <div className="flex items-center gap-2">
-          <span className="rounded-[3px] border border-teal bg-teal-soft px-2 py-[2px] text-[12px] font-bold tracking-wider text-teal">
-            DSP//STUDIO
-          </span>
+          <div className="flex items-center gap-1.5 rounded-[3px] border border-teal bg-teal-soft px-1.5 py-[2px]">
+            <img
+              src="/logo.png"
+              alt="DSP-Studio Logo"
+              width={18}
+              height={18}
+              draggable={false}
+              className="h-[18px] w-[18px] shrink-0 aspect-square object-contain"
+            />
+            <span className="text-[12px] font-bold tracking-wider text-teal">
+              DSP//STUDIO
+            </span>
+          </div>
           <StateTag tone="blue" bordered>
             TERMINAL GATE
           </StateTag>
@@ -176,19 +186,31 @@ export function AuthPage() {
       <main className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-4">
         <div className="w-full max-w-[420px] space-y-3 rounded-[4px] border border-strong bg-panel p-4 shadow-panel">
           {/* Terminal header banner */}
-          <div className="flex items-start justify-between gap-2 border-b border-subtle pb-3">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <span className="rounded-[3px] border border-teal bg-teal-soft px-2 py-[2px] text-[13px] font-bold tracking-wider text-teal">
-                  DSP//STUDIO
-                </span>
-                <StateTag tone="teal" bordered>
-                  v0.1
-                </StateTag>
+          <div className="flex items-center justify-between gap-2 border-b border-subtle pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-[4px] border border-subtle bg-header p-1">
+                <img
+                  src="/logo.png"
+                  alt="DSP-Studio Emblem"
+                  width={34}
+                  height={34}
+                  draggable={false}
+                  className="h-full w-full shrink-0 aspect-square object-contain"
+                />
               </div>
-              <p className="text-[11px] text-fg-secondary">
-                精密产线仿真工作台 · 操作员接入终端
-              </p>
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <span className="rounded-[3px] border border-teal bg-teal-soft px-2 py-[2px] text-[13px] font-bold tracking-wider text-teal">
+                    DSP//STUDIO
+                  </span>
+                  <StateTag tone="teal" bordered>
+                    v0.1
+                  </StateTag>
+                </div>
+                <p className="text-[11px] text-fg-secondary">
+                  精密产线仿真工作台 · 操作员接入终端
+                </p>
+              </div>
             </div>
             <div className="flex items-center gap-1 rounded-[3px] border border-subtle bg-header px-2 py-1 text-[10px] text-fg-muted tabular-nums">
               <ShieldCheck className="h-3 w-3 text-teal" />
