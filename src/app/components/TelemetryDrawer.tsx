@@ -344,13 +344,22 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
             e.remoteMode !== 'demand',
         );
         const totalStock = list.reduce((sum, e) => sum + e.stock, 0);
+        const seenEntryKeys = new Set<string>();
+        const uniqueEntries: StationItemSlotEntry[] = [];
+        for (const entry of [...supplyList, ...demandList, ...storageOnlyList]) {
+          const dedupKey = `${entry.nodeId}-${entry.itemId}`;
+          if (seenEntryKeys.has(dedupKey)) continue;
+          seenEntryKeys.add(dedupKey);
+          uniqueEntries.push(entry);
+        }
         return {
           item,
           supplyList,
           demandList,
           storageOnlyList,
+          uniqueEntries,
           totalStock,
-          stationCount: list.length,
+          stationCount: uniqueEntries.length,
         };
       })
       .filter((g) => {
@@ -358,8 +367,7 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
         return (
           g.item.name.toLowerCase().includes(q) ||
           g.item.shortCode.toLowerCase().includes(q) ||
-          g.supplyList.some((s) => s.nodeLabel.toLowerCase().includes(q)) ||
-          g.demandList.some((s) => s.nodeLabel.toLowerCase().includes(q))
+          g.uniqueEntries.some((s) => s.nodeLabel.toLowerCase().includes(q))
         );
       })
       .sort((a, b) => b.stationCount - a.stationCount || b.totalStock - a.totalStock);
@@ -825,13 +833,9 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
                       </span>
                     </div>
 
-                    {/* Station Entries */}
+                    {/* Station Entries (deduplicated so bidirectional transit stations render once) */}
                     <div className="space-y-1">
-                      {[
-                        ...group.supplyList,
-                        ...group.demandList,
-                        ...group.storageOnlyList,
-                      ].map((st) => {
+                      {group.uniqueEntries.map((st) => {
                         const def = BUILDINGS_BY_ID[st.buildingId];
                         const fillRatio =
                           st.maxQuota > 0
@@ -1105,17 +1109,13 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
                                 / {accCapMj.toFixed(1)} MJ
                               </span>
                             </span>
-                            {Math.abs(accNetKw) > 1 ? (
-                              <span
-                                className={
-                                  accNetKw > 0
-                                    ? 'font-semibold text-teal'
-                                    : 'font-semibold text-amber'
-                                }
-                              >
-                                {accNetKw > 0
-                                  ? `充电 +${formatMw(accNetKw)}`
-                                  : `放电 -${formatMw(Math.abs(accNetKw))}`}
+                            {accNetKw < -0.1 ? (
+                              <span className="font-semibold text-sky">
+                                充电 -{formatMw(Math.abs(accNetKw))}
+                              </span>
+                            ) : accNetKw > 0.1 ? (
+                              <span className="font-semibold text-amber">
+                                放电 +{formatMw(accNetKw)}
                               </span>
                             ) : (
                               <span className="text-fg-muted">待机平衡</span>

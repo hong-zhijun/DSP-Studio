@@ -4,6 +4,7 @@ import {
   ReactFlowProvider,
   useReactFlow,
   useStoreApi,
+  useUpdateNodeInternals,
   useViewport,
   type Connection,
   type EdgeTypes,
@@ -25,7 +26,6 @@ import {
   EngineeringEdge,
   FactoryNode,
   ParticleFlowOverlay,
-  stepNodeRotation,
 } from '@/canvas';
 import {
   buildSmoothStepGeometry,
@@ -44,7 +44,12 @@ import {
   type BeltTier,
 } from '@/data/belts';
 import { BUILDINGS_BY_ID, type BuildingId } from '@/data/buildings';
-import { getNodePorts } from '@/data/ports';
+import {
+  BACKPACK_SLOT_LIMIT,
+  calcSlotHeadroom,
+  type ItemId,
+} from '@/data/items';
+import { getNodePorts, isVeinCouplingBuildingPair } from '@/data/ports';
 import {
   GAS_GIANT_BOARD_ID,
   STARTER_DEFAULT_VIEWPORT,
@@ -56,6 +61,7 @@ import {
   clearBoardWithRefund,
   demolishEdgesWithRefund,
   demolishNodesWithRefund,
+  tryBatchRotateNodes,
   tryConnectBelt,
   tryCopySelectedNodes,
   tryDuplicateNode,
@@ -65,6 +71,7 @@ import {
   tryPlaceBuilding,
   tryRedoGraphAction,
   tryUndoGraphAction,
+  tryUpdateNodeConfig,
 } from '@/services/factoryActions';
 import {
   useAuthStore,
@@ -73,6 +80,7 @@ import {
   useRuntimeStore,
 } from '@/stores';
 import type { GraphHistorySnapshot } from '@/stores/useGraphStore';
+import type { FactoryNodeData } from '@/types';
 import { DRAG_BLUEPRINT_MIME, DRAG_BUILDING_MIME } from './LeftPaletteSidebar';
 
 const NODE_TYPES: NodeTypes = {
@@ -126,13 +134,23 @@ function CadGridBackdrop() {
   );
 }
 
+function getNodePortSignature(data: FactoryNodeData): string {
+  return `${data.buildingId}|${data.rotation ?? 0}|${data.recipeId ?? ''}|${data.labMode ?? ''}|${data.receiverMode ?? ''}`;
+}
+
 function CanvasStageInner() {
-  const { screenToFlowPosition, fitView } = useReactFlow();
+  const { screenToFlowPosition, fitView, zoomIn, zoomOut } = useReactFlow();
   const rfStoreApi = useStoreApi();
+  const updateNodeInternals = useUpdateNodeInternals();
   const confirm = useConfirm();
   const lastContextPointRef = useRef<{ x: number; y: number }>({ x: 320, y: 200 });
   const multiSelectPointerRef = useRef(false);
-  const dragStartSnapshotRef = useRef<GraphHistorySnapshot | null>(null);
+  const dragStartSnapshotRef = useRef<{
+    boardId: string;
+    snapshot: GraphHistorySnapshot;
+  } | null>(null);
+  const prevBoardIdRef = useRef<string | null>(null);
+  const prevNodePortSigRef = useRef<Map<string, string>>(new Map());
 
   const resolvedTheme = usePreferencesStore((s) => s.resolvedTheme);
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
@@ -154,13 +172,64 @@ function CanvasStageInner() {
   const nodes = useMemo(
     () =>
       rawNodes.map((n) =>
-        isFixedTerrainBuilding(n.data.buildingId) && n.draggable !== false
-          ? { ...n, draggable: false }
+        isFixedTerrainBuilding(n.data.buildingId) &&
+        (n.draggable !== false || n.deletable !== false)
+          ? { ...n, draggable: false, deletable: false }
           : n,
       ),
     [rawNodes],
   );
   const edges = graph?.edges ?? EMPTY_EDGES;
+
+  // Reset in-flight drag snapshot when switching boards
+  useEffect(() => {
+    dragStartSnapshotRef.current = null;
+  }, [activeBoardId]);
+
+  // Keep React Flow handleBounds fresh across rotation, batch upgrade, recipe change, and Undo/Redo,
+  // including nodes currently unmounted outside the viewport under onlyRenderVisibleElements.
+  useEffect(() => {
+    const nextMap = new Map<string, string>();
+    for (const n of nodes) {
+      nextMap.set(n.id, getNodePortSignature(n.data));
+    }
+
+    if (prevBoardIdRef.current !== activeBoardId) {
+      prevBoardIdRef.current = activeBoardId;
+      prevNodePortSigRef.current = nextMap;
+      return;
+    }
+
+    const changedIds: string[] = [];
+    for (const [id, sig] of nextMap.entries()) {
+      const prevSig = prevNodePortSigRef.current.get(id);
+      if (prevSig !== undefined && prevSig !== sig) {
+        changedIds.push(id);
+      }
+    }
+    prevNodePortSigRef.current = nextMap;
+
+    if (changedIds.length === 0) return;
+
+    const rfState = rfStoreApi.getState();
+    const domNode = rfState.domNode;
+    for (const nodeId of changedIds) {
+      const escapedId =
+        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(nodeId)
+          : nodeId.replace(/"/g, '\\"');
+      const isMounted = Boolean(
+        domNode?.querySelector(`.react-flow__node[data-id="${escapedId}"]`),
+      );
+      if (!isMounted) {
+        const internal = rfState.nodeLookup.get(nodeId);
+        if (internal?.internals?.handleBounds) {
+          internal.internals.handleBounds = undefined;
+        }
+      }
+    }
+    updateNodeInternals(changedIds);
+  }, [activeBoardId, nodes, rfStoreApi, updateNodeInternals]);
 
   const handleConnect = useCallback(
     (connection: Connection) => {
@@ -214,11 +283,20 @@ function CanvasStageInner() {
         const edgeData = edge.data as
           | { isVeinCoupling?: boolean; isUnderground?: boolean }
           | undefined;
-        if (edgeData?.isVeinCoupling || edgeData?.isUnderground) continue;
 
         const srcInt = nodeLookup.get(edge.source);
         const tgtInt = nodeLookup.get(edge.target);
         if (!srcInt || !tgtInt) continue;
+
+        const srcData = srcInt.data as FactoryNodeData | undefined;
+        const tgtData = tgtInt.data as FactoryNodeData | undefined;
+        const isVeinCoupling =
+          edgeData?.isVeinCoupling === true ||
+          isVeinCouplingBuildingPair(srcData?.buildingId, tgtData?.buildingId);
+        const isUnderground =
+          edgeData?.isUnderground === true ||
+          (edge.sourceHandle === 'ug-out' && edge.targetHandle === 'ug-in');
+        if (isVeinCoupling || isUnderground) continue;
 
         const start = resolveHandlePosition(srcInt, 'source', edge.sourceHandle);
         const end = resolveHandlePosition(tgtInt, 'target', edge.targetHandle);
@@ -320,22 +398,28 @@ function CanvasStageInner() {
   );
 
   const handleDragLayoutStart = useCallback(() => {
+    multiSelectPointerRef.current = false;
     if (isVisitor) return;
-    dragStartSnapshotRef.current = useGraphStore
-      .getState()
-      .captureLayoutSnapshot();
+    const state = useGraphStore.getState();
+    const snapshot = state.captureLayoutSnapshot();
+    dragStartSnapshotRef.current = snapshot
+      ? { boardId: state.activeBoardId, snapshot }
+      : null;
   }, [isVisitor]);
 
   const handleDragLayoutStop = useCallback(() => {
-    const prevSnap = dragStartSnapshotRef.current;
+    const prevEntry = dragStartSnapshotRef.current;
     dragStartSnapshotRef.current = null;
-    if (isVisitor || !prevSnap) return;
+    if (isVisitor || !prevEntry) return;
 
     const state = useGraphStore.getState();
+    if (prevEntry.boardId !== state.activeBoardId) return;
     const currGraph = state.graphs[state.activeBoardId];
     if (!currGraph) return;
 
-    const prevById = new Map(prevSnap.nodes.map((n) => [n.id, n.position]));
+    const prevById = new Map(
+      prevEntry.snapshot.nodes.map((n) => [n.id, n.position]),
+    );
     const moved = currGraph.nodes.some((n) => {
       const prev = prevById.get(n.id);
       if (!prev) return false;
@@ -343,7 +427,7 @@ function CanvasStageInner() {
     });
 
     if (moved) {
-      state.pushLayoutSnapshot(prevSnap);
+      state.pushLayoutSnapshot(prevEntry.snapshot);
     }
   }, [isVisitor]);
 
@@ -352,10 +436,14 @@ function CanvasStageInner() {
   // - Ctrl/Cmd+Y / Ctrl/Cmd+Shift+Z: redo canvas layout move/rotate
   // - Ctrl/Cmd+C / Ctrl/Cmd+V: copy & paste selected nodes (with internal edges)
   // - Ctrl/Cmd+D: duplicate selected node
-  // - R / Shift+R: rotate selected nodes 90°
+  // - F / + / -: fit view / zoom in / zoom out
+  // - Space: toggle enabled state of selected non-terrain nodes
+  // - Delete / Backspace: demolish selected non-terrain nodes & edges (with cargo overflow confirm)
+  // - R / Shift+R: batch rotate selected nodes 90°
   // - 1 / 2 / 3: switch active conveyor belt tier (Mk.I / Mk.II / Mk.III)
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
       const target = event.target as HTMLElement | null;
       if (
         target &&
@@ -366,7 +454,13 @@ function CanvasStageInner() {
       ) {
         return;
       }
-      if (document.querySelector('[role="dialog"]')) return;
+      if (
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
+        )
+      ) {
+        return;
+      }
 
       const isMod = event.ctrlKey || event.metaKey;
       if (isMod && !event.altKey) {
@@ -395,13 +489,13 @@ function CanvasStageInner() {
           return;
         }
         if (lower === 'v') {
-          if (isVisitor) return;
+          if (isVisitor || event.repeat) return;
           event.preventDefault();
           tryPasteCopiedNodes();
           return;
         }
         if (lower === 'd') {
-          if (isVisitor) return;
+          if (isVisitor || event.repeat) return;
           const selId = useGraphStore.getState().selectedNodeId;
           if (selId) {
             event.preventDefault();
@@ -412,8 +506,182 @@ function CanvasStageInner() {
         return;
       }
 
-      if (isVisitor) return;
       if (event.altKey) return;
+
+      // Viewport camera shortcuts (available in both edit and visitor modes)
+      if (event.key === 'f' || event.key === 'F') {
+        event.preventDefault();
+        void fitView({ padding: 0.18, duration: 220 });
+        return;
+      }
+      if (event.key === '+' || event.key === '=') {
+        event.preventDefault();
+        void zoomIn({ duration: 150 });
+        return;
+      }
+      if (event.key === '-' || event.key === '_') {
+        event.preventDefault();
+        void zoomOut({ duration: 150 });
+        return;
+      }
+
+      if (isVisitor) return;
+
+      // Delete / Backspace: demolish selected non-terrain nodes & explicitly selected edges
+      if (event.key === 'Delete' || event.key === 'Backspace') {
+        if (event.repeat) return;
+        const state = useGraphStore.getState();
+        const activeGraph = state.graphs[state.activeBoardId];
+        if (!activeGraph) return;
+
+        const rawSelectedNodes = activeGraph.nodes.filter((n) => n.selected);
+        const candidateNodes =
+          rawSelectedNodes.length > 0
+            ? rawSelectedNodes
+            : state.selectedNodeId
+              ? activeGraph.nodes.filter((n) => n.id === state.selectedNodeId)
+              : [];
+
+        const deletableNodes = candidateNodes.filter(
+          (n) =>
+            !isFixedTerrainBuilding(n.data.buildingId) &&
+            BUILDINGS_BY_ID[n.data.buildingId]?.destructible !== false,
+        );
+        const deletableNodeIds = deletableNodes.map((n) => n.id);
+        const deletableIdSet = new Set(deletableNodeIds);
+        for (const n of deletableNodes) {
+          if (n.data.buildingId === 'underground_tunnel' && n.data.tunnelPairId) {
+            deletableIdSet.add(n.data.tunnelPairId);
+          }
+        }
+
+        const rawSelectedEdges = activeGraph.edges.filter((e) => e.selected);
+        const candidateEdges =
+          rawSelectedEdges.length > 0
+            ? rawSelectedEdges
+            : state.selectedEdgeId
+              ? activeGraph.edges.filter((e) => e.id === state.selectedEdgeId)
+              : [];
+        const remainingEdgeIds = candidateEdges
+          .filter(
+            (e) => !deletableIdSet.has(e.source) && !deletableIdSet.has(e.target),
+          )
+          .map((e) => e.id);
+
+        if (deletableNodeIds.length === 0 && remainingEdgeIds.length === 0) {
+          return;
+        }
+
+        event.preventDefault();
+
+        const runtimeState = useRuntimeStore.getState();
+        const cargoByItem: Partial<Record<ItemId, number>> = {};
+        let totalCargoUnits = 0;
+        for (const node of deletableNodes) {
+          const rt = runtimeState.nodesById[node.id];
+          if (!rt) continue;
+          if (rt.storageSummary && rt.storageSummary.length > 0) {
+            for (const entry of rt.storageSummary) {
+              const amt = Math.floor(entry.amount);
+              if (amt > 0) {
+                cargoByItem[entry.itemId] = (cargoByItem[entry.itemId] ?? 0) + amt;
+                totalCargoUnits += amt;
+              }
+            }
+          } else if (rt.logisticsStorage) {
+            for (const [rawId, rawAmt] of Object.entries(rt.logisticsStorage)) {
+              const amt = Math.floor(rawAmt ?? 0);
+              if (amt > 0) {
+                const itemId = rawId as ItemId;
+                cargoByItem[itemId] = (cargoByItem[itemId] ?? 0) + amt;
+                totalCargoUnits += amt;
+              }
+            }
+          }
+        }
+
+        let exceedsBackpackCapacity = false;
+        if (totalCargoUnits > 0) {
+          const slotLimit =
+            runtimeState.global.backpackSlotLimit || BACKPACK_SLOT_LIMIT;
+          const simWarehouse: Partial<Record<ItemId, number>> = {
+            ...runtimeState.global.warehouse,
+          };
+          for (const [rawId, rawAmt] of Object.entries(cargoByItem)) {
+            const amt = rawAmt ?? 0;
+            if (amt <= 0) continue;
+            const itemId = rawId as ItemId;
+            const headroom = Math.floor(
+              calcSlotHeadroom(simWarehouse, itemId, slotLimit),
+            );
+            if (headroom < amt) {
+              exceedsBackpackCapacity = true;
+              break;
+            }
+            simWarehouse[itemId] = (simWarehouse[itemId] ?? 0) + amt;
+          }
+        }
+
+        const executeDemolish = () => {
+          if (deletableNodeIds.length > 0) {
+            demolishNodesWithRefund(deletableNodeIds);
+          }
+          if (remainingEdgeIds.length > 0) {
+            demolishEdgesWithRefund(remainingEdgeIds);
+          }
+        };
+
+        if (totalCargoUnits > 100 || exceedsBackpackCapacity) {
+          void confirm({
+            title: 'DEMOLISH STORAGE WARNING',
+            subtitle: '仓内存货销毁确认',
+            tone: 'danger',
+            confirmText: '确认拆除',
+            message: `选中设施内仍存有约 ${totalCargoUnits.toLocaleString()} 件货物，仓内超出背包容量的货物将随设施销毁。确定继续拆除吗？`,
+          }).then((ok) => {
+            if (ok) {
+              executeDemolish();
+            }
+          });
+          return;
+        }
+
+        executeDemolish();
+        return;
+      }
+
+      // Space: toggle enabled state on selected non-terrain nodes
+      if (event.key === ' ' || event.code === 'Space') {
+        if (event.repeat) return;
+        const state = useGraphStore.getState();
+        const activeGraph = state.graphs[state.activeBoardId];
+        if (!activeGraph) return;
+
+        const selectedNodes = activeGraph.nodes.filter((n) => n.selected);
+        const targets =
+          selectedNodes.length > 0
+            ? selectedNodes
+            : state.selectedNodeId
+              ? activeGraph.nodes.filter((n) => n.id === state.selectedNodeId)
+              : [];
+        const toggleable = targets.filter(
+          (n) => !isFixedTerrainBuilding(n.data.buildingId),
+        );
+        if (toggleable.length === 0) return;
+
+        event.preventDefault();
+        const nextEnabled = !toggleable.every((n) => n.data.enabled);
+        for (const node of toggleable) {
+          tryUpdateNodeConfig(node.id, { enabled: nextEnabled });
+        }
+        toast.info(nextEnabled ? '设施已启动运行' : '设施已停机休眠', {
+          description:
+            toggleable.length === 1
+              ? toggleable[0].data.label
+              : `共切换 ${toggleable.length} 座设施`,
+        });
+        return;
+      }
 
       if (event.key === '1' || event.key === '2' || event.key === '3') {
         const tier = Number(event.key) as BeltTier;
@@ -451,22 +719,15 @@ function CanvasStageInner() {
       if (rotatable.length === 0) return;
 
       event.preventDefault();
-      state.pushHistorySnapshot();
-      const delta: 90 | -90 = event.shiftKey ? -90 : 90;
-      for (const node of rotatable) {
-        state.updateNodeData(
-          node.id,
-          {
-            rotation: stepNodeRotation(node.data.rotation, delta),
-          },
-          { skipHistory: true },
-        );
-      }
+      tryBatchRotateNodes(
+        rotatable.map((n) => n.id),
+        !event.shiftKey,
+      );
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isVisitor]);
+  }, [confirm, fitView, isVisitor, zoomIn, zoomOut]);
 
   const canvasContextItems = useMemo<AppMenuEntry[]>(() => {
     if (isVisitor) {
@@ -559,6 +820,9 @@ function CanvasStageInner() {
           multiSelectPointerRef.current =
             onNode && (e.shiftKey || e.metaKey || e.ctrlKey);
         }}
+        onPointerUpCapture={() => {
+          multiSelectPointerRef.current = false;
+        }}
         className={cn('relative flex-1 overflow-hidden bg-base')}
       >
         <CadGridBackdrop />
@@ -613,6 +877,9 @@ function CanvasStageInner() {
           }
           onNodeDragStart={isVisitor ? undefined : handleDragLayoutStart}
           onNodeDragStop={isVisitor ? undefined : handleDragLayoutStop}
+          onSelectionStart={() => {
+            multiSelectPointerRef.current = false;
+          }}
           onSelectionDragStart={isVisitor ? undefined : handleDragLayoutStart}
           onSelectionDragStop={isVisitor ? undefined : handleDragLayoutStop}
           onConnect={handleConnect}
@@ -642,7 +909,7 @@ function CanvasStageInner() {
           snapGrid={[10, 10]}
           minZoom={0.12}
           maxZoom={2.5}
-          deleteKeyCode={isVisitor ? null : ['Delete', 'Backspace']}
+          deleteKeyCode={null}
           proOptions={{ hideAttribution: true }}
         >
           <ParticleFlowOverlay />

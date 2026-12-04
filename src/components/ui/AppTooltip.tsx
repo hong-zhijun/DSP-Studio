@@ -1,5 +1,5 @@
 import * as TooltipPrimitive from '@radix-ui/react-tooltip';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { cn } from '@/lib/cn';
 
 export function AppTooltipProvider({ children }: { children: ReactNode }) {
@@ -27,32 +27,37 @@ export function AppTooltip({
   shortcut,
   className,
 }: AppTooltipProps) {
-  if (!content) {
-    return <>{children}</>;
-  }
+  const [open, setOpen] = useState(false);
+  const hasContent =
+    content !== null && content !== undefined && content !== false;
 
   return (
-    <TooltipPrimitive.Root>
+    <TooltipPrimitive.Root
+      open={hasContent ? open : false}
+      onOpenChange={(next) => setOpen(hasContent ? next : false)}
+    >
       <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
-      <TooltipPrimitive.Portal>
-        <TooltipPrimitive.Content
-          side={side}
-          align={align}
-          sideOffset={6}
-          className={cn(
-            'z-50 max-w-xs rounded-[3px] border border-strong bg-panel px-2.5 py-1.5 text-[12.5px] text-fg-primary shadow-panel',
-            'flex items-center gap-2 font-mono leading-snug',
-            className,
-          )}
-        >
-          <div className="min-w-0 flex-1">{content}</div>
-          {shortcut ? (
-            <kbd className="rounded-[2px] border border-subtle bg-base px-1 py-0.5 text-[10px] text-fg-muted">
-              {shortcut}
-            </kbd>
-          ) : null}
-        </TooltipPrimitive.Content>
-      </TooltipPrimitive.Portal>
+      {hasContent ? (
+        <TooltipPrimitive.Portal>
+          <TooltipPrimitive.Content
+            side={side}
+            align={align}
+            sideOffset={6}
+            className={cn(
+              'z-50 max-w-xs rounded-[3px] border border-strong bg-panel px-2.5 py-1.5 text-[12.5px] text-fg-primary shadow-panel',
+              'flex items-center gap-2 font-mono leading-snug',
+              className,
+            )}
+          >
+            <div className="min-w-0 flex-1">{content}</div>
+            {shortcut ? (
+              <kbd className="rounded-[2px] border border-subtle bg-base px-1 py-0.5 text-[10px] text-fg-muted">
+                {shortcut}
+              </kbd>
+            ) : null}
+          </TooltipPrimitive.Content>
+        </TooltipPrimitive.Portal>
+      ) : null}
     </TooltipPrimitive.Root>
   );
 }

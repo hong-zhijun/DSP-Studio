@@ -12,7 +12,7 @@ import type { SemanticTone } from '@/types';
  * - md (210px): storage, extractors, thermal, ejector, ray receiver — single icon + 2-line stat, no recipe selector
  * - pod (226px): Icarus landing pod — core base station
  * - lg (248px): smelter, assemblers, matrix lab — interactive recipe dropdown + 48x48 product bay + ingredients row
- * - xl (272px): oil refinery, chemical plant, blueprint module — dual-product 82x48 bay or 3-ingredient recipe row
+ * - xl (256px): oil refinery, chemical plant, blueprint module, logistics stations — dual-product bay or multi-port hub
  */
 export type NodeSizeTier = 'xs' | 'sm' | 'md' | 'pod' | 'lg' | 'xl';
 
@@ -61,7 +61,7 @@ export const NODE_TIER_SPECS: Record<NodeSizeTier, NodeTierSpec> = {
     footerPadClass: 'px-2.5 pb-2',
   },
   xl: {
-    widthClass: 'w-[272px]',
+    widthClass: 'w-[256px]',
     compactDock: false,
     headerPadClass: 'px-2.5 py-1.5',
     bodyPadClass: 'px-2.5 py-2',

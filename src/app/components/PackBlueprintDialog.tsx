@@ -25,6 +25,7 @@ import { BUILDINGS_BY_ID, type MaterialCost } from '@/data/buildings';
 import { ITEMS_BY_ID, type ItemId } from '@/data/items';
 import { getNodePorts } from '@/data/ports';
 import { cn } from '@/lib/cn';
+import { sanitizeAndRecomputeBlueprint } from '@/services/factoryActions';
 import {
   computeNodeTotalBuildCost,
   mergeMaterialCosts,
@@ -250,72 +251,10 @@ function decodeBlueprintCode(
       | Partial<BlueprintModuleSpec>;
     const candidate =
       parsed && typeof parsed === 'object' && 'bp' in parsed
-        ? (parsed.bp as Partial<BlueprintModuleSpec>)
-        : (parsed as Partial<BlueprintModuleSpec>);
+        ? parsed.bp
+        : parsed;
 
-    if (
-      !candidate ||
-      typeof candidate !== 'object' ||
-      typeof candidate.name !== 'string' ||
-      typeof candidate.code !== 'string' ||
-      !Array.isArray(candidate.internalNodes) ||
-      candidate.internalNodes.length < 1 ||
-      !Array.isArray(candidate.internalEdges) ||
-      !Array.isArray(candidate.inputPorts) ||
-      !Array.isArray(candidate.outputPorts)
-    ) {
-      return { ok: false, error: '蓝图结构不完整，缺少节点、连线或端口定义。' };
-    }
-
-    for (const inner of candidate.internalNodes) {
-      if (
-        !inner ||
-        typeof inner.id !== 'string' ||
-        !inner.position ||
-        typeof inner.position.x !== 'number' ||
-        typeof inner.position.y !== 'number' ||
-        !inner.data ||
-        typeof inner.data.buildingId !== 'string' ||
-        !BUILDINGS_BY_ID[inner.data.buildingId]
-      ) {
-        return {
-          ok: false,
-          error: '蓝图包含无法识别的建筑类型或损坏的节点数据。',
-        };
-      }
-    }
-
-    let recomputedCost: MaterialCost = {};
-    let recomputedPowerKw = 0;
-    for (const inner of candidate.internalNodes) {
-      const def = BUILDINGS_BY_ID[inner.data.buildingId];
-      recomputedPowerKw += def.powerKw * Math.max(1, inner.data.stackCount || 1);
-      recomputedCost = mergeMaterialCosts(
-        recomputedCost,
-        computeNodeTotalBuildCost(inner.data),
-      );
-    }
-
-    const spec: BlueprintModuleSpec = {
-      templateId: `bptpl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
-      name: candidate.name.trim().slice(0, 40) || '导入蓝图子模块',
-      code: (candidate.code.trim().toUpperCase() || 'IMP').slice(0, 4),
-      internalNodes: structuredClone(candidate.internalNodes),
-      internalEdges: structuredClone(candidate.internalEdges),
-      inputPorts: structuredClone(candidate.inputPorts),
-      outputPorts: structuredClone(candidate.outputPorts),
-      buildCost:
-        candidate.buildCost && typeof candidate.buildCost === 'object'
-          ? candidate.buildCost
-          : recomputedCost,
-      totalBasePowerKw:
-        typeof candidate.totalBasePowerKw === 'number' &&
-        Number.isFinite(candidate.totalBasePowerKw)
-          ? candidate.totalBasePowerKw
-          : recomputedPowerKw,
-    };
-
-    return { ok: true, spec };
+    return sanitizeAndRecomputeBlueprint(candidate);
   } catch {
     return {
       ok: false,

@@ -31,6 +31,51 @@ function WorkbenchShell() {
   const [techTreeOpen, setTechTreeOpen] = useState(false);
   const [neighborsOpen, setNeighborsOpen] = useState(false);
 
+  // Global workbench shortcuts: T (toggle tech tree) & Ctrl/Cmd+S (open storage dialog)
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const isMod = event.ctrlKey || event.metaKey;
+      if (isMod && !event.altKey && event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        setStorageOpen(true);
+        return;
+      }
+
+      if (
+        !isMod &&
+        !event.altKey &&
+        !event.shiftKey &&
+        (event.key === 't' || event.key === 'T')
+      ) {
+        if (
+          !techTreeOpen &&
+          document.querySelector(
+            '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
+          )
+        ) {
+          return;
+        }
+        event.preventDefault();
+        setTechTreeOpen((prev) => !prev);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [techTreeOpen]);
+
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden select-none bg-base text-fg-primary">
       <Topbar

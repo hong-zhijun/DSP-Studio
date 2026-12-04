@@ -264,12 +264,18 @@ export function WarehouseDialog({
               </div>
               <div className="flex items-center justify-between text-[10.5px] text-fg-muted">
                 <span>点击任意物料卡片可查看详情、手搓或丢弃销毁</span>
-                {backpackSlotLimit < 48 ? (
+                {backpackSlotLimit < 64 ? (
                   <span className="tabular-nums text-sky">
-                    物流科技可扩容至 {backpackSlotLimit < 32 ? '32 / 48' : '48'} 格
+                    物流科技可扩容至{' '}
+                    {backpackSlotLimit < 32
+                      ? '32 / 48 / 64'
+                      : backpackSlotLimit < 48
+                        ? '48 / 64'
+                        : '64'}{' '}
+                    格
                   </span>
                 ) : (
-                  <span className="text-teal">已达最大扩容 (48 格)</span>
+                  <span className="text-teal">已达最大扩容 (64 格)</span>
                 )}
               </div>
             </div>
@@ -289,7 +295,7 @@ export function WarehouseDialog({
                   {storageUsedSlotsTotal} / {storageLimitSlotsTotal} 格
                 </div>
                 <div className="text-[10.5px] text-fg-muted">
-                  仓 20 格/层 · 罐 50 格/层
+                  小仓 20 / 大仓 60 / 罐 50 格/层
                 </div>
               </div>
             </div>
@@ -397,7 +403,9 @@ export function WarehouseDialog({
                                   {item.state === 'fluid' ? (
                                     <StateTag tone="blue">流体</StateTag>
                                   ) : null}
-                                  {item.fuelBurnRatePerMin || item.id === 'deuteron_fuel_rod' ? (
+                                  {item.fuelBurnRatePerMin ||
+                                  item.id === 'deuteron_fuel_rod' ||
+                                  item.id === 'antimatter_fuel_rod' ? (
                                     <StateTag tone="orange">燃料</StateTag>
                                   ) : null}
                                   {usedSlots > 0 ? (

@@ -87,6 +87,7 @@ import {
   tryChangeNodeStackCount,
   tryConvertEdgeToTunnel,
   tryDuplicateNode,
+  tryUpdateNodeConfig,
   tryUpgradeEdgeBeltTier,
   tryUpgradeNodeBuilding,
 } from '@/services/factoryActions';
@@ -556,7 +557,6 @@ function SelectedNodeInspector({
   const warehouse = useRuntimeStore((s) => s.global.warehouse);
   const backpackSlotLimit = useRuntimeStore((s) => s.global.backpackSlotLimit);
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
-  const updateNodeData = useGraphStore((s) => s.updateNodeData);
   const unpackBlueprintNode = useGraphStore((s) => s.unpackBlueprintNode);
   const confirm = useConfirm();
   const [transferOpen, setTransferOpen] = useState(false);
@@ -592,7 +592,7 @@ function SelectedNodeInspector({
   const handleSetRotation = (nextRotation: NodeRotation) => {
     if (isVisitor || nextRotation === currentRotation) return;
     useGraphStore.getState().pushHistorySnapshot();
-    updateNodeData(nodeId, { rotation: nextRotation });
+    tryUpdateNodeConfig(nodeId, { rotation: nextRotation });
   };
 
   const isPls = data.buildingId === 'planetary_logistics_station';
@@ -759,12 +759,6 @@ function SelectedNodeInspector({
       useRuntimeStore.getState().applyOptimisticWarehouseDelta({
         [itemId]: -added,
       });
-      updateNodeData(
-        nodeId,
-        kind === 'drone'
-          ? { droneCount: current + added }
-          : { vesselCount: current + added },
-      );
       return;
     }
 
@@ -791,12 +785,6 @@ function SelectedNodeInspector({
     useRuntimeStore.getState().applyOptimisticWarehouseDelta({
       [itemId]: removed,
     });
-    updateNodeData(
-      nodeId,
-      kind === 'drone'
-        ? { droneCount: current - removed }
-        : { vesselCount: current - removed },
-    );
   };
 
   const handleUpdateStationSlot = (
@@ -807,7 +795,7 @@ function SelectedNodeInspector({
     const nextSlots = normalizedStationSlots.map((slot, idx) =>
       idx === slotIdx ? { ...slot, ...patch } : slot,
     );
-    updateNodeData(nodeId, { logisticsSlots: nextSlots });
+    tryUpdateNodeConfig(nodeId, { logisticsSlots: nextSlots });
   };
 
   const handlePortOutFilterChange = (handleId: string, val: string) => {
@@ -817,7 +805,7 @@ function SelectedNodeInspector({
       ...(data.portOutFilters ?? {}),
       [handleId]: nextFilter,
     };
-    updateNodeData(nodeId, { portOutFilters: nextMap });
+    tryUpdateNodeConfig(nodeId, { portOutFilters: nextMap });
 
     if (!nextFilter) return;
     const state = useGraphStore.getState();
@@ -843,7 +831,7 @@ function SelectedNodeInspector({
 
   const handleStorageOutFilterChange = (val: string) => {
     const nextFilter: ItemId | null = val === '__none__' ? null : (val as ItemId);
-    updateNodeData(nodeId, { storageOutFilter: nextFilter });
+    tryUpdateNodeConfig(nodeId, { storageOutFilter: nextFilter });
 
     if (!nextFilter) return;
     const state = useGraphStore.getState();
@@ -1030,7 +1018,7 @@ function SelectedNodeInspector({
         <AppInput
           value={data.label}
           disabled={isVisitor}
-          onChange={(e) => updateNodeData(nodeId, { label: e.target.value })}
+          onChange={(e) => tryUpdateNodeConfig(nodeId, { label: e.target.value })}
         />
       </div>
 
@@ -1111,7 +1099,7 @@ function SelectedNodeInspector({
               size="xs"
               active={(data.labMode ?? 'craft') === 'craft'}
               disabled={isVisitor}
-              onClick={() => updateNodeData(nodeId, { labMode: 'craft' })}
+              onClick={() => tryUpdateNodeConfig(nodeId, { labMode: 'craft' })}
             >
               矩阵合成
             </AppButton>
@@ -1119,7 +1107,7 @@ function SelectedNodeInspector({
               size="xs"
               active={data.labMode === 'research'}
               disabled={isVisitor}
-              onClick={() => updateNodeData(nodeId, { labMode: 'research' })}
+              onClick={() => tryUpdateNodeConfig(nodeId, { labMode: 'research' })}
             >
               科研上传
             </AppButton>
@@ -1140,10 +1128,11 @@ function SelectedNodeInspector({
             disabled={isVisitor}
             variant="inspector"
             onSelect={(recipe) => {
-              updateNodeData(nodeId, { recipeId: recipe.id });
-              toast.info('已切换配方', {
-                description: `${data.label} → ${recipe.name}`,
-              });
+              if (tryUpdateNodeConfig(nodeId, { recipeId: recipe.id })) {
+                toast.info('已切换配方', {
+                  description: `${data.label} → ${recipe.name}`,
+                });
+              }
             }}
           />
           {data.recipeId && RECIPES_BY_ID[data.recipeId] ? (
@@ -1223,7 +1212,7 @@ function SelectedNodeInspector({
               options={SPLITTER_MODE_OPTIONS}
               disabled={isVisitor}
               onValueChange={(val) =>
-                updateNodeData(nodeId, { splitterMode: val as SplitterMode })
+                tryUpdateNodeConfig(nodeId, { splitterMode: val as SplitterMode })
               }
               ariaLabel="分流器优先策略"
             />
@@ -1235,7 +1224,7 @@ function SelectedNodeInspector({
               options={filterItemOptions}
               disabled={isVisitor}
               onValueChange={(val) =>
-                updateNodeData(nodeId, {
+                tryUpdateNodeConfig(nodeId, {
                   splitterFilterItem: val === '__none__' ? null : (val as ItemId),
                 })
               }
@@ -1301,7 +1290,7 @@ function SelectedNodeInspector({
                   active={(data.storageLimitRatio ?? 1) === preset.ratio}
                   disabled={isVisitor}
                   onClick={() =>
-                    updateNodeData(nodeId, { storageLimitRatio: preset.ratio })
+                    tryUpdateNodeConfig(nodeId, { storageLimitRatio: preset.ratio })
                   }
                 >
                   {preset.label}
@@ -1310,12 +1299,14 @@ function SelectedNodeInspector({
             </div>
           </div>
 
-          <StorageTransferDialog
-            open={transferOpen}
-            onOpenChange={setTransferOpen}
-            nodeId={nodeId}
-            nodeLabel={data.label}
-          />
+          {transferOpen ? (
+            <StorageTransferDialog
+              open={transferOpen}
+              onOpenChange={setTransferOpen}
+              nodeId={nodeId}
+              nodeLabel={data.label}
+            />
+          ) : null}
         </div>
       ) : null}
 
@@ -1346,7 +1337,7 @@ function SelectedNodeInspector({
               checked={data.storageSyncMaterials === true}
               disabled={isVisitor}
               onCheckedChange={(checked) =>
-                updateNodeData(nodeId, { storageSyncMaterials: checked })
+                tryUpdateNodeConfig(nodeId, { storageSyncMaterials: checked })
               }
               label={data.storageSyncMaterials ? 'SYNC' : 'OFF'}
             />
@@ -1411,7 +1402,7 @@ function SelectedNodeInspector({
                   active={(data.storageLimitRatio ?? 1) === preset.ratio}
                   disabled={isVisitor}
                   onClick={() =>
-                    updateNodeData(nodeId, { storageLimitRatio: preset.ratio })
+                    tryUpdateNodeConfig(nodeId, { storageLimitRatio: preset.ratio })
                   }
                 >
                   {preset.label}
@@ -1420,12 +1411,14 @@ function SelectedNodeInspector({
             </div>
           </div>
 
-          <StorageTransferDialog
-            open={transferOpen}
-            onOpenChange={setTransferOpen}
-            nodeId={nodeId}
-            nodeLabel={data.label}
-          />
+          {transferOpen ? (
+            <StorageTransferDialog
+              open={transferOpen}
+              onOpenChange={setTransferOpen}
+              nodeId={nodeId}
+              nodeLabel={data.label}
+            />
+          ) : null}
         </div>
       ) : null}
 
@@ -1500,7 +1493,7 @@ function SelectedNodeInspector({
                   active={(data.storageLimitRatio ?? 1) === preset.ratio}
                   disabled={isVisitor}
                   onClick={() =>
-                    updateNodeData(nodeId, { storageLimitRatio: preset.ratio })
+                    tryUpdateNodeConfig(nodeId, { storageLimitRatio: preset.ratio })
                   }
                 >
                   {preset.label}
@@ -1509,12 +1502,14 @@ function SelectedNodeInspector({
             </div>
           </div>
 
-          <StorageTransferDialog
-            open={transferOpen}
-            onOpenChange={setTransferOpen}
-            nodeId={nodeId}
-            nodeLabel={data.label}
-          />
+          {transferOpen ? (
+            <StorageTransferDialog
+              open={transferOpen}
+              onOpenChange={setTransferOpen}
+              nodeId={nodeId}
+              nodeLabel={data.label}
+            />
+          ) : null}
         </div>
       ) : null}
 
@@ -1643,9 +1638,9 @@ function SelectedNodeInspector({
                       currentVessels >= MAX_STATION_VESSELS ||
                       backpackVessels <= 0
                     }
-                    onClick={() => handleAdjustVehicles('vessel', 10)}
+                    onClick={() => handleAdjustVehicles('vessel', 5)}
                   >
-                    +10
+                    +5
                   </AppButton>
                   <AppButton
                     size="xs"
@@ -1900,7 +1895,7 @@ function SelectedNodeInspector({
                 active={(data.exchangerMode ?? 'standby') === opt.mode}
                 disabled={isVisitor}
                 onClick={() =>
-                  updateNodeData(nodeId, { exchangerMode: opt.mode })
+                  tryUpdateNodeConfig(nodeId, { exchangerMode: opt.mode })
                 }
                 className="h-auto flex-col gap-0 py-1 text-[10.5px] tabular-nums"
               >
@@ -2058,7 +2053,7 @@ function SelectedNodeInspector({
                   active={receiverMode === 'power'}
                   disabled={isVisitor}
                   onClick={() =>
-                    updateNodeData(nodeId, { receiverMode: 'power' })
+                    tryUpdateNodeConfig(nodeId, { receiverMode: 'power' })
                   }
                   className="h-auto flex-col gap-0.5 py-1.5 text-[10.5px] tabular-nums"
                 >
@@ -2078,7 +2073,7 @@ function SelectedNodeInspector({
                       : '需先研究 [T28] 引力矩阵与狄拉克逆变 解锁'
                   }
                   onClick={() =>
-                    updateNodeData(nodeId, { receiverMode: 'photon' })
+                    tryUpdateNodeConfig(nodeId, { receiverMode: 'photon' })
                   }
                   className="h-auto flex-col gap-0.5 py-1.5 text-[10.5px] tabular-nums"
                 >
@@ -2479,7 +2474,7 @@ function SelectedNodeInspector({
           <AppSwitch
             checked={data.enabled}
             disabled={isVisitor}
-            onCheckedChange={(enabled) => updateNodeData(nodeId, { enabled })}
+            onCheckedChange={(enabled) => tryUpdateNodeConfig(nodeId, { enabled })}
             label={data.enabled ? 'RUN' : 'HALT'}
           />
         </div>
@@ -2757,7 +2752,9 @@ function SelectedEdgeInspector({
             <ArrowDownUp className="h-3 w-3 text-sky" />
             <span>转为地下隧道跨线</span>
           </span>
-          <span className="text-[9.5px] text-fg-muted">铁6 石4 齿4</span>
+          <span className="text-[9.5px] text-fg-muted tabular-nums">
+            {formatCostCompact(BUILDINGS_BY_ID.underground_tunnel.buildCost)}
+          </span>
         </AppButton>
       ) : null}
 
@@ -2872,7 +2869,7 @@ export function RightTelemetrySidebar() {
               tone="teal"
             />
             <KvRow
-              label="本星并网功率"
+              label="射线并网功率"
               value={`${(global.rayReceivedKw / 1000).toFixed(2)} MW`}
               tone="blue"
             />
@@ -2969,7 +2966,11 @@ export function RightTelemetrySidebar() {
         }
       >
         {selectedNode && selectedNodeId ? (
-          <SelectedNodeInspector nodeId={selectedNodeId} data={selectedNode.data} />
+          <SelectedNodeInspector
+            key={selectedNodeId}
+            nodeId={selectedNodeId}
+            data={selectedNode.data}
+          />
         ) : selectedEdge && selectedEdgeId ? (
           <SelectedEdgeInspector edgeId={selectedEdgeId} data={selectedEdge.data} />
         ) : (

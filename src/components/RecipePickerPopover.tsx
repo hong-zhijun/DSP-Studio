@@ -81,7 +81,7 @@ export function RecipePickerPopover({
               fallbackTone={activePrimaryOut.tone}
             />
           ) : null}
-          <span className="truncate">
+          <span className="truncate tabular-nums">
             {activeRecipe
               ? `${activeRecipe.name} (${activeRecipe.durationSec}s)`
               : '选择生产配方...'}

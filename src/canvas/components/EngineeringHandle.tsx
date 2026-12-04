@@ -10,16 +10,23 @@ export interface EngineeringHandleProps
   portIndex?: number;
   /** Total number of ports on this side */
   portTotal?: number;
+  /** Handle visual size: 'md' (8x8 standard node) or 'sm' (7x7 compact junction) */
+  size?: 'md' | 'sm';
   /** Tooltip label describing accepted/emitted resource */
   title?: string;
   className?: string;
 }
 
 const POSITION_OFFSET_CLASS: Record<Position, string> = {
-  [Position.Left]: '!-left-[5px]',
-  [Position.Right]: '!-right-[5px]',
-  [Position.Top]: '!-top-[5px]',
-  [Position.Bottom]: '!-bottom-[5px]',
+  [Position.Left]: '!left-0',
+  [Position.Right]: '!right-0',
+  [Position.Top]: '!top-0',
+  [Position.Bottom]: '!bottom-0',
+};
+
+const SIZE_CLASS: Record<'md' | 'sm', string> = {
+  md: '!h-2 !w-2 !rounded-none !border-2',
+  sm: '!h-[7px] !w-[7px] !rounded-[1px] !border',
 };
 
 export function EngineeringHandle({
@@ -27,6 +34,7 @@ export function EngineeringHandle({
   position,
   portIndex = 0,
   portTotal = 1,
+  size = 'md',
   title,
   className,
   style,
@@ -52,7 +60,8 @@ export function EngineeringHandle({
       title={title}
       style={{ ...axisStyle, ...style }}
       className={cn(
-        '!z-20 !h-2 !w-2 !rounded-none !border-2 !bg-panel transition-transform duration-100 hover:scale-125',
+        '!z-20 !bg-panel transition-transform duration-100 hover:scale-125',
+        SIZE_CLASS[size],
         isInput ? '!border-sky' : '!border-teal',
         POSITION_OFFSET_CLASS[resolvedPosition],
         className,

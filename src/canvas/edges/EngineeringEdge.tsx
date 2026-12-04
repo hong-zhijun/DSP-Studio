@@ -12,6 +12,7 @@ import { ITEMS_BY_ID } from '@/data/items';
 import { cn } from '@/lib/cn';
 import { useEdgeRuntime } from '@/stores';
 import type { EngineeringEdgeData, SemanticTone } from '@/types';
+import { BELT_EDGE_BORDER_RADIUS, BELT_EDGE_OFFSET } from '../beltGeometry';
 
 const LABEL_TONE_TEXT: Record<SemanticTone, string> = {
   teal: 'text-teal border-teal/50',
@@ -51,8 +52,8 @@ export const EngineeringEdge = memo(function EngineeringEdge({
     targetX,
     targetY,
     targetPosition,
-    borderRadius: 4,
-    offset: 18,
+    borderRadius: BELT_EDGE_BORDER_RADIUS,
+    offset: BELT_EDGE_OFFSET,
   });
 
   const utilization = runtime?.utilization ?? 0;

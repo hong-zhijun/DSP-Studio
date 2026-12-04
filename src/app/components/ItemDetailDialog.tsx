@@ -662,8 +662,10 @@ export function ItemDetailDialog({
                     <div className="text-[12px] text-fg-secondary tabular-nums">
                       部署于 <strong className="text-sky">[04] 环带气态巨星</strong>{' '}
                       赤道轨道点，免电持续产出{' '}
-                      <strong className="text-quantum">重氢 40/m</strong> + 氢 240/m，自带{' '}
-                      5000 上限星际供应池供星际运输船直取。
+                      <strong className="text-quantum">
+                        重氢 {Math.round(40 * miningBonus)}/m
+                      </strong>{' '}
+                      + 氢 {Math.round(240 * miningBonus)}/m，自带 5000 上限星际供应池供星际运输船直取。
                     </div>
                   </div>
                 </div>
@@ -687,7 +689,10 @@ export function ItemDetailDialog({
                   <div className="text-[12px] text-fg-secondary tabular-nums">
                     在 <strong className="text-sky">[04] 环带气态巨星</strong>{' '}
                     部署轨道采集器，免电持续产出{' '}
-                    <strong className="text-teal">氢 240/m</strong>（与重氢 40/m），星际运输船可直接跨星拉取。
+                    <strong className="text-teal">
+                      氢 {Math.round(240 * miningBonus)}/m
+                    </strong>
+                    （与重氢 {Math.round(40 * miningBonus)}/m），星际运输船可直接跨星拉取。
                   </div>
                 </div>
               </div>
