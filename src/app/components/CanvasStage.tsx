@@ -30,8 +30,8 @@ import {
   FactoryNode,
   ParticleFlowOverlay,
   TunnelPortalNode,
-  checkBeltPolylineHitsBuildings,
   constrainSingleTunnelPortalDrag,
+  snapPointToBeltLane,
   snapPointToCanvasGrid,
   useCanvasInteractionStore,
   validateNodesPlacement,
@@ -43,6 +43,7 @@ import {
   projectPointOntoPolyline,
   resolveHandlePosition,
   resolveNodeHandlePositionFromGraph,
+  validateSurfaceBeltRoute,
 } from '@/canvas/beltGeometry';
 import {
   AppButton,
@@ -829,16 +830,18 @@ function CanvasStageInner() {
         cursorSnapped,
         bendFirst: draft.bendFirst,
       });
-      const hitCheck = checkBeltPolylineHitsBuildings({
+      const routeCheck = validateSurfaceBeltRoute({
         points: previewPts,
         nodes: currGraph.nodes,
+        edges: currGraph.edges,
         sourceNodeId: srcNode.id,
       });
       interaction.updateManualBeltCursor(
         cursorSnapped,
-        !hitCheck.ok,
-        hitCheck.reason ?? null,
-        hitCheck.hitNodeIds,
+        !routeCheck.ok,
+        routeCheck.reason ?? null,
+        routeCheck.hitNodeIds,
+        routeCheck.hitEdgeIds,
       );
     },
     [rfStoreApi],
@@ -1327,7 +1330,7 @@ function CanvasStageInner() {
           const draft = useCanvasInteractionStore.getState().manualBeltDraft;
           if (!draft) return;
           const flowPos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
-          evaluateManualDraftAtCursor(snapPointToCanvasGrid(flowPos));
+          evaluateManualDraftAtCursor(snapPointToBeltLane(flowPos));
         }}
         onPointerDownCapture={(e) => {
           const targetEl = e.target instanceof Element ? e.target : null;
@@ -1383,7 +1386,7 @@ function CanvasStageInner() {
                     x: e.clientX,
                     y: e.clientY,
                   });
-                  evaluateManualDraftAtCursor(snapPointToCanvasGrid(flowPos));
+                  evaluateManualDraftAtCursor(snapPointToBeltLane(flowPos));
                   return;
                 }
                 sourceHandlePressRef.current = {
@@ -1411,7 +1414,7 @@ function CanvasStageInner() {
                 x: e.clientX,
                 y: e.clientY,
               });
-              evaluateManualDraftAtCursor(snapPointToCanvasGrid(flowPos));
+              evaluateManualDraftAtCursor(snapPointToBeltLane(flowPos));
             }
           }
         }}
@@ -1558,7 +1561,7 @@ function CanvasStageInner() {
             const interaction = useCanvasInteractionStore.getState();
             if (!isVisitor && interaction.manualBeltDraft) {
               const draft = interaction.manualBeltDraft;
-              const snapped = snapPointToCanvasGrid(
+              const snapped = snapPointToBeltLane(
                 screenToFlowPosition({ x: event.clientX, y: event.clientY }),
               );
               const currGraph = useGraphStore.getState().graphs[activeBoardId];
@@ -1580,18 +1583,21 @@ function CanvasStageInner() {
                   cursorSnapped: snapped,
                   bendFirst: draft.bendFirst,
                 });
-                const hitCheck = checkBeltPolylineHitsBuildings({
+                const routeCheck = validateSurfaceBeltRoute({
                   points: previewPts,
                   nodes: currGraph.nodes,
+                  edges: currGraph.edges,
                   sourceNodeId: srcNode.id,
                 });
-                if (!hitCheck.ok) {
-                  toast.warning('禁止放置拐点：传送带压过建筑卡片', {
-                    description: '按 R 键可切换先横/先竖绕行，或改选空白网格点。',
+                if (!routeCheck.ok) {
+                  toast.warning('禁止放置拐点', {
+                    description:
+                      routeCheck.reason ??
+                      '按 R 键可切换先横/先竖绕行，或改选空白网格点。',
                   });
                   return;
                 }
-                // Lock in the L-bend corner (if present) and clicked grid point cleanly
+                // Lock in the L-bend corner (if present) and clicked belt-lane point cleanly
                 if (draft.waypoints.length === 0) {
                   const isStartHoriz =
                     startHandle.position === 'left' ||
@@ -1612,7 +1618,7 @@ function CanvasStageInner() {
                         : startHandle.position === 'top'
                           ? -20
                           : 0;
-                    const elbow = snapPointToCanvasGrid(
+                    const elbow = snapPointToBeltLane(
                       isStartHoriz
                         ? { x: startHandle.x + outStep, y: snapped.y }
                         : { x: snapped.x, y: startHandle.y + outStepY },
@@ -1626,7 +1632,7 @@ function CanvasStageInner() {
                     Math.abs(snapped.x - lastAnchor.x) >= CANVAS_GRID_SIZE &&
                     Math.abs(snapped.y - lastAnchor.y) >= CANVAS_GRID_SIZE
                   ) {
-                    const elbow = snapPointToCanvasGrid(
+                    const elbow = snapPointToBeltLane(
                       draft.bendFirst === 'hv'
                         ? { x: snapped.x, y: lastAnchor.y }
                         : { x: lastAnchor.x, y: snapped.y },

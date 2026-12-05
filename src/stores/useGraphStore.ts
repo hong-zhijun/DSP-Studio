@@ -16,6 +16,7 @@ import {
   computeConvertedTunnelPlacement,
   findNearestFreeNodePosition,
   getRotationUnitVector,
+  snapPointToBeltLane,
   snapPointToCanvasGrid,
   snapToCanvasGrid,
   validateNodesPlacement,
@@ -1076,7 +1077,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         options.waypoints.length > 0
           ? {
               waypoints: options.waypoints.map((wp) =>
-                snapPointToCanvasGrid(wp),
+                snapPointToBeltLane(wp),
               ),
             }
           : {}),
@@ -2041,7 +2042,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       }
       if (edgeData.waypoints && edgeData.waypoints.length > 0) {
         edgeData.waypoints = edgeData.waypoints.map((wp) =>
-          snapPointToCanvasGrid({ x: wp.x + offset.x, y: wp.y + offset.y }),
+          snapPointToBeltLane({ x: wp.x + offset.x, y: wp.y + offset.y }),
         );
       }
       pastedEdges.push({
@@ -2707,7 +2708,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
 
     const normalized =
       waypoints && waypoints.length > 0
-        ? waypoints.map((wp) => snapPointToCanvasGrid(wp))
+        ? waypoints.map((wp) => snapPointToBeltLane(wp))
         : undefined;
 
     set((s) => ({
@@ -3373,7 +3374,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
             ...(ie.waypoints && ie.waypoints.length > 0
               ? {
                   waypoints: ie.waypoints.map((wp) =>
-                    snapPointToCanvasGrid({
+                    snapPointToBeltLane({
                       x: bpNode.position.x + wp.x,
                       y: bpNode.position.y + wp.y,
                     }),

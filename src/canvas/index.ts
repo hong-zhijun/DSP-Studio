@@ -13,6 +13,8 @@ export {
 } from './components/EngineeringNodeShell';
 export { EngineeringEdge } from './edges/EngineeringEdge';
 export {
+  BELT_LANE_OFFSET,
+  BELT_TRACK_CLEARANCE_PX,
   CANVAS_GRID_SIZE,
   COMPACT_BELT_NODE_SIZE,
   DEFAULT_TUNNEL_SPAN,
@@ -24,11 +26,14 @@ export {
   constrainSingleTunnelPortalDrag,
   findNearestFreeGroupOffset,
   findNearestFreeNodePosition,
+  getFactoryPortLaneOffsetPx,
   getNodeBounds,
   isTunnelPairAligned,
   segmentIntersectsRect,
   segmentsCrossOrOverlap,
+  snapPointToBeltLane,
   snapPointToCanvasGrid,
+  snapToBeltLane,
   snapToCanvasGrid,
   validateNodesPlacement,
 } from './layoutCollision';

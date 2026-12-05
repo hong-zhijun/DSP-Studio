@@ -558,6 +558,7 @@ export const FactoryNode = memo(function FactoryNode({
           position={rotationSpec.inputPosition}
           portIndex={idx}
           portTotal={ports.inputs.length}
+          nodeWidthPx={tierSpec.widthPx}
           title={`输入口 (${rotationSpec.inputSideLabel}): ${port.label}`}
         />
       ))}
@@ -569,6 +570,7 @@ export const FactoryNode = memo(function FactoryNode({
           position={rotationSpec.outputPosition}
           portIndex={idx}
           portTotal={ports.outputs.length}
+          nodeWidthPx={tierSpec.widthPx}
           title={`输出口 (${rotationSpec.outputSideLabel}): ${port.label}`}
         />
       ))}

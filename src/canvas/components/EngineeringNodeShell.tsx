@@ -17,6 +17,7 @@ import type { SemanticTone } from '@/types';
 export type NodeSizeTier = 'xs' | 'sm' | 'md' | 'pod' | 'lg' | 'xl';
 
 export interface NodeTierSpec {
+  widthPx: number;
   widthClass: string;
   compactDock: boolean;
   headerPadClass: string;
@@ -26,42 +27,48 @@ export interface NodeTierSpec {
 
 export const NODE_TIER_SPECS: Record<NodeSizeTier, NodeTierSpec> = {
   xs: {
-    widthClass: 'w-[176px]',
+    widthPx: 180,
+    widthClass: 'w-[180px]',
     compactDock: true,
     headerPadClass: 'px-2 py-1.5',
     bodyPadClass: 'px-2.5 py-1.5',
     footerPadClass: 'px-2.5 pb-1.5',
   },
   sm: {
-    widthClass: 'w-[192px]',
+    widthPx: 200,
+    widthClass: 'w-[200px]',
     compactDock: true,
     headerPadClass: 'px-2 py-1.5',
     bodyPadClass: 'px-2.5 py-2',
     footerPadClass: 'px-2.5 pb-2',
   },
   md: {
-    widthClass: 'w-[210px]',
+    widthPx: 220,
+    widthClass: 'w-[220px]',
     compactDock: true,
     headerPadClass: 'px-2.5 py-1.5',
     bodyPadClass: 'px-2.5 py-2',
     footerPadClass: 'px-2.5 pb-2',
   },
   pod: {
-    widthClass: 'w-[226px]',
+    widthPx: 220,
+    widthClass: 'w-[220px]',
     compactDock: false,
     headerPadClass: 'px-2.5 py-1.5',
     bodyPadClass: 'px-2.5 py-2',
     footerPadClass: 'px-2.5 pb-2',
   },
   lg: {
-    widthClass: 'w-[248px]',
+    widthPx: 240,
+    widthClass: 'w-[240px]',
     compactDock: false,
     headerPadClass: 'px-2.5 py-1.5',
     bodyPadClass: 'px-2.5 py-2',
     footerPadClass: 'px-2.5 pb-2',
   },
   xl: {
-    widthClass: 'w-[256px]',
+    widthPx: 260,
+    widthClass: 'w-[260px]',
     compactDock: false,
     headerPadClass: 'px-2.5 py-1.5',
     bodyPadClass: 'px-2.5 py-2',
@@ -217,10 +224,10 @@ export function EngineeringNodeShell({
   const spec = NODE_TIER_SPECS[sizeTier];
   const minHeightClass =
     maxSidePorts >= 6
-      ? 'min-h-[156px]'
-      : maxSidePorts >= 4
-        ? 'min-h-[124px]'
-        : undefined;
+      ? 'min-h-[160px]'
+      : maxSidePorts >= 3
+        ? 'min-h-[140px]'
+        : 'min-h-[80px]';
   const stripeTone: SemanticTone =
     conflicting
       ? 'red'

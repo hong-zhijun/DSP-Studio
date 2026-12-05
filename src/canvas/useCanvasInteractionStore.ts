@@ -40,6 +40,7 @@ interface CanvasInteractionState {
     blocked?: boolean,
     blockedReason?: string | null,
     hitNodeIds?: readonly string[],
+    hitEdgeIds?: readonly string[],
   ) => void;
   appendManualBeltWaypoint: (wp: BeltWaypoint) => void;
   popManualBeltWaypoint: () => boolean;
@@ -49,6 +50,7 @@ interface CanvasInteractionState {
   setEdgeWaypointPreview: (
     preview: EdgeWaypointPreview | null,
     hitNodeIds?: readonly string[],
+    hitEdgeIds?: readonly string[],
     reason?: string | null,
   ) => void;
   clearEdgeWaypointPreview: () => void;
@@ -141,6 +143,7 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
       blocked = false,
       blockedReason = null,
       hitNodeIds = [],
+      hitEdgeIds = [],
     ) => {
       const draft = get().manualBeltDraft;
       if (!draft) return;
@@ -151,7 +154,8 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
         sameCursor &&
         draft.blocked === blocked &&
         draft.blockedReason === blockedReason &&
-        setsEqual(get().conflictingNodeIds, hitNodeIds)
+        setsEqual(get().conflictingNodeIds, hitNodeIds) &&
+        setsEqual(get().conflictingEdgeIds, hitEdgeIds)
       ) {
         return;
       }
@@ -164,6 +168,8 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
         },
         conflictingNodeIds:
           hitNodeIds.length > 0 ? new Set(hitNodeIds) : EMPTY_SET,
+        conflictingEdgeIds:
+          hitEdgeIds.length > 0 ? new Set(hitEdgeIds) : EMPTY_SET,
         conflictReason: blocked ? blockedReason : null,
       });
     },
@@ -231,13 +237,22 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
       });
     },
 
-    setEdgeWaypointPreview: (preview, hitNodeIds = [], reason = null) => {
+    setEdgeWaypointPreview: (
+      preview,
+      hitNodeIds = [],
+      hitEdgeIds = [],
+      reason = null,
+    ) => {
+      const edgeIds =
+        preview && preview.blocked
+          ? Array.from(new Set([preview.edgeId, ...hitEdgeIds]))
+          : hitEdgeIds;
       set({
         edgeWaypointPreview: preview,
         conflictingNodeIds:
           hitNodeIds.length > 0 ? new Set(hitNodeIds) : EMPTY_SET,
         conflictingEdgeIds:
-          preview && preview.blocked ? new Set([preview.edgeId]) : EMPTY_SET,
+          edgeIds.length > 0 ? new Set(edgeIds) : EMPTY_SET,
         conflictReason: preview?.blocked ? reason : null,
       });
     },

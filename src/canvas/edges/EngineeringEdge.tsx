@@ -21,11 +21,9 @@ import type {
 import {
   buildBeltEdgeGeometry,
   resolveNodeHandlePositionFromGraph,
+  validateSurfaceBeltRoute,
 } from '../beltGeometry';
-import {
-  checkBeltPolylineHitsBuildings,
-  snapPointToCanvasGrid,
-} from '../layoutCollision';
+import { snapPointToBeltLane } from '../layoutCollision';
 import { useCanvasInteractionStore } from '../useCanvasInteractionStore';
 
 const LABEL_TONE_TEXT: Record<SemanticTone, string> = {
@@ -180,7 +178,7 @@ export const EngineeringEdge = memo(function EngineeringEdge({
     let latestBlocked = false;
 
     const evaluateAndPreview = (clientX: number, clientY: number) => {
-      const snapped = snapPointToCanvasGrid(
+      const snapped = snapPointToBeltLane(
         screenToFlowPosition({ x: clientX, y: clientY }),
       );
       const next = baseWaypoints.map((w) => ({ x: w.x, y: w.y }));
@@ -209,20 +207,23 @@ export const EngineeringEdge = memo(function EngineeringEdge({
         targetHandleId,
       );
       const previewGeom = buildBeltEdgeGeometry(startH, endH, next);
-      const hitCheck = checkBeltPolylineHitsBuildings({
+      const routeCheck = validateSurfaceBeltRoute({
         points: previewGeom.points,
         nodes: activeGraph.nodes,
+        edges: activeGraph.edges,
         sourceNodeId: source,
         targetNodeId: target,
+        ignoreEdgeId: id,
       });
 
-      latestBlocked = !hitCheck.ok;
+      latestBlocked = !routeCheck.ok;
       useCanvasInteractionStore
         .getState()
         .setEdgeWaypointPreview(
           { edgeId: id, waypoints: next, blocked: latestBlocked },
-          hitCheck.hitNodeIds,
-          hitCheck.reason ?? null,
+          routeCheck.hitNodeIds,
+          routeCheck.hitEdgeIds,
+          routeCheck.reason ?? null,
         );
     };
 

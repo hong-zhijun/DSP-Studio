@@ -363,10 +363,10 @@ describe('Canvas Collision, 20px Grid Snapping & Compact Underground Tunnels', (
     ).toBe(false);
     expect(useRuntimeStore.getState().global.warehouse).toEqual(whBeforeBlocked);
 
-    // 2. Manual waypoint detour routing cleanly ABOVE the blocking storage succeeds and saves snapped waypoints
+    // 2. Manual waypoint detour routing cleanly ABOVE the blocking storage succeeds and saves snapped belt-lane waypoints (20k+10)
     const detourWaypoints = [
-      { x: 2080, y: 1940 },
-      { x: 2380, y: 1940 },
+      { x: 2070, y: 1950 },
+      { x: 2370, y: 1950 },
     ];
     expect(
       tryConnectBelt(
@@ -416,13 +416,130 @@ describe('Canvas Collision, 20px Grid Snapping & Compact Underground Tunnels', (
 
     // 4. Moving the detour even higher (valid empty space) succeeds
     const higherDetour = [
-      { x: 2080, y: 1900 },
-      { x: 2380, y: 1900 },
+      { x: 2070, y: 1910 },
+      { x: 2370, y: 1910 },
     ];
     expect(tryUpdateEdgeWaypoints(edge.id, higherDetour)).toBe(true);
     expect(
       useGraphStore.getState().graphs[boardId].edges.find((e) => e.id === edge.id)
         ?.data?.waypoints,
     ).toEqual(higherDetour);
+  });
+
+  it('aligns ports across different building heights onto identical 20n+10 belt lanes for razor-straight belts', () => {
+    const boardId = useGraphStore.getState().activeBoardId;
+    // Different tiers/heights: miner_mk1 (md) -> arc_smelter (lg) -> storage_mk1 (md)
+    expect(tryPlaceBuilding('miner_mk1', { x: 2000, y: 2400 })).toBe(true);
+    expect(tryPlaceBuilding('arc_smelter', { x: 2320, y: 2400 })).toBe(true);
+    expect(tryPlaceBuilding('storage_mk1', { x: 2660, y: 2400 })).toBe(true);
+
+    const nodes = useGraphStore.getState().graphs[boardId].nodes;
+    const miner = nodes.find((n) => n.data.buildingId === 'miner_mk1')!;
+    const smelter = nodes.find((n) => n.data.buildingId === 'arc_smelter')!;
+    const storage = nodes.find((n) => n.data.buildingId === 'storage_mk1')!;
+
+    const minerOut = resolveNodeHandlePositionFromGraph(miner, 'source', 'out-0');
+    const smelterIn = resolveNodeHandlePositionFromGraph(smelter, 'target', 'in-0');
+    const smelterOut = resolveNodeHandlePositionFromGraph(smelter, 'source', 'out-0');
+    const storageIn = resolveNodeHandlePositionFromGraph(storage, 'target', 'in-0');
+
+    // Every single port sits on the exact same 20n+10 centerline (2450)
+    expect(minerOut.y).toBe(2450);
+    expect(smelterIn.y).toBe(2450);
+    expect(smelterOut.y).toBe(2450);
+    expect(storageIn.y).toBe(2450);
+
+    const geom = buildBeltEdgeGeometry(minerOut, smelterIn);
+    expect(geom.points).toHaveLength(2);
+    expect(geom.points[0].y).toBe(geom.points[1].y);
+  });
+
+  it('forbids surface belts from crossing or stacking on top of existing surface belts while allowing adjacent 20px parallel lanes', () => {
+    const boardId = useGraphStore.getState().activeBoardId;
+    // Horizontal belt: smelterA (2000, 2800) -> storageA (2600, 2800) along lane y=2850
+    expect(tryPlaceBuilding('arc_smelter', { x: 2000, y: 2800 })).toBe(true);
+    expect(tryPlaceBuilding('storage_mk1', { x: 2600, y: 2800 })).toBe(true);
+    // Vertical candidates: smelterB above (2300, 2560, rotated 90deg T->B) -> storageB below (2300, 3000, rotated 90deg T->B)
+    expect(tryPlaceBuilding('arc_smelter', { x: 2300, y: 2560 })).toBe(true);
+    expect(tryPlaceBuilding('storage_mk1', { x: 2300, y: 3000 })).toBe(true);
+
+    let nodes = useGraphStore.getState().graphs[boardId].nodes;
+    const smelterA = nodes.find(
+      (n) => n.data.buildingId === 'arc_smelter' && n.position.x === 2000,
+    )!;
+    const storageA = nodes.find(
+      (n) => n.data.buildingId === 'storage_mk1' && n.position.x === 2600,
+    )!;
+    const smelterB = nodes.find(
+      (n) => n.data.buildingId === 'arc_smelter' && n.position.x === 2300,
+    )!;
+    const storageB = nodes.find(
+      (n) => n.data.buildingId === 'storage_mk1' && n.position.x === 2300,
+    )!;
+    useGraphStore.getState().batchRotateNodes([smelterB.id, storageB.id], true);
+
+    expect(
+      tryConnectBelt({
+        source: smelterA.id,
+        sourceHandle: 'out-0',
+        target: storageA.id,
+        targetHandle: 'in-0',
+      }),
+    ).toBe(true);
+
+    const whBeforeCross = { ...useRuntimeStore.getState().global.warehouse };
+
+    // 1. Vertical surface belt crossing the horizontal belt at (2410, 2850) must be strictly rejected
+    expect(
+      tryConnectBelt({
+        source: smelterB.id,
+        sourceHandle: 'out-0',
+        target: storageB.id,
+        targetHandle: 'in-0',
+      }),
+    ).toBe(false);
+    expect(useRuntimeStore.getState().global.warehouse).toEqual(whBeforeCross);
+
+    // 2. Parallel surface belt in adjacent 20px lane (y=2870 vs y=2850) between splitters succeeds
+    expect(tryPlaceBuilding('splitter', { x: 2000, y: 3160 })).toBe(true);
+    expect(tryPlaceBuilding('splitter', { x: 2600, y: 3160 })).toBe(true);
+    nodes = useGraphStore.getState().graphs[boardId].nodes;
+    const spLeft = nodes.find(
+      (n) => n.data.buildingId === 'splitter' && n.position.x === 2000,
+    )!;
+    const spRight = nodes.find(
+      (n) => n.data.buildingId === 'splitter' && n.position.x === 2600,
+    )!;
+
+    // Top lane (out-0 -> in-0, y=3190) and bottom lane (out-1 -> in-1, y=3230) both succeed cleanly
+    expect(
+      tryConnectBelt({
+        source: spLeft.id,
+        sourceHandle: 'out-0',
+        target: spRight.id,
+        targetHandle: 'in-0',
+      }),
+    ).toBe(true);
+    expect(
+      tryConnectBelt({
+        source: spLeft.id,
+        sourceHandle: 'out-1',
+        target: spRight.id,
+        targetHandle: 'in-1',
+      }),
+    ).toBe(true);
+
+    // 3. Dragging bottom belt's waypoint onto the top belt's exact lane (y=3190) must be rejected
+    const bottomEdge = useGraphStore
+      .getState()
+      .graphs[boardId].edges.find(
+        (e) => e.source === spLeft.id && e.sourceHandle === 'out-1',
+      )!;
+    expect(
+      tryUpdateEdgeWaypoints(bottomEdge.id, [
+        { x: 2310, y: 3190 },
+        { x: 2450, y: 3190 },
+      ]),
+    ).toBe(false);
   });
 });

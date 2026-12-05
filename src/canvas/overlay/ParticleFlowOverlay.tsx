@@ -731,7 +731,8 @@ export function ParticleFlowOverlay() {
 
           // Case C: Surface Double-Rail Conveyor Belt (Scheme 2 LOD)
           const isPreviewBlocked =
-            edgeWpPreview?.edgeId === edge.id && edgeWpPreview.blocked;
+            (edgeWpPreview?.edgeId === edge.id && edgeWpPreview.blocked) ||
+            interaction.conflictingEdgeIds.has(edge.id);
           const railColor = isPreviewBlocked
             ? palette.red
             : isSelected

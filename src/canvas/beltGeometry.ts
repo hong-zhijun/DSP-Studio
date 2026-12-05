@@ -1,12 +1,24 @@
 import {
   getSmoothStepPath,
   Position,
+  type Edge,
   type InternalNode,
   type Node,
 } from '@xyflow/react';
-import { getNodePorts } from '@/data/ports';
-import type { BeltWaypoint, FactoryNodeData, NodeRotation } from '@/types';
-import { getNodeBounds } from './layoutCollision';
+import { getNodePorts, isVeinCouplingBuildingPair } from '@/data/ports';
+import type {
+  BeltWaypoint,
+  EngineeringEdgeData,
+  FactoryNodeData,
+  NodeRotation,
+} from '@/types';
+import {
+  BELT_TRACK_CLEARANCE_PX,
+  checkBeltPolylineHitsBuildings,
+  getFactoryPortLaneOffsetPx,
+  getNodeBounds,
+  segmentsCrossOrOverlap,
+} from './layoutCollision';
 import { getRotationSpec, normalizeNodeRotation } from './rotation';
 
 export const BELT_EDGE_BORDER_RADIUS = 4;
@@ -78,7 +90,7 @@ function simplifyOrthogonalPoints(raw: readonly Point2D[]): Point2D[] {
   const dedup: Point2D[] = [];
   for (const p of raw) {
     const prev = dedup[dedup.length - 1];
-    if (!prev || Math.abs(prev.x - p.x) > 0.5 || Math.abs(prev.y - p.y) > 0.5) {
+    if (!prev || Math.abs(prev.x - p.x) > 1.5 || Math.abs(prev.y - p.y) > 1.5) {
       dedup.push({ x: p.x, y: p.y });
     }
   }
@@ -89,8 +101,8 @@ function simplifyOrthogonalPoints(raw: readonly Point2D[]): Point2D[] {
     const prev = out[out.length - 1];
     const curr = dedup[i];
     const next = dedup[i + 1];
-    const sameX = Math.abs(prev.x - curr.x) <= 0.5 && Math.abs(curr.x - next.x) <= 0.5;
-    const sameY = Math.abs(prev.y - curr.y) <= 0.5 && Math.abs(curr.y - next.y) <= 0.5;
+    const sameX = Math.abs(prev.x - curr.x) <= 1.5 && Math.abs(curr.x - next.x) <= 1.5;
+    const sameY = Math.abs(prev.y - curr.y) <= 1.5 && Math.abs(curr.y - next.y) <= 1.5;
     if (sameX || sameY) continue;
     out.push(curr);
   }
@@ -110,9 +122,13 @@ function appendOrthogonalStep(
   }
   const dx = target.x - prev.x;
   const dy = target.y - prev.y;
-  if (Math.abs(dx) <= 0.5 && Math.abs(dy) <= 0.5) return;
-  if (Math.abs(dx) <= 0.5 || Math.abs(dy) <= 0.5) {
-    pts.push({ x: target.x, y: target.y });
+  if (Math.abs(dx) <= 1.5 && Math.abs(dy) <= 1.5) return;
+  if (Math.abs(dx) <= 1.5) {
+    pts.push({ x: prev.x, y: target.y });
+    return;
+  }
+  if (Math.abs(dy) <= 1.5) {
+    pts.push({ x: target.x, y: prev.y });
     return;
   }
   if (preferHorizontalFirst) {
@@ -263,6 +279,54 @@ export function buildBeltEdgeGeometry(
   waypoints?: readonly BeltWaypoint[],
 ): BeltEdgeGeometry {
   if (!waypoints || waypoints.length === 0) {
+    // Emit a razor-straight 2-point line when facing ports lie on the same belt lane (eliminates 1px subpixel kinks)
+    const isStraightHoriz =
+      Math.abs(start.y - end.y) <= 2 &&
+      ((start.position === Position.Right &&
+        end.position === Position.Left &&
+        end.x > start.x) ||
+        (start.position === Position.Left &&
+          end.position === Position.Right &&
+          end.x < start.x));
+    const isStraightVert =
+      Math.abs(start.x - end.x) <= 2 &&
+      ((start.position === Position.Bottom &&
+        end.position === Position.Top &&
+        end.y > start.y) ||
+        (start.position === Position.Top &&
+          end.position === Position.Bottom &&
+          end.y < start.y));
+
+    if (isStraightHoriz) {
+      const y = (start.y + end.y) / 2;
+      const pts: Point2D[] = [
+        { x: start.x, y },
+        { x: end.x, y },
+      ];
+      const geom = buildPolylineGeometryFromPoints(pts);
+      return {
+        ...geom,
+        svgPath: `M ${start.x} ${y} L ${end.x} ${y}`,
+        labelX: (start.x + end.x) / 2,
+        labelY: y,
+      };
+    }
+
+    if (isStraightVert) {
+      const x = (start.x + end.x) / 2;
+      const pts: Point2D[] = [
+        { x, y: start.y },
+        { x, y: end.y },
+      ];
+      const geom = buildPolylineGeometryFromPoints(pts);
+      return {
+        ...geom,
+        svgPath: `M ${x} ${start.y} L ${x} ${end.y}`,
+        labelX: x,
+        labelY: (start.y + end.y) / 2,
+      };
+    }
+
     const [svgPath, labelX, labelY] = getSmoothStepPath({
       sourceX: start.x,
       sourceY: start.y,
@@ -389,27 +453,243 @@ export function resolveNodeHandlePositionFromGraph(
     );
   }
 
-  let offsetRatio = 0.5;
   const ports = getNodePorts(node.data);
   const portList = kind === 'source' ? ports.outputs : ports.inputs;
-  if (portList.length > 1) {
-    const idx = handleId
-      ? Math.max(
-          0,
-          portList.findIndex((p) => p.id === handleId),
-        )
-      : 0;
-    offsetRatio = (idx + 1) / (portList.length + 1);
+  const idx = handleId
+    ? Math.max(
+        0,
+        portList.findIndex((p) => p.id === handleId),
+      )
+    : 0;
+  const isVerticalEdge =
+    fallbackPosition === Position.Left || fallbackPosition === Position.Right;
+  const laneOffsetPx = getFactoryPortLaneOffsetPx(
+    idx,
+    Math.max(1, portList.length),
+    isVerticalEdge,
+    bounds.width,
+  );
+
+  switch (fallbackPosition) {
+    case Position.Top:
+      return { x: bounds.x + laneOffsetPx, y: bounds.y, position: fallbackPosition };
+    case Position.Right:
+      return {
+        x: bounds.x + bounds.width,
+        y: bounds.y + laneOffsetPx,
+        position: fallbackPosition,
+      };
+    case Position.Bottom:
+      return {
+        x: bounds.x + laneOffsetPx,
+        y: bounds.y + bounds.height,
+        position: fallbackPosition,
+      };
+    case Position.Left:
+    default:
+      return {
+        x: bounds.x,
+        y: bounds.y + laneOffsetPx,
+        position: fallbackPosition,
+      };
+  }
+}
+
+function trimSegmentEnds(
+  a: Point2D,
+  b: Point2D,
+  trimStart: number,
+  trimEnd: number,
+): [Point2D, Point2D] | null {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy);
+  if (len <= trimStart + trimEnd + 1) return null;
+  const ux = dx / len;
+  const uy = dy / len;
+  return [
+    { x: a.x + ux * trimStart, y: a.y + uy * trimStart },
+    { x: b.x - ux * trimEnd, y: b.y - uy * trimEnd },
+  ];
+}
+
+export interface BeltSurfaceCollisionResult {
+  ok: boolean;
+  hitEdgeIds: string[];
+  reason?: string;
+}
+
+/**
+ * Checks whether a surface conveyor belt polyline crosses or overlaps any existing
+ * surface conveyor belt on the same board.
+ *
+ * - Adjacent 20px belt lanes (center spacing 20px >= 9px) are allowed for parallel buses.
+ * - Overlapping the same lane or X-crossing another surface belt is strictly forbidden
+ *   (underground tunnels & vein coupling lines are exempt so tunnels can cross surface belts).
+ */
+export function checkBeltPolylineHitsSurfaceBelts(params: {
+  points: readonly Point2D[];
+  nodes: readonly Node<FactoryNodeData>[];
+  edges: readonly Edge<EngineeringEdgeData>[];
+  sourceNodeId?: string;
+  targetNodeId?: string;
+  ignoreEdgeId?: string;
+}): BeltSurfaceCollisionResult {
+  const { points, nodes, edges, sourceNodeId, targetNodeId, ignoreEdgeId } = params;
+  if (points.length < 2 || edges.length === 0) {
+    return { ok: true, hitEdgeIds: [] };
   }
 
-  return positionOnBoxEdge(
-    bounds.x,
-    bounds.y,
-    bounds.width,
-    bounds.height,
-    fallbackPosition,
-    offsetRatio,
-  );
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const hitEdgeIds: string[] = [];
+
+  for (const edge of edges) {
+    if (edge.id === ignoreEdgeId) continue;
+    const isUnderground =
+      edge.data?.isUnderground === true ||
+      (edge.sourceHandle === 'ug-out' && edge.targetHandle === 'ug-in');
+    if (isUnderground) continue;
+
+    const srcNode = nodeById.get(edge.source);
+    const tgtNode = nodeById.get(edge.target);
+    if (!srcNode || !tgtNode) continue;
+
+    const isVein =
+      edge.data?.isVeinCoupling === true ||
+      isVeinCouplingBuildingPair(
+        srcNode.data.buildingId,
+        tgtNode.data.buildingId,
+      );
+    if (isVein) continue;
+
+    const otherGeom = buildBeltEdgeGeometry(
+      resolveNodeHandlePositionFromGraph(srcNode, 'source', edge.sourceHandle),
+      resolveNodeHandlePositionFromGraph(tgtNode, 'target', edge.targetHandle),
+      edge.data?.waypoints,
+    );
+    const otherPts = otherGeom.points;
+    if (otherPts.length < 2) continue;
+
+    // If both edges meet at the same 20x20 belt_junction, allow a small 14px weld zone at that end
+    const sharedStartJunction =
+      sourceNodeId !== undefined &&
+      (edge.source === sourceNodeId || edge.target === sourceNodeId) &&
+      nodeById.get(sourceNodeId)?.data.buildingId === 'belt_junction';
+    const sharedEndJunction =
+      targetNodeId !== undefined &&
+      (edge.source === targetNodeId || edge.target === targetNodeId) &&
+      nodeById.get(targetNodeId)?.data.buildingId === 'belt_junction';
+
+    let hit = false;
+    for (let i = 0; i < points.length - 1 && !hit; i++) {
+      const trimAStart = i === 0 && sharedStartJunction ? 14 : 0;
+      const trimAEnd = i === points.length - 2 && sharedEndJunction ? 14 : 0;
+      const segA = trimSegmentEnds(points[i], points[i + 1], trimAStart, trimAEnd);
+      if (!segA) continue;
+
+      for (let j = 0; j < otherPts.length - 1; j++) {
+        const trimBStart =
+          j === 0 &&
+          ((sharedStartJunction && edge.source === sourceNodeId) ||
+            (sharedEndJunction && edge.source === targetNodeId))
+            ? 14
+            : 0;
+        const trimBEnd =
+          j === otherPts.length - 2 &&
+          ((sharedStartJunction && edge.target === sourceNodeId) ||
+            (sharedEndJunction && edge.target === targetNodeId))
+            ? 14
+            : 0;
+        const segB = trimSegmentEnds(
+          otherPts[j],
+          otherPts[j + 1],
+          trimBStart,
+          trimBEnd,
+        );
+        if (!segB) continue;
+
+        if (
+          segmentsCrossOrOverlap(
+            segA[0],
+            segA[1],
+            segB[0],
+            segB[1],
+            BELT_TRACK_CLEARANCE_PX,
+          )
+        ) {
+          hit = true;
+          break;
+        }
+      }
+    }
+
+    if (hit) {
+      hitEdgeIds.push(edge.id);
+    }
+  }
+
+  if (hitEdgeIds.length > 0) {
+    return {
+      ok: false,
+      hitEdgeIds,
+      reason: '传送带禁止与已有传送带交叉或叠放，请绕行或使用地下隧道跨线',
+    };
+  }
+
+  return { ok: true, hitEdgeIds: [] };
+}
+
+export interface SurfaceBeltValidationResult {
+  ok: boolean;
+  hitNodeIds: string[];
+  hitEdgeIds: string[];
+  reason?: string;
+}
+
+/**
+ * Combined surface belt collision check: forbids BOTH passing through building cards
+ * AND crossing/stacking on top of existing surface conveyor belts.
+ */
+export function validateSurfaceBeltRoute(params: {
+  points: readonly Point2D[];
+  nodes: readonly Node<FactoryNodeData>[];
+  edges: readonly Edge<EngineeringEdgeData>[];
+  sourceNodeId?: string;
+  targetNodeId?: string;
+  ignoreEdgeId?: string;
+}): SurfaceBeltValidationResult {
+  const bldg = checkBeltPolylineHitsBuildings({
+    points: params.points,
+    nodes: params.nodes,
+    sourceNodeId: params.sourceNodeId,
+    targetNodeId: params.targetNodeId,
+  });
+  const belt = checkBeltPolylineHitsSurfaceBelts({
+    points: params.points,
+    nodes: params.nodes,
+    edges: params.edges,
+    sourceNodeId: params.sourceNodeId,
+    targetNodeId: params.targetNodeId,
+    ignoreEdgeId: params.ignoreEdgeId,
+  });
+
+  if (bldg.ok && belt.ok) {
+    return { ok: true, hitNodeIds: [], hitEdgeIds: [] };
+  }
+
+  const reason =
+    !bldg.ok && !belt.ok
+      ? '传送带压过建筑卡片且与已有传送带重叠/交叉，请绕行或使用地下隧道'
+      : !bldg.ok
+        ? bldg.reason
+        : belt.reason;
+
+  return {
+    ok: false,
+    hitNodeIds: bldg.hitNodeIds,
+    hitEdgeIds: belt.hitEdgeIds,
+    reason,
+  };
 }
 
 export function buildSmoothStepGeometry(
@@ -601,18 +881,45 @@ export function resolveHandlePosition(
 
   const width = nodeInternal.measured?.width ?? 220;
   const height = nodeInternal.measured?.height ?? 110;
-  let offsetRatio = 0.5;
   if (nodeData?.buildingId) {
     const ports = getNodePorts(nodeData);
     const portList = kind === 'source' ? ports.outputs : ports.inputs;
-    if (portList.length > 1) {
-      const idx = handleId
-        ? Math.max(
-            0,
-            portList.findIndex((p) => p.id === handleId),
-          )
-        : 0;
-      offsetRatio = (idx + 1) / (portList.length + 1);
+    const idx = handleId
+      ? Math.max(
+          0,
+          portList.findIndex((p) => p.id === handleId),
+        )
+      : 0;
+    const isVerticalEdge =
+      fallbackPosition === Position.Left || fallbackPosition === Position.Right;
+    const laneOffsetPx = getFactoryPortLaneOffsetPx(
+      idx,
+      Math.max(1, portList.length),
+      isVerticalEdge,
+      width,
+    );
+    switch (fallbackPosition) {
+      case Position.Top:
+        return { x: abs.x + laneOffsetPx, y: abs.y, position: fallbackPosition };
+      case Position.Right:
+        return {
+          x: abs.x + width,
+          y: abs.y + laneOffsetPx,
+          position: fallbackPosition,
+        };
+      case Position.Bottom:
+        return {
+          x: abs.x + laneOffsetPx,
+          y: abs.y + height,
+          position: fallbackPosition,
+        };
+      case Position.Left:
+      default:
+        return {
+          x: abs.x,
+          y: abs.y + laneOffsetPx,
+          position: fallbackPosition,
+        };
     }
   }
   return positionOnBoxEdge(
@@ -621,7 +928,7 @@ export function resolveHandlePosition(
     width,
     height,
     fallbackPosition,
-    offsetRatio,
+    0.5,
   );
 }
 

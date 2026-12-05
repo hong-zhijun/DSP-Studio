@@ -2,16 +2,17 @@ import type { Connection, Edge, Node } from '@xyflow/react';
 import {
   buildBeltEdgeGeometry,
   resolveNodeHandlePositionFromGraph,
+  validateSurfaceBeltRoute,
 } from '@/canvas/beltGeometry';
 import {
   CANVAS_GRID_SIZE,
   DEFAULT_TUNNEL_SPAN,
   canPlaceSingleNodeAt,
   canPlaceTunnelPairAt,
-  checkBeltPolylineHitsBuildings,
   findNearestFreeGroupOffset,
   findNearestFreeNodePosition,
   getRotationUnitVector,
+  snapPointToBeltLane,
   snapPointToCanvasGrid,
 } from '@/canvas/layoutCollision';
 import { toast } from '@/components/ui';
@@ -420,7 +421,7 @@ export function tryConnectBelt(
 
   const snappedWaypoints =
     !isUnderground && options?.waypoints && options.waypoints.length > 0
-      ? options.waypoints.map((wp) => snapPointToCanvasGrid(wp))
+      ? options.waypoints.map((wp) => snapPointToBeltLane(wp))
       : undefined;
 
   let routedLengthPx: number | null = null;
@@ -438,17 +439,18 @@ export function tryConnectBelt(
     const geom = buildBeltEdgeGeometry(startHandle, endHandle, snappedWaypoints);
     routedLengthPx = geom.totalLen;
 
-    const hitCheck = checkBeltPolylineHitsBuildings({
+    const routeCheck = validateSurfaceBeltRoute({
       points: geom.points,
       nodes: activeGraph.nodes,
+      edges: activeGraph.edges,
       sourceNodeId: srcNode.id,
       targetNodeId: tgtNode.id,
     });
-    if (!hitCheck.ok) {
-      toast.warning('禁止铺设：传送带压过建筑卡片', {
+    if (!routeCheck.ok) {
+      toast.warning('禁止铺设传送带', {
         description:
-          hitCheck.reason ??
-          '请点击输出口手动绕行，或使用地下隧道跨过建筑。',
+          routeCheck.reason ??
+          '传送带不能压过建筑卡片或与其他传送带交叉叠放，请手动绕行或使用地下隧道。',
       });
       return false;
     }
@@ -545,7 +547,7 @@ export function tryUpdateEdgeWaypoints(
 
   const snapped =
     waypoints && waypoints.length > 0
-      ? waypoints.map((wp) => snapPointToCanvasGrid(wp))
+      ? waypoints.map((wp) => snapPointToBeltLane(wp))
       : undefined;
 
   const startHandle = resolveNodeHandlePositionFromGraph(
@@ -559,15 +561,17 @@ export function tryUpdateEdgeWaypoints(
     edge.targetHandle,
   );
   const geom = buildBeltEdgeGeometry(startHandle, endHandle, snapped);
-  const hitCheck = checkBeltPolylineHitsBuildings({
+  const routeCheck = validateSurfaceBeltRoute({
     points: geom.points,
     nodes: activeGraph.nodes,
+    edges: activeGraph.edges,
     sourceNodeId: srcNode.id,
     targetNodeId: tgtNode.id,
+    ignoreEdgeId: edgeId,
   });
-  if (!hitCheck.ok) {
-    toast.warning('禁止放置拐点：传送带压过建筑卡片', {
-      description: hitCheck.reason,
+  if (!routeCheck.ok) {
+    toast.warning('禁止放置拐点', {
+      description: routeCheck.reason,
     });
     return false;
   }

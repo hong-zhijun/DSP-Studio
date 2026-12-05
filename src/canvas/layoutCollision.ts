@@ -8,6 +8,12 @@ import { normalizeNodeRotation } from './rotation';
 /** Matches the 20px minor CAD grid on CanvasStage. */
 export const CANVAS_GRID_SIZE = 20;
 
+/** Centerline offset of each 20px grid cell (10, 30, 50, 70...). Every port & belt lane sits here. */
+export const BELT_LANE_OFFSET = CANVAS_GRID_SIZE / 2;
+
+/** Minimum center-to-center spacing between two separate surface conveyor belts (allows adjacent 20px lanes, blocks overlap/crossing). */
+export const BELT_TRACK_CLEARANCE_PX = 9;
+
 /** Compact 1x1 CAD grid cell footprint for seamless belt splices (junction & tunnel portal). */
 export const COMPACT_BELT_NODE_SIZE = 20;
 
@@ -68,6 +74,48 @@ export function snapPointToCanvasGrid(
   };
 }
 
+/** Snaps a coordinate onto the exact 20px grid-cell belt lane centerline (10, 30, 50, 70...). */
+export function snapToBeltLane(
+  value: number,
+  gridSize = CANVAS_GRID_SIZE,
+): number {
+  if (!Number.isFinite(value)) return gridSize / 2;
+  const half = gridSize / 2;
+  return Math.round((value - half) / gridSize) * gridSize + half;
+}
+
+export function snapPointToBeltLane(
+  point: Point2D,
+  gridSize = CANVAS_GRID_SIZE,
+): Point2D {
+  return {
+    x: snapToBeltLane(point.x, gridSize),
+    y: snapToBeltLane(point.y, gridSize),
+  };
+}
+
+/**
+ * Exact pixel offset (always 20*m + 10) for each port along a standard FactoryNode edge,
+ * guaranteeing every port across all building sizes aligns onto the global belt lane grid.
+ */
+export function getFactoryPortLaneOffsetPx(
+  portIndex: number,
+  portTotal: number,
+  isVerticalEdge: boolean,
+  nodeWidthPx: number,
+): number {
+  if (isVerticalEdge) {
+    if (portTotal <= 1) return 50;
+    if (portTotal === 2) return portIndex === 0 ? 30 : 70;
+    if (portTotal === 3) return 30 + portIndex * 40;
+    return 30 + portIndex * 20;
+  }
+  const step = portTotal <= 3 ? 40 : 20;
+  const rawFirst = nodeWidthPx / 2 - ((portTotal - 1) * step) / 2;
+  const first = Math.max(30, snapToBeltLane(rawFirst));
+  return first + portIndex * step;
+}
+
 export function isCompactBeltNode(buildingId?: BuildingId): boolean {
   return buildingId === 'belt_junction' || buildingId === 'underground_tunnel';
 }
@@ -88,34 +136,40 @@ export function estimateNodeSize(data: FactoryNodeData): {
   let baseHeight: number;
   switch (tier) {
     case 'xs':
-      width = 176;
+      width = 180;
       baseHeight = 86;
       break;
     case 'sm':
-      width = 192;
+      width = 200;
       baseHeight = 104;
       break;
     case 'md':
-      width = 210;
+      width = 220;
       baseHeight = 114;
       break;
     case 'pod':
-      width = 226;
+      width = 220;
       baseHeight = 122;
       break;
     case 'lg':
-      width = 248;
+      width = 240;
       baseHeight = 142;
       break;
     case 'xl':
     default:
-      width = 256;
+      width = 260;
       baseHeight = 156;
       break;
   }
 
   const portMinHeight =
-    maxSidePorts >= 6 ? 160 : maxSidePorts >= 4 ? 132 : 0;
+    maxSidePorts >= 6
+      ? 160
+      : maxSidePorts === 5
+        ? 140
+        : maxSidePorts >= 3
+          ? 140
+          : 0;
 
   return {
     width,
