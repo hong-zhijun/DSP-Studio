@@ -12,9 +12,35 @@ export {
   type NodeTierSpec,
 } from './components/EngineeringNodeShell';
 export { EngineeringEdge } from './edges/EngineeringEdge';
+export {
+  CANVAS_GRID_SIZE,
+  COMPACT_BELT_NODE_SIZE,
+  DEFAULT_TUNNEL_SPAN,
+  MIN_TUNNEL_SPAN,
+  canPlaceSingleNodeAt,
+  canPlaceTunnelPairAt,
+  checkBeltPolylineHitsBuildings,
+  computeConvertedTunnelPlacement,
+  constrainSingleTunnelPortalDrag,
+  findNearestFreeGroupOffset,
+  findNearestFreeNodePosition,
+  getNodeBounds,
+  isTunnelPairAligned,
+  segmentIntersectsRect,
+  segmentsCrossOrOverlap,
+  snapPointToCanvasGrid,
+  snapToCanvasGrid,
+  validateNodesPlacement,
+} from './layoutCollision';
 export { BeltJunctionNode } from './nodes/BeltJunctionNode';
 export { FactoryNode } from './nodes/FactoryNode';
+export { TunnelPortalNode } from './nodes/TunnelPortalNode';
 export { ParticleFlowOverlay } from './overlay/ParticleFlowOverlay';
+export {
+  useCanvasInteractionStore,
+  type EdgeWaypointPreview,
+  type ManualBeltDraft,
+} from './useCanvasInteractionStore';
 export {
   getRotationSpec,
   NODE_ROTATION_LIST,

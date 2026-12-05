@@ -20,6 +20,7 @@ import { useAuthStore, useGraphStore, useNodeRuntime } from '@/stores';
 import type { FactoryNodeData, NodeRotation } from '@/types';
 import { EngineeringHandle } from '../components/EngineeringHandle';
 import { getRotationSpec, normalizeNodeRotation } from '../rotation';
+import { useCanvasInteractionStore } from '../useCanvasInteractionStore';
 
 function getJunctionHandles(rotation: NodeRotation): {
   mainIn: Position;
@@ -70,6 +71,9 @@ export const BeltJunctionNode = memo(function BeltJunctionNode({
   selected,
 }: NodeProps<Node<FactoryNodeData>>) {
   const runtime = useNodeRuntime(id);
+  const isDragConflicting = useCanvasInteractionStore((s) =>
+    s.conflictingNodeIds.has(id),
+  );
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
   const updateNodeInternals = useUpdateNodeInternals();
   const rotation = normalizeNodeRotation(data.rotation);
@@ -133,13 +137,15 @@ export const BeltJunctionNode = memo(function BeltJunctionNode({
         title={`顺路并带接头 · 实时 ${(runtime?.throughputPerMin ?? 0).toFixed(0)}/m（按 R 旋转 · Del 拆除）`}
         className={cn(
           'relative flex h-[20px] w-[20px] items-center justify-center rounded-[2px] border-[1.5px] bg-panel shadow-panel transition-colors',
-          selected
-            ? 'border-teal ring-2 ring-teal/35'
-            : isBlocked
-              ? 'border-danger'
-              : isFlowing
-                ? 'border-teal/80'
-                : 'border-strong hover:border-teal',
+          isDragConflicting
+            ? 'border-danger bg-danger-soft ring-2 ring-danger/60'
+            : selected
+              ? 'border-teal ring-2 ring-teal/35'
+              : isBlocked
+                ? 'border-danger'
+                : isFlowing
+                  ? 'border-teal/80'
+                  : 'border-strong hover:border-teal',
         )}
       >
         {/* Subtle center directional core */}

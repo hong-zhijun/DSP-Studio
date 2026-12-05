@@ -1,19 +1,32 @@
 import {
   BaseEdge,
   EdgeLabelRenderer,
-  getSmoothStepPath,
+  useReactFlow,
   type Edge,
   type EdgeProps,
 } from '@xyflow/react';
-import { memo } from 'react';
+import { memo, type PointerEvent as ReactPointerEvent } from 'react';
 import { GameIcon } from '@/components/ui';
 import { BELT_SPECS } from '@/data/belts';
 import { ITEMS_BY_ID } from '@/data/items';
-import { SORTER_SPECS } from '@/data/sorters';
 import { cn } from '@/lib/cn';
-import { useEdgeRuntime } from '@/stores';
-import type { EngineeringEdgeData, ProliferatorTier, SemanticTone } from '@/types';
-import { BELT_EDGE_BORDER_RADIUS, BELT_EDGE_OFFSET } from '../beltGeometry';
+import { tryUpdateEdgeWaypoints } from '@/services/factoryActions';
+import { useAuthStore, useEdgeRuntime, useGraphStore } from '@/stores';
+import type {
+  BeltWaypoint,
+  EngineeringEdgeData,
+  ProliferatorTier,
+  SemanticTone,
+} from '@/types';
+import {
+  buildBeltEdgeGeometry,
+  resolveNodeHandlePositionFromGraph,
+} from '../beltGeometry';
+import {
+  checkBeltPolylineHitsBuildings,
+  snapPointToCanvasGrid,
+} from '../layoutCollision';
+import { useCanvasInteractionStore } from '../useCanvasInteractionStore';
 
 const LABEL_TONE_TEXT: Record<SemanticTone, string> = {
   teal: 'text-teal border-teal/50',
@@ -45,6 +58,8 @@ function formatSprayCode(level: ProliferatorTier): string {
 
 export const EngineeringEdge = memo(function EngineeringEdge({
   id,
+  source,
+  target,
   sourceX,
   sourceY,
   targetX,
@@ -56,7 +71,15 @@ export const EngineeringEdge = memo(function EngineeringEdge({
   selected,
   data,
 }: EdgeProps<Edge<EngineeringEdgeData>>) {
+  const { screenToFlowPosition } = useReactFlow();
   const runtime = useEdgeRuntime(id);
+  const isVisitor = useAuthStore((s) => s.visitorMode.active);
+  const isDragConflicting = useCanvasInteractionStore((s) =>
+    s.conflictingEdgeIds.has(id),
+  );
+  const edgeWpPreview = useCanvasInteractionStore((s) =>
+    s.edgeWaypointPreview?.edgeId === id ? s.edgeWaypointPreview : null,
+  );
   const beltTier = data?.beltTier ?? 1;
   const beltSpec = BELT_SPECS[beltTier];
 
@@ -65,16 +88,16 @@ export const EngineeringEdge = memo(function EngineeringEdge({
     (sourceHandleId === 'ug-out' && targetHandleId === 'ug-in');
   const isVeinCoupling = data?.isVeinCoupling === true;
 
-  const [edgePath, labelX, labelY] = getSmoothStepPath({
-    sourceX,
-    sourceY,
-    sourcePosition,
-    targetX,
-    targetY,
-    targetPosition,
-    borderRadius: BELT_EDGE_BORDER_RADIUS,
-    offset: BELT_EDGE_OFFSET,
-  });
+  const activeWaypoints = edgeWpPreview
+    ? edgeWpPreview.waypoints
+    : data?.waypoints;
+
+  const geom = buildBeltEdgeGeometry(
+    { x: sourceX, y: sourceY, position: sourcePosition },
+    { x: targetX, y: targetY, position: targetPosition },
+    !isUnderground && !isVeinCoupling ? activeWaypoints : undefined,
+  );
+  const { svgPath: edgePath, labelX, labelY } = geom;
 
   const utilization = runtime?.utilization ?? 0;
   const flowRate = runtime?.flowRatePerMin ?? 0;
@@ -82,14 +105,8 @@ export const EngineeringEdge = memo(function EngineeringEdge({
   const stackLayers = runtime?.stackLayers ?? 1;
   const sprayLevel: ProliferatorTier = runtime?.sprayLevel ?? 0;
   const isBlocked = Boolean(runtime?.blocked);
-  const isSorterBottlenecked =
-    !isBlocked && !isVeinCoupling && Boolean(runtime?.sorterBottlenecked);
   const isOverloaded = !isBlocked && !isVeinCoupling && utilization > 0.92;
   const isActive = Boolean(runtime?.active);
-  const sorterCount = runtime?.sorterCount ?? data?.sorterCount ?? 0;
-  const sorterTier = runtime?.sorterTier ?? data?.sorterTier ?? beltTier;
-  const sorterSpec = SORTER_SPECS[sorterTier] ?? SORTER_SPECS[1];
-  const sorterCapPerMin = runtime?.sorterCapPerMin ?? null;
 
   const carriedItemId = runtime?.itemId ?? data?.itemId ?? null;
   const carriedItem = carriedItemId ? ITEMS_BY_ID[carriedItemId] : null;
@@ -102,18 +119,20 @@ export const EngineeringEdge = memo(function EngineeringEdge({
   let strokeDasharray: string | undefined;
 
   if (isUnderground) {
-    strokeColor = selected
-      ? 'var(--accent-teal)'
-      : isBlocked
-        ? 'var(--accent-red)'
-        : isOverloaded
-          ? 'var(--accent-orange)'
-          : beltTier === 3
-            ? 'var(--accent-blue)'
-            : beltTier === 2
-              ? 'var(--accent-teal)'
-              : 'var(--accent-orange)';
-    strokeWidth = selected ? 2.8 : 2.1;
+    strokeColor = isDragConflicting
+      ? 'var(--accent-red)'
+      : selected
+        ? 'var(--accent-teal)'
+        : isBlocked
+          ? 'var(--accent-red)'
+          : isOverloaded
+            ? 'var(--accent-orange)'
+            : beltTier === 3
+              ? 'var(--accent-blue)'
+              : beltTier === 2
+                ? 'var(--accent-teal)'
+                : 'var(--accent-orange)';
+    strokeWidth = isDragConflicting ? 3.2 : selected ? 2.8 : 2.1;
     strokeDasharray = '7 5';
   } else if (isVeinCoupling) {
     strokeColor = selected
@@ -123,6 +142,9 @@ export const EngineeringEdge = memo(function EngineeringEdge({
         : 'var(--accent-blue)';
     strokeWidth = selected ? 2.5 : 1.8;
     strokeDasharray = '4 3';
+  } else if (edgeWpPreview?.blocked || isDragConflicting) {
+    strokeColor = 'var(--accent-red)';
+    strokeWidth = 3.4;
   } else if (selected) {
     strokeColor = 'var(--accent-teal)';
     strokeWidth = 3.2;
@@ -130,15 +152,134 @@ export const EngineeringEdge = memo(function EngineeringEdge({
 
   const labelTone: SemanticTone = isBlocked
     ? 'red'
-    : isOverloaded || isSorterBottlenecked
+    : isOverloaded
       ? 'orange'
       : !isActive
         ? 'muted'
         : (runtime?.itemTone ?? beltSpec.tone);
 
-  // Keep canvas crisp: show label pill when selected, blocked, overloaded, sorter-bottlenecked, or underground
   const showLabel =
-    selected || isBlocked || isOverloaded || isSorterBottlenecked || isUnderground;
+    selected || isBlocked || isOverloaded || isUnderground;
+  const canEditWaypoints =
+    Boolean(selected) && !isVisitor && !isUnderground && !isVeinCoupling;
+
+  const startWaypointHandleDrag = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    mode: 'move' | 'insert',
+    index: number,
+  ) => {
+    if (event.button !== 0 || isVisitor) return;
+    event.stopPropagation();
+    event.preventDefault();
+
+    const baseWaypoints: BeltWaypoint[] = activeWaypoints
+      ? activeWaypoints.map((w) => ({ x: w.x, y: w.y }))
+      : [];
+
+    let latestWaypoints: BeltWaypoint[] = baseWaypoints;
+    let latestBlocked = false;
+
+    const evaluateAndPreview = (clientX: number, clientY: number) => {
+      const snapped = snapPointToCanvasGrid(
+        screenToFlowPosition({ x: clientX, y: clientY }),
+      );
+      const next = baseWaypoints.map((w) => ({ x: w.x, y: w.y }));
+      if (mode === 'move') {
+        next[index] = snapped;
+      } else {
+        next.splice(index, 0, snapped);
+      }
+      latestWaypoints = next;
+
+      const graphState = useGraphStore.getState();
+      const activeGraph = graphState.graphs[graphState.activeBoardId];
+      if (!activeGraph) return;
+      const srcNode = activeGraph.nodes.find((n) => n.id === source);
+      const tgtNode = activeGraph.nodes.find((n) => n.id === target);
+      if (!srcNode || !tgtNode) return;
+
+      const startH = resolveNodeHandlePositionFromGraph(
+        srcNode,
+        'source',
+        sourceHandleId,
+      );
+      const endH = resolveNodeHandlePositionFromGraph(
+        tgtNode,
+        'target',
+        targetHandleId,
+      );
+      const previewGeom = buildBeltEdgeGeometry(startH, endH, next);
+      const hitCheck = checkBeltPolylineHitsBuildings({
+        points: previewGeom.points,
+        nodes: activeGraph.nodes,
+        sourceNodeId: source,
+        targetNodeId: target,
+      });
+
+      latestBlocked = !hitCheck.ok;
+      useCanvasInteractionStore
+        .getState()
+        .setEdgeWaypointPreview(
+          { edgeId: id, waypoints: next, blocked: latestBlocked },
+          hitCheck.hitNodeIds,
+          hitCheck.reason ?? null,
+        );
+    };
+
+    evaluateAndPreview(event.clientX, event.clientY);
+
+    const handleMove = (moveEvt: PointerEvent) => {
+      evaluateAndPreview(moveEvt.clientX, moveEvt.clientY);
+    };
+
+    const handleUp = () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
+      useCanvasInteractionStore.getState().clearEdgeWaypointPreview();
+      tryUpdateEdgeWaypoints(id, latestWaypoints);
+    };
+
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
+  };
+
+  // Compute midpoint handles for inserting new bends on long straight segments
+  const midpointHandles: Array<{ x: number; y: number; insertIndex: number }> = [];
+  if (canEditWaypoints) {
+    const wps = activeWaypoints ?? [];
+    if (wps.length === 0) {
+      // Auto-routed belt: offer midpoint bend handles along every straight segment >= 56px
+      for (let i = 0; i < geom.points.length - 1; i++) {
+        if ((geom.segLens[i] ?? 0) < 56) continue;
+        const a = geom.points[i];
+        const b = geom.points[i + 1];
+        midpointHandles.push({
+          x: (a.x + b.x) / 2,
+          y: (a.y + b.y) / 2,
+          insertIndex: 0,
+        });
+      }
+    } else {
+      // Custom-routed belt: midpoint between start->wp[0], wp[i]->wp[i+1], wp[last]->end
+      const anchors = [
+        { x: sourceX, y: sourceY },
+        ...wps,
+        { x: targetX, y: targetY },
+      ];
+      for (let i = 0; i < anchors.length - 1; i++) {
+        const a = anchors[i];
+        const b = anchors[i + 1];
+        if (Math.hypot(b.x - a.x, b.y - a.y) < 56) continue;
+        midpointHandles.push({
+          x: (a.x + b.x) / 2,
+          y: (a.y + b.y) / 2,
+          insertIndex: i,
+        });
+      }
+    }
+  }
 
   return (
     <>
@@ -154,6 +295,58 @@ export const EngineeringEdge = memo(function EngineeringEdge({
           transition: 'stroke 120ms ease, opacity 120ms ease',
         }}
       />
+
+      {canEditWaypoints ? (
+        <EdgeLabelRenderer>
+          {/* Hollow midpoint handles: drag to bend any segment */}
+          {midpointHandles.map((mh, idx) => (
+            <button
+              key={`mid-${idx}`}
+              type="button"
+              title="拖动此手柄可为传送带新增拐点（对齐 20px 网格）"
+              onPointerDown={(e) =>
+                startWaypointHandleDrag(e, 'insert', mh.insertIndex)
+              }
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                transform: `translate(-50%, -50%) translate(${mh.x}px, ${mh.y}px)`,
+              }}
+              className="nodrag nopan pointer-events-auto absolute z-30 h-[8px] w-[8px] cursor-grab rounded-[1px] border-[1.5px] border-teal bg-panel/95 transition-transform hover:scale-125 hover:bg-teal-soft active:cursor-grabbing"
+            />
+          ))}
+
+          {/* Solid waypoint handles: drag to adjust, double-click to remove */}
+          {(activeWaypoints ?? []).map((wp, idx) => (
+            <button
+              key={`wp-${idx}`}
+              type="button"
+              title="拖动调整拐点 · 双击删除该拐点"
+              onPointerDown={(e) => startWaypointHandleDrag(e, 'move', idx)}
+              onClick={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                const remaining = (activeWaypoints ?? []).filter(
+                  (_, i) => i !== idx,
+                );
+                tryUpdateEdgeWaypoints(
+                  id,
+                  remaining.length > 0 ? remaining : undefined,
+                );
+              }}
+              style={{
+                transform: `translate(-50%, -50%) translate(${wp.x}px, ${wp.y}px)`,
+              }}
+              className={cn(
+                'nodrag nopan pointer-events-auto absolute z-30 h-[10px] w-[10px] cursor-grab rounded-[1px] border-[1.5px] shadow-panel transition-transform hover:scale-125 active:cursor-grabbing',
+                edgeWpPreview?.blocked
+                  ? 'border-panel bg-danger'
+                  : 'border-panel bg-teal',
+              )}
+            />
+          ))}
+        </EdgeLabelRenderer>
+      ) : null}
+
       {showLabel ? (
         <EdgeLabelRenderer>
           <div
@@ -180,22 +373,17 @@ export const EngineeringEdge = memo(function EngineeringEdge({
             ) : isVeinCoupling ? (
               <span>矿脉耦合</span>
             ) : (
-              <span>
-                {beltSpec.code}
-                {sorterCount > 0 ? `/${sorterSpec.code}` : ''}
-              </span>
+              <span>{beltSpec.code}</span>
             )}
             <span>·</span>
             <span>
               {isBlocked
                 ? 'BLOCKED'
-                : isSorterBottlenecked && sorterCapPerMin !== null
-                  ? `爪限 ${flowRate.toFixed(0)}/${sorterCapPerMin.toFixed(0)}/m`
-                  : selected && !isVeinCoupling
-                    ? `${flowRate.toFixed(0)} / ${capacityPerMin.toFixed(0)} /m`
-                    : isOverloaded
-                      ? `FULL ${flowRate.toFixed(0)}/${capacityPerMin.toFixed(0)}/m`
-                      : `${flowRate.toFixed(0)}/m`}
+                : selected && !isVeinCoupling
+                  ? `${flowRate.toFixed(0)} / ${capacityPerMin.toFixed(0)} /m`
+                  : isOverloaded
+                    ? `FULL ${flowRate.toFixed(0)}/${capacityPerMin.toFixed(0)}/m`
+                    : `${flowRate.toFixed(0)}/m`}
             </span>
             {!isVeinCoupling && stackLayers > 1 ? (
               <>

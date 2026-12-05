@@ -24,16 +24,25 @@ import {
 } from 'react';
 import {
   BeltJunctionNode,
+  CANVAS_GRID_SIZE,
   CanvasToolbar,
   EngineeringEdge,
   FactoryNode,
   ParticleFlowOverlay,
+  TunnelPortalNode,
+  checkBeltPolylineHitsBuildings,
+  constrainSingleTunnelPortalDrag,
+  snapPointToCanvasGrid,
+  useCanvasInteractionStore,
+  validateNodesPlacement,
 } from '@/canvas';
 import {
-  buildSmoothStepGeometry,
+  buildBeltEdgeGeometry,
+  buildManualBeltPreviewPoints,
   pickJunctionSideHandle,
   projectPointOntoPolyline,
   resolveHandlePosition,
+  resolveNodeHandlePositionFromGraph,
 } from '@/canvas/beltGeometry';
 import {
   AppButton,
@@ -92,6 +101,7 @@ import {
   tryRedoGraphAction,
   tryUndoGraphAction,
   tryUpdateNodeConfig,
+  tryUpdateEdgeWaypoints,
   tryUpgradeEdgeBeltTier,
   tryUpgradeEdgeSorterTier,
 } from '@/services/factoryActions';
@@ -114,6 +124,7 @@ import { DRAG_BLUEPRINT_MIME, DRAG_BUILDING_MIME } from './LeftPaletteSidebar';
 const NODE_TYPES: NodeTypes = {
   factoryNode: FactoryNode,
   beltJunction: BeltJunctionNode,
+  tunnelPortal: TunnelPortalNode,
 };
 
 const EDGE_TYPES: EdgeTypes = {
@@ -131,6 +142,52 @@ const QUICK_ADD_BUILDINGS: BuildingId[] = [
   'underground_tunnel',
   'matrix_lab',
 ];
+
+function DragConflictBanner() {
+  const conflictReason = useCanvasInteractionStore((s) => s.conflictReason);
+  const manualBeltMode = useCanvasInteractionStore((s) => s.manualBeltMode);
+  const manualBeltDraft = useCanvasInteractionStore((s) => s.manualBeltDraft);
+
+  if (conflictReason) {
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className="pointer-events-none absolute top-3 left-1/2 z-30 -translate-x-1/2 rounded-[4px] border border-danger border-l-2 bg-panel/95 px-3 py-1.5 font-mono text-[11.5px] font-semibold text-danger shadow-panel"
+      >
+        BLOCKED // {conflictReason}
+        {manualBeltDraft ? '（按 R 切换先横/先竖绕行）' : '（松手将回退原位）'}
+      </div>
+    );
+  }
+
+  if (manualBeltDraft) {
+    const axisLabel = manualBeltDraft.bendFirst === 'hv' ? '先横后竖' : '先竖后横';
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className="pointer-events-none absolute top-3 left-1/2 z-30 -translate-x-1/2 rounded-[4px] border border-teal border-l-2 bg-panel/95 px-3 py-1.5 font-mono text-[11.5px] font-semibold text-teal shadow-panel"
+      >
+        MANUAL BELT // 单击空白打拐点 ({manualBeltDraft.waypoints.length}) · 点目标入口完成 · [R] {axisLabel} · 右键退回 · [Esc] 取消
+      </div>
+    );
+  }
+
+  if (manualBeltMode) {
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className="pointer-events-none absolute top-3 left-1/2 z-30 -translate-x-1/2 rounded-[4px] border border-sky border-l-2 bg-panel/95 px-3 py-1.5 font-mono text-[11.5px] font-semibold text-sky shadow-panel"
+      >
+        MANUAL BELT // 手动铺带模式已开启：请点击任意设施输出口起笔（按 B 或 Esc 退出）
+      </div>
+    );
+  }
+
+  return null;
+}
 
 function CadGridBackdrop() {
   const showGrid = usePreferencesStore((s) => s.showGrid);
@@ -395,6 +452,19 @@ function EdgeQuickPopover({
                   </div>
                 ) : null}
                 <div className="flex items-center gap-1">
+                  {!isUnderground &&
+                  edge.data?.waypoints &&
+                  edge.data.waypoints.length > 0 ? (
+                    <AppButton
+                      size="xs"
+                      className="justify-center px-2 text-[10.5px]"
+                      onClick={() => {
+                        tryUpdateEdgeWaypoints(edge.id, undefined);
+                      }}
+                    >
+                      重置走线
+                    </AppButton>
+                  ) : null}
                   {!isUnderground ? (
                     <AppButton
                       size="xs"
@@ -469,6 +539,12 @@ function CanvasStageInner() {
     y: number;
   } | null>(null);
   const multiSelectPointerRef = useRef(false);
+  const sourceHandlePressRef = useRef<{
+    nodeId: string;
+    handleId: string;
+    clientX: number;
+    clientY: number;
+  } | null>(null);
   const dragStartSnapshotRef = useRef<{
     boardId: string;
     snapshot: GraphHistorySnapshot;
@@ -477,6 +553,9 @@ function CanvasStageInner() {
   const prevNodePortSigRef = useRef<Map<string, string>>(new Map());
 
   const resolvedTheme = usePreferencesStore((s) => s.resolvedTheme);
+  const isManualBeltCursor = useCanvasInteractionStore(
+    (s) => s.manualBeltMode || Boolean(s.manualBeltDraft),
+  );
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
 
@@ -505,9 +584,11 @@ function CanvasStageInner() {
   );
   const edges = graph?.edges ?? EMPTY_EDGES;
 
-  // Reset in-flight drag snapshot & edge popover when switching boards
+  // Reset in-flight drag snapshot, drag conflicts, manual belt draft & edge popover when switching boards
   useEffect(() => {
     dragStartSnapshotRef.current = null;
+    useCanvasInteractionStore.getState().clearDragConflicts();
+    useCanvasInteractionStore.getState().clearManualBeltDraft();
     setEdgePopover(null);
   }, [activeBoardId]);
 
@@ -633,7 +714,8 @@ function CanvasStageInner() {
 
         const start = resolveHandlePosition(srcInt, 'source', edge.sourceHandle);
         const end = resolveHandlePosition(tgtInt, 'target', edge.targetHandle);
-        const geom = buildSmoothStepGeometry(start, end);
+        const edgeWaypoints = (edge.data as EngineeringEdgeData | undefined)?.waypoints;
+        const geom = buildBeltEdgeGeometry(start, end, edgeWaypoints);
 
         if (
           dropFlow.x < geom.minX - hitRadius ||
@@ -723,8 +805,54 @@ function CanvasStageInner() {
     [isVisitor, screenToFlowPosition],
   );
 
+  const evaluateManualDraftAtCursor = useCallback(
+    (cursorSnapped: { x: number; y: number }) => {
+      const interaction = useCanvasInteractionStore.getState();
+      const draft = interaction.manualBeltDraft;
+      if (!draft) return;
+      const graphState = useGraphStore.getState();
+      const currGraph = graphState.graphs[graphState.activeBoardId];
+      if (!currGraph) return;
+      const srcNode = currGraph.nodes.find((n) => n.id === draft.sourceNodeId);
+      if (!srcNode) {
+        interaction.clearManualBeltDraft();
+        return;
+      }
+      const rfInternal = rfStoreApi.getState().nodeLookup.get(srcNode.id);
+      const startHandle = rfInternal
+        ? resolveHandlePosition(rfInternal, 'source', draft.sourceHandle)
+        : resolveNodeHandlePositionFromGraph(srcNode, 'source', draft.sourceHandle);
+
+      const previewPts = buildManualBeltPreviewPoints({
+        start: startHandle,
+        committedWaypoints: draft.waypoints,
+        cursorSnapped,
+        bendFirst: draft.bendFirst,
+      });
+      const hitCheck = checkBeltPolylineHitsBuildings({
+        points: previewPts,
+        nodes: currGraph.nodes,
+        sourceNodeId: srcNode.id,
+      });
+      interaction.updateManualBeltCursor(
+        cursorSnapped,
+        !hitCheck.ok,
+        hitCheck.reason ?? null,
+        hitCheck.hitNodeIds,
+      );
+    },
+    [rfStoreApi],
+  );
+
   const handleContextMenuCapture = useCallback(
     (event: MouseEvent<HTMLDivElement>) => {
+      const interaction = useCanvasInteractionStore.getState();
+      if (interaction.manualBeltDraft) {
+        event.preventDefault();
+        event.stopPropagation();
+        interaction.popManualBeltWaypoint();
+        return;
+      }
       lastContextPointRef.current = { x: event.clientX, y: event.clientY };
     },
     [],
@@ -732,6 +860,7 @@ function CanvasStageInner() {
 
   const handleDragLayoutStart = useCallback(() => {
     multiSelectPointerRef.current = false;
+    useCanvasInteractionStore.getState().clearDragConflicts();
     if (isVisitor) return;
     const state = useGraphStore.getState();
     const snapshot = state.captureLayoutSnapshot();
@@ -741,6 +870,7 @@ function CanvasStageInner() {
   }, [isVisitor]);
 
   const handleDragLayoutStop = useCallback(() => {
+    useCanvasInteractionStore.getState().clearDragConflicts();
     const prevEntry = dragStartSnapshotRef.current;
     dragStartSnapshotRef.current = null;
     if (isVisitor || !prevEntry) return;
@@ -753,15 +883,32 @@ function CanvasStageInner() {
     const prevById = new Map(
       prevEntry.snapshot.nodes.map((n) => [n.id, n.position]),
     );
-    const moved = currGraph.nodes.some((n) => {
+    const movedIds: string[] = [];
+    for (const n of currGraph.nodes) {
       const prev = prevById.get(n.id);
-      if (!prev) return false;
-      return Math.hypot(n.position.x - prev.x, n.position.y - prev.y) >= 1;
+      if (!prev) continue;
+      if (Math.hypot(n.position.x - prev.x, n.position.y - prev.y) >= 1) {
+        movedIds.push(n.id);
+      }
+    }
+
+    if (movedIds.length === 0) return;
+
+    const validation = validateNodesPlacement({
+      allNodes: currGraph.nodes,
+      allEdges: currGraph.edges,
+      activeNodeIds: new Set(movedIds),
     });
 
-    if (moved) {
-      state.pushLayoutSnapshot(prevEntry.snapshot);
+    if (!validation.ok) {
+      state.restoreLayoutSnapshot(prevEntry.snapshot, prevEntry.boardId);
+      toast.warning('禁止放置', {
+        description: validation.reason ?? '目标位置存在重叠或地下隧道交叉，已回退原位。',
+      });
+      return;
     }
+
+    state.pushLayoutSnapshot(prevEntry.snapshot);
   }, [isVisitor]);
 
   // Keyboard shortcuts:
@@ -859,6 +1006,40 @@ function CanvasStageInner() {
       }
 
       if (isVisitor) return;
+
+      // Escape: cancel manual belt laying draft or exit manual belt mode
+      if (event.key === 'Escape') {
+        const interaction = useCanvasInteractionStore.getState();
+        if (interaction.manualBeltDraft) {
+          event.preventDefault();
+          interaction.clearManualBeltDraft();
+          return;
+        }
+        if (interaction.manualBeltMode) {
+          event.preventDefault();
+          interaction.setManualBeltMode(false);
+          return;
+        }
+      }
+
+      // B: toggle manual belt routing mode
+      if (event.key === 'b' || event.key === 'B') {
+        if (event.repeat) return;
+        event.preventDefault();
+        const interaction = useCanvasInteractionStore.getState();
+        interaction.setManualBeltMode(!interaction.manualBeltMode);
+        return;
+      }
+
+      // Backspace during manual belt routing pops last waypoint instead of demolishing selection
+      if (
+        event.key === 'Backspace' &&
+        useCanvasInteractionStore.getState().manualBeltDraft
+      ) {
+        event.preventDefault();
+        useCanvasInteractionStore.getState().popManualBeltWaypoint();
+        return;
+      }
 
       // Delete / Backspace: demolish selected non-terrain nodes & explicitly selected edges
       if (event.key === 'Delete' || event.key === 'Backspace') {
@@ -1037,6 +1218,18 @@ function CanvasStageInner() {
 
       if (event.key !== 'r' && event.key !== 'R') return;
 
+      // While laying a manual belt, R flips the L-bend direction (horizontal-first <-> vertical-first)
+      const activeDraft = useCanvasInteractionStore.getState().manualBeltDraft;
+      if (activeDraft) {
+        event.preventDefault();
+        useCanvasInteractionStore.getState().toggleManualBeltBendAxis();
+        const updatedDraft = useCanvasInteractionStore.getState().manualBeltDraft;
+        if (updatedDraft?.cursorPos) {
+          evaluateManualDraftAtCursor(updatedDraft.cursorPos);
+        }
+        return;
+      }
+
       const state = useGraphStore.getState();
       const activeGraph = state.graphs[state.activeBoardId];
       if (!activeGraph) return;
@@ -1064,7 +1257,7 @@ function CanvasStageInner() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [confirm, fitView, isVisitor, zoomIn, zoomOut]);
+  }, [confirm, evaluateManualDraftAtCursor, fitView, isVisitor, zoomIn, zoomOut]);
 
   const canvasContextItems = useMemo<AppMenuEntry[]>(() => {
     if (isVisitor) {
@@ -1129,19 +1322,106 @@ function CanvasStageInner() {
         onDragOver={handleDragOver}
         onDrop={handleDrop}
         onContextMenuCapture={handleContextMenuCapture}
+        onPointerMove={(e) => {
+          if (isVisitor) return;
+          const draft = useCanvasInteractionStore.getState().manualBeltDraft;
+          if (!draft) return;
+          const flowPos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+          evaluateManualDraftAtCursor(snapPointToCanvasGrid(flowPos));
+        }}
         onPointerDownCapture={(e) => {
-          const onNode =
-            e.target instanceof Element &&
-            e.target.closest('.react-flow__node') !== null;
+          const targetEl = e.target instanceof Element ? e.target : null;
+          const onNode = targetEl?.closest('.react-flow__node') !== null;
           multiSelectPointerRef.current =
             onNode && (e.shiftKey || e.metaKey || e.ctrlKey);
+
+          if (isVisitor || e.button !== 0 || !targetEl) return;
+
+          const interaction = useCanvasInteractionStore.getState();
+          const handleEl = targetEl.closest('.react-flow__handle');
+
+          // Case 1: Active manual belt draft — clicking a target handle completes the belt
+          if (interaction.manualBeltDraft) {
+            if (handleEl && handleEl.classList.contains('target')) {
+              const targetNodeId = handleEl.getAttribute('data-nodeid');
+              const targetHandle = handleEl.getAttribute('data-handleid');
+              if (targetNodeId) {
+                e.stopPropagation();
+                e.preventDefault();
+                const draft = interaction.manualBeltDraft;
+                const ok = tryConnectBelt(
+                  {
+                    source: draft.sourceNodeId,
+                    sourceHandle: draft.sourceHandle,
+                    target: targetNodeId,
+                    targetHandle: targetHandle ?? 'in-0',
+                  },
+                  { waypoints: draft.waypoints },
+                );
+                if (ok) {
+                  interaction.clearManualBeltDraft();
+                }
+              }
+              return;
+            }
+            return;
+          }
+
+          // Case 2: Track source handle press (in manualBeltMode, start immediately; otherwise detect clean click on release)
+          if (handleEl && handleEl.classList.contains('source')) {
+            const nodeId = handleEl.getAttribute('data-nodeid');
+            const handleId = handleEl.getAttribute('data-handleid') ?? 'out-0';
+            if (nodeId && handleId !== 'ug-out') {
+              const currGraph = useGraphStore.getState().graphs[activeBoardId];
+              const srcNode = currGraph?.nodes.find((n) => n.id === nodeId);
+              if (srcNode && srcNode.data.buildingId !== 'ore_vein') {
+                if (interaction.manualBeltMode) {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  interaction.startManualBeltDraft(nodeId, handleId);
+                  const flowPos = screenToFlowPosition({
+                    x: e.clientX,
+                    y: e.clientY,
+                  });
+                  evaluateManualDraftAtCursor(snapPointToCanvasGrid(flowPos));
+                  return;
+                }
+                sourceHandlePressRef.current = {
+                  nodeId,
+                  handleId,
+                  clientX: e.clientX,
+                  clientY: e.clientY,
+                };
+              }
+            }
+          }
         }}
-        onPointerUpCapture={() => {
+        onPointerUpCapture={(e) => {
           multiSelectPointerRef.current = false;
+          const press = sourceHandlePressRef.current;
+          sourceHandlePressRef.current = null;
+          if (!press || isVisitor || e.button !== 0) return;
+
+          // A clean click (not a drag) on any output handle enters manual belt routing from that port
+          if (Math.hypot(e.clientX - press.clientX, e.clientY - press.clientY) < 6) {
+            const interaction = useCanvasInteractionStore.getState();
+            if (!interaction.manualBeltDraft) {
+              interaction.startManualBeltDraft(press.nodeId, press.handleId);
+              const flowPos = screenToFlowPosition({
+                x: e.clientX,
+                y: e.clientY,
+              });
+              evaluateManualDraftAtCursor(snapPointToCanvasGrid(flowPos));
+            }
+          }
         }}
-        className={cn('relative flex-1 overflow-hidden bg-base')}
+        className={cn(
+          'relative flex-1 overflow-hidden bg-base',
+          isManualBeltCursor && 'cursor-crosshair',
+        )}
       >
         <CadGridBackdrop />
+        <DragConflictBanner />
 
         <ReactFlow
           key={activeBoardId}
@@ -1165,10 +1445,84 @@ function CanvasStageInner() {
                     return;
                   }
                   const removeChanges = changes.filter((c) => c.type === 'remove');
-                  const otherChanges = changes.filter((c) => c.type !== 'remove');
+                  const rawOtherChanges = changes.filter((c) => c.type !== 'remove');
+
+                  // Enforce 20px CAD grid snapping + coaxial single-portal tunnel drag lock
+                  const currGraph = useGraphStore.getState().graphs[activeBoardId];
+                  const movingPosIds = new Set<string>();
+                  for (const c of rawOtherChanges) {
+                    if (c.type === 'position' && c.position !== undefined) {
+                      movingPosIds.add(c.id);
+                    }
+                  }
+                  const nodeById = currGraph
+                    ? new Map(currGraph.nodes.map((n) => [n.id, n]))
+                    : null;
+
+                  const otherChanges = rawOtherChanges.map((c) => {
+                    if (c.type !== 'position' || !c.position) return c;
+                    const targetNode = nodeById?.get(c.id);
+                    if (
+                      targetNode?.data.buildingId === 'underground_tunnel' &&
+                      targetNode.data.tunnelPairId &&
+                      !movingPosIds.has(targetNode.data.tunnelPairId)
+                    ) {
+                      const partner = nodeById?.get(targetNode.data.tunnelPairId);
+                      if (partner) {
+                        const constrained = constrainSingleTunnelPortalDrag({
+                          rawPos: c.position,
+                          role:
+                            targetNode.data.tunnelRole === 'exit'
+                              ? 'exit'
+                              : 'entry',
+                          partnerPos: partner.position,
+                          rotation: targetNode.data.rotation,
+                        });
+                        return { ...c, position: constrained };
+                      }
+                    }
+                    return {
+                      ...c,
+                      position: snapPointToCanvasGrid(c.position),
+                    };
+                  });
+
                   if (otherChanges.length > 0) {
                     onNodesChange(otherChanges);
                   }
+
+                  // Live drag collision & tunnel-crossing feedback
+                  const activeDraggingIds: string[] = [];
+                  for (const c of otherChanges) {
+                    if (c.type === 'position' && c.dragging) {
+                      activeDraggingIds.push(c.id);
+                    }
+                  }
+                  if (activeDraggingIds.length > 0) {
+                    const updatedGraph =
+                      useGraphStore.getState().graphs[activeBoardId];
+                    if (updatedGraph) {
+                      const check = validateNodesPlacement({
+                        allNodes: updatedGraph.nodes,
+                        allEdges: updatedGraph.edges,
+                        activeNodeIds: new Set(activeDraggingIds),
+                      });
+                      if (!check.ok) {
+                        useCanvasInteractionStore
+                          .getState()
+                          .setDragConflicts(
+                            check.collidingNodeIds,
+                            check.crossingTunnelEdgeIds,
+                            check.reason ?? null,
+                          );
+                      } else {
+                        useCanvasInteractionStore
+                          .getState()
+                          .clearDragConflicts();
+                      }
+                    }
+                  }
+
                   if (removeChanges.length > 0) {
                     demolishNodesWithRefund(removeChanges.map((rem) => rem.id));
                   }
@@ -1200,7 +1554,91 @@ function CanvasStageInner() {
           onSelectionDragStop={isVisitor ? undefined : handleDragLayoutStop}
           onConnect={handleConnect}
           onConnectEnd={handleConnectEnd}
-          onPaneClick={() => {
+          onPaneClick={(event) => {
+            const interaction = useCanvasInteractionStore.getState();
+            if (!isVisitor && interaction.manualBeltDraft) {
+              const draft = interaction.manualBeltDraft;
+              const snapped = snapPointToCanvasGrid(
+                screenToFlowPosition({ x: event.clientX, y: event.clientY }),
+              );
+              const currGraph = useGraphStore.getState().graphs[activeBoardId];
+              const srcNode = currGraph?.nodes.find(
+                (n) => n.id === draft.sourceNodeId,
+              );
+              if (currGraph && srcNode) {
+                const rfInternal = rfStoreApi.getState().nodeLookup.get(srcNode.id);
+                const startHandle = rfInternal
+                  ? resolveHandlePosition(rfInternal, 'source', draft.sourceHandle)
+                  : resolveNodeHandlePositionFromGraph(
+                      srcNode,
+                      'source',
+                      draft.sourceHandle,
+                    );
+                const previewPts = buildManualBeltPreviewPoints({
+                  start: startHandle,
+                  committedWaypoints: draft.waypoints,
+                  cursorSnapped: snapped,
+                  bendFirst: draft.bendFirst,
+                });
+                const hitCheck = checkBeltPolylineHitsBuildings({
+                  points: previewPts,
+                  nodes: currGraph.nodes,
+                  sourceNodeId: srcNode.id,
+                });
+                if (!hitCheck.ok) {
+                  toast.warning('禁止放置拐点：传送带压过建筑卡片', {
+                    description: '按 R 键可切换先横/先竖绕行，或改选空白网格点。',
+                  });
+                  return;
+                }
+                // Lock in the L-bend corner (if present) and clicked grid point cleanly
+                if (draft.waypoints.length === 0) {
+                  const isStartHoriz =
+                    startHandle.position === 'left' ||
+                    startHandle.position === 'right';
+                  if (
+                    (isStartHoriz && draft.bendFirst === 'vh') ||
+                    (!isStartHoriz && draft.bendFirst === 'hv')
+                  ) {
+                    const outStep =
+                      startHandle.position === 'right'
+                        ? 20
+                        : startHandle.position === 'left'
+                          ? -20
+                          : 0;
+                    const outStepY =
+                      startHandle.position === 'bottom'
+                        ? 20
+                        : startHandle.position === 'top'
+                          ? -20
+                          : 0;
+                    const elbow = snapPointToCanvasGrid(
+                      isStartHoriz
+                        ? { x: startHandle.x + outStep, y: snapped.y }
+                        : { x: snapped.x, y: startHandle.y + outStepY },
+                    );
+                    interaction.appendManualBeltWaypoint(elbow);
+                  }
+                  interaction.appendManualBeltWaypoint(snapped);
+                } else {
+                  const lastAnchor = draft.waypoints[draft.waypoints.length - 1];
+                  if (
+                    Math.abs(snapped.x - lastAnchor.x) >= CANVAS_GRID_SIZE &&
+                    Math.abs(snapped.y - lastAnchor.y) >= CANVAS_GRID_SIZE
+                  ) {
+                    const elbow = snapPointToCanvasGrid(
+                      draft.bendFirst === 'hv'
+                        ? { x: snapped.x, y: lastAnchor.y }
+                        : { x: lastAnchor.x, y: snapped.y },
+                    );
+                    interaction.appendManualBeltWaypoint(elbow);
+                  }
+                  interaction.appendManualBeltWaypoint(snapped);
+                }
+                evaluateManualDraftAtCursor(snapped);
+              }
+              return;
+            }
             setSelectedNodeId(null);
             setSelectedEdgeId(null);
             setEdgePopover(null);
@@ -1238,7 +1676,7 @@ function CanvasStageInner() {
           onlyRenderVisibleElements
           connectionLineType={ConnectionLineType.SmoothStep}
           snapToGrid
-          snapGrid={[10, 10]}
+          snapGrid={[CANVAS_GRID_SIZE, CANVAS_GRID_SIZE]}
           minZoom={0.06}
           maxZoom={2.5}
           deleteKeyCode={null}

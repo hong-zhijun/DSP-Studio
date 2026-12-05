@@ -75,6 +75,11 @@ export interface BlueprintInternalNode {
   data: FactoryNodeData;
 }
 
+export interface BeltWaypoint {
+  x: number;
+  y: number;
+}
+
 export interface BlueprintInternalEdge {
   id: string;
   source: string;
@@ -86,6 +91,7 @@ export interface BlueprintInternalEdge {
   sorterCount?: number;
   sorterPaidCost?: MaterialCost;
   isUnderground?: boolean;
+  waypoints?: BeltWaypoint[];
   billedSegments?: number;
   paidCost?: MaterialCost;
 }
@@ -169,6 +175,8 @@ export interface EngineeringEdgeData extends Record<string, unknown> {
   isUnderground?: boolean;
   /** Free vein-to-extractor coupling line */
   isVeinCoupling?: boolean;
+  /** User-defined custom orthogonal corner waypoints (snapped to 20px CAD grid) */
+  waypoints?: BeltWaypoint[];
   /** Billed belt segment units locked at placement time */
   billedSegments?: number;
   /** Exact material cost paid for this belt (100% refunded on demolish) */

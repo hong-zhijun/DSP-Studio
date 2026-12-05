@@ -1,4 +1,19 @@
 import type { Connection, Edge, Node } from '@xyflow/react';
+import {
+  buildBeltEdgeGeometry,
+  resolveNodeHandlePositionFromGraph,
+} from '@/canvas/beltGeometry';
+import {
+  CANVAS_GRID_SIZE,
+  DEFAULT_TUNNEL_SPAN,
+  canPlaceSingleNodeAt,
+  canPlaceTunnelPairAt,
+  checkBeltPolylineHitsBuildings,
+  findNearestFreeGroupOffset,
+  findNearestFreeNodePosition,
+  getRotationUnitVector,
+  snapPointToCanvasGrid,
+} from '@/canvas/layoutCollision';
 import { toast } from '@/components/ui';
 import {
   BELT_SPECS,
@@ -82,6 +97,7 @@ import {
   useRuntimeStore,
 } from '@/stores';
 import type {
+  BeltWaypoint,
   BlueprintInternalEdge,
   BlueprintInternalNode,
   BlueprintModuleSpec,
@@ -150,6 +166,7 @@ export function applyMaterialDelta(
 
 export function tryPlaceUndergroundTunnelPair(
   position?: { x: number; y: number },
+  rotation: NodeRotation = 0,
 ): boolean {
   if (useAuthStore.getState().visitorMode.active) {
     toast.warning('当前处于只读观摩模式', {
@@ -169,12 +186,76 @@ export function tryPlaceUndergroundTunnelPair(
     return false;
   }
 
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId] ?? {
+    nodes: [],
+    edges: [],
+  };
+  const dir = getRotationUnitVector(rotation);
+
+  let entryPos: { x: number; y: number };
+  let exitPos: { x: number; y: number };
+
+  if (position) {
+    entryPos = snapPointToCanvasGrid(position);
+    exitPos = snapPointToCanvasGrid({
+      x: entryPos.x + dir.x * DEFAULT_TUNNEL_SPAN,
+      y: entryPos.y + dir.y * DEFAULT_TUNNEL_SPAN,
+    });
+    const check = canPlaceTunnelPairAt({
+      existingNodes: activeGraph.nodes,
+      existingEdges: activeGraph.edges,
+      entryPos,
+      exitPos,
+      rotation,
+    });
+    if (!check.ok) {
+      toast.warning('禁止放置地下隧道', { description: check.reason });
+      return false;
+    }
+    entryPos = check.entryPos;
+    exitPos = check.exitPos;
+  } else {
+    let found: { entryPos: { x: number; y: number }; exitPos: { x: number; y: number } } | null = null;
+    for (let row = 0; row < 20 && !found; row++) {
+      for (let col = 0; col < 6 && !found; col++) {
+        const candEntry = snapPointToCanvasGrid({
+          x: 400 + col * 280,
+          y: 180 + row * 60,
+        });
+        const candExit = snapPointToCanvasGrid({
+          x: candEntry.x + dir.x * DEFAULT_TUNNEL_SPAN,
+          y: candEntry.y + dir.y * DEFAULT_TUNNEL_SPAN,
+        });
+        const check = canPlaceTunnelPairAt({
+          existingNodes: activeGraph.nodes,
+          existingEdges: activeGraph.edges,
+          entryPos: candEntry,
+          exitPos: candExit,
+          rotation,
+        });
+        if (check.ok) {
+          found = { entryPos: check.entryPos, exitPos: check.exitPos };
+        }
+      }
+    }
+    if (!found) {
+      toast.warning('禁止放置地下隧道', {
+        description: '当前区域无可用空位，请拖到空白网格区域再放置。',
+      });
+      return false;
+    }
+    entryPos = found.entryPos;
+    exitPos = found.exitPos;
+  }
+
   const maxTier = getMaxBeltTier(runtimeGlobal.unlockedTechIds);
   const preferredTier = usePreferencesStore.getState().activeBeltTier;
   const beltTier = Math.min(preferredTier, maxTier) as BeltTier;
 
   const def = BUILDINGS_BY_ID.underground_tunnel;
-  const defaultSpanSegments = computeBeltSegmentsFromLength(300);
+  const spanPx = Math.hypot(exitPos.x - entryPos.x, exitPos.y - entryPos.y);
+  const defaultSpanSegments = computeBeltSegmentsFromLength(spanPx);
   const beltCost = computeBeltBuildCost(beltTier, defaultSpanSegments);
   const totalCost = mergeMaterialCosts(def.buildCost, beltCost);
 
@@ -189,9 +270,15 @@ export function tryPlaceUndergroundTunnelPair(
   applyMaterialDelta(negateMaterialCost(totalCost, 1));
   const { entry } = useGraphStore
     .getState()
-    .addUndergroundTunnelPair(position, beltTier, defaultSpanSegments, beltCost);
+    .addUndergroundTunnelPair(
+      entryPos,
+      beltTier,
+      defaultSpanSegments,
+      beltCost,
+      { exitPosition: exitPos, rotation },
+    );
   toast.success('已成对部署地下隧道', {
-    description: `${entry.data.tunnelCode ?? 'TUN'} · ${BELT_SPECS[beltTier].name}（拖动入/出地口即可跨越挡路产线）`,
+    description: `${entry.data.tunnelCode ?? 'TUN'} · ${BELT_SPECS[beltTier].name}（单拖端点伸缩长度 / 框选双口整体平移）`,
   });
   return true;
 }
@@ -226,6 +313,41 @@ export function tryPlaceBuilding(
   }
 
   const def = BUILDINGS_BY_ID[buildingId];
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId] ?? {
+    nodes: [],
+    edges: [],
+  };
+  const previewData: FactoryNodeData = {
+    buildingId,
+    label: def.name,
+    enabled: true,
+    stackCount: 1,
+  };
+
+  let targetPos: { x: number; y: number };
+  if (position) {
+    const check = canPlaceSingleNodeAt(activeGraph.nodes, previewData, position);
+    if (!check.ok) {
+      toast.warning('禁止放置设施', { description: check.reason });
+      return false;
+    }
+    targetPos = check.snapped;
+  } else {
+    const free = findNearestFreeNodePosition({
+      existingNodes: activeGraph.nodes,
+      data: previewData,
+      preferredPos: { x: 400, y: 140 },
+    });
+    if (!free) {
+      toast.warning('禁止放置设施', {
+        description: '当前画布附近无可用空位，请将建筑拖拽至空白区域。',
+      });
+      return false;
+    }
+    targetPos = free;
+  }
+
   const afford = canAffordMaterialCost(runtimeGlobal.warehouse, def.buildCost, 1);
   if (!afford.ok) {
     toast.warning('背包建材不足', {
@@ -235,14 +357,17 @@ export function tryPlaceBuilding(
   }
 
   applyMaterialDelta(negateMaterialCost(def.buildCost, 1));
-  const node = useGraphStore.getState().addBuildingNode(buildingId, position);
+  const node = useGraphStore.getState().addBuildingNode(buildingId, targetPos);
   toast.success('已部署设施', {
     description: `[${def.code}] ${node.data.label}`,
   });
   return true;
 }
 
-export function tryConnectBelt(connection: Connection): boolean {
+export function tryConnectBelt(
+  connection: Connection,
+  options?: { waypoints?: BeltWaypoint[] },
+): boolean {
   if (useAuthStore.getState().visitorMode.active) {
     toast.warning('只读观摩模式禁止修改传送带');
     return false;
@@ -290,6 +415,45 @@ export function tryConnectBelt(connection: Connection): boolean {
     return true;
   }
 
+  const isUnderground =
+    connection.sourceHandle === 'ug-out' && connection.targetHandle === 'ug-in';
+
+  const snappedWaypoints =
+    !isUnderground && options?.waypoints && options.waypoints.length > 0
+      ? options.waypoints.map((wp) => snapPointToCanvasGrid(wp))
+      : undefined;
+
+  let routedLengthPx: number | null = null;
+  if (!isUnderground && srcNode && tgtNode) {
+    const startHandle = resolveNodeHandlePositionFromGraph(
+      srcNode,
+      'source',
+      connection.sourceHandle,
+    );
+    const endHandle = resolveNodeHandlePositionFromGraph(
+      tgtNode,
+      'target',
+      connection.targetHandle,
+    );
+    const geom = buildBeltEdgeGeometry(startHandle, endHandle, snappedWaypoints);
+    routedLengthPx = geom.totalLen;
+
+    const hitCheck = checkBeltPolylineHitsBuildings({
+      points: geom.points,
+      nodes: activeGraph.nodes,
+      sourceNodeId: srcNode.id,
+      targetNodeId: tgtNode.id,
+    });
+    if (!hitCheck.ok) {
+      toast.warning('禁止铺设：传送带压过建筑卡片', {
+        description:
+          hitCheck.reason ??
+          '请点击输出口手动绕行，或使用地下隧道跨过建筑。',
+      });
+      return false;
+    }
+  }
+
   const runtimeGlobal = useRuntimeStore.getState().global;
   const maxUnlockedTier = getMaxBeltTier(runtimeGlobal.unlockedTechIds);
   const preferredTier = usePreferencesStore.getState().activeBeltTier;
@@ -302,8 +466,6 @@ export function tryConnectBelt(connection: Connection): boolean {
     maxUnlockedSorterTier,
   ) as SorterTier;
 
-  const isUnderground =
-    connection.sourceHandle === 'ug-out' && connection.targetHandle === 'ug-in';
   const sorterEndpoints = countEdgeSorters({
     sourceBuildingId: srcNode?.data.buildingId,
     targetBuildingId: tgtNode?.data.buildingId,
@@ -317,10 +479,11 @@ export function tryConnectBelt(connection: Connection): boolean {
   const sorterCost = computeSorterBuildCost(sorterTier, sorterCount);
 
   const distPx =
-    srcNode && tgtNode
+    routedLengthPx ??
+    (srcNode && tgtNode
       ? Math.abs(tgtNode.position.x - srcNode.position.x) +
         Math.abs(tgtNode.position.y - srcNode.position.y)
-      : 160;
+      : 160);
   const segments = computeBeltSegmentsFromLength(distPx);
   const beltCost = computeBeltBuildCost(beltTier, segments);
   const totalCost = mergeMaterialCosts(beltCost, sorterCost);
@@ -348,6 +511,7 @@ export function tryConnectBelt(connection: Connection): boolean {
     billedSegments: segments,
     paidCost: beltCost,
     isVeinCoupling: false,
+    waypoints: snappedWaypoints,
   });
   if (!res.ok) {
     if (res.reason) toast.warning('传送带连接被拒绝', { description: res.reason });
@@ -355,6 +519,60 @@ export function tryConnectBelt(connection: Connection): boolean {
   }
 
   applyMaterialDelta(negateMaterialCost(totalCost, 1));
+  return true;
+}
+
+export function tryUpdateEdgeWaypoints(
+  edgeId: string,
+  waypoints: BeltWaypoint[] | undefined,
+): boolean {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止修改传送带走线');
+    return false;
+  }
+
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId];
+  const edge = activeGraph?.edges.find((e) => e.id === edgeId);
+  if (!activeGraph || !edge) return false;
+  if (edge.data?.isUnderground || edge.data?.isVeinCoupling) {
+    return false;
+  }
+
+  const srcNode = activeGraph.nodes.find((n) => n.id === edge.source);
+  const tgtNode = activeGraph.nodes.find((n) => n.id === edge.target);
+  if (!srcNode || !tgtNode) return false;
+
+  const snapped =
+    waypoints && waypoints.length > 0
+      ? waypoints.map((wp) => snapPointToCanvasGrid(wp))
+      : undefined;
+
+  const startHandle = resolveNodeHandlePositionFromGraph(
+    srcNode,
+    'source',
+    edge.sourceHandle,
+  );
+  const endHandle = resolveNodeHandlePositionFromGraph(
+    tgtNode,
+    'target',
+    edge.targetHandle,
+  );
+  const geom = buildBeltEdgeGeometry(startHandle, endHandle, snapped);
+  const hitCheck = checkBeltPolylineHitsBuildings({
+    points: geom.points,
+    nodes: activeGraph.nodes,
+    sourceNodeId: srcNode.id,
+    targetNodeId: tgtNode.id,
+  });
+  if (!hitCheck.ok) {
+    toast.warning('禁止放置拐点：传送带压过建筑卡片', {
+      description: hitCheck.reason,
+    });
+    return false;
+  }
+
+  graphState.updateEdgeWaypoints(edgeId, snapped);
   return true;
 }
 
@@ -1120,6 +1338,42 @@ export function tryPlaceBlueprint(
   }
 
   const finalSpec = adapted.spec;
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId] ?? {
+    nodes: [],
+    edges: [],
+  };
+  const previewBpData: FactoryNodeData = {
+    buildingId: 'blueprint_module',
+    label: finalSpec.name,
+    enabled: true,
+    stackCount: 1,
+    blueprint: finalSpec,
+  };
+
+  let targetPos: { x: number; y: number };
+  if (position) {
+    const check = canPlaceSingleNodeAt(activeGraph.nodes, previewBpData, position);
+    if (!check.ok) {
+      toast.warning('禁止放置封装子模块', { description: check.reason });
+      return false;
+    }
+    targetPos = check.snapped;
+  } else {
+    const free = findNearestFreeNodePosition({
+      existingNodes: activeGraph.nodes,
+      data: previewBpData,
+      preferredPos: { x: 420, y: 200 },
+    });
+    if (!free) {
+      toast.warning('禁止放置封装子模块', {
+        description: '当前画布附近无可用空位。',
+      });
+      return false;
+    }
+    targetPos = free;
+  }
+
   const afford = canAffordMaterialCost(
     runtimeGlobal.warehouse,
     finalSpec.buildCost,
@@ -1133,7 +1387,7 @@ export function tryPlaceBlueprint(
   }
 
   applyMaterialDelta(negateMaterialCost(finalSpec.buildCost, 1));
-  const node = useGraphStore.getState().addBlueprintNode(finalSpec, position);
+  const node = useGraphStore.getState().addBlueprintNode(finalSpec, targetPos);
   toast.success('已放置封装子模块', {
     description: `[${finalSpec.code}] ${node.data.label}`,
   });
@@ -1161,16 +1415,51 @@ export function tryDuplicateNode(nodeId: string): boolean {
     return false;
   }
   if (original.data.buildingId === 'underground_tunnel') {
-    return tryPlaceUndergroundTunnelPair({
-      x: original.position.x + 40,
-      y: original.position.y + 80,
+    const partner = original.data.tunnelPairId
+      ? activeGraph.nodes.find((n) => n.id === original.data.tunnelPairId)
+      : undefined;
+    const entryNode =
+      original.data.tunnelRole === 'exit' && partner ? partner : original;
+    const rot = (entryNode.data.rotation ?? 0) as NodeRotation;
+    const dir = getRotationUnitVector(rot);
+    const perpX = dir.x === 0 ? 1 : 0;
+    const perpY = dir.y === 0 ? 1 : 0;
+    for (const step of [2, -2, 3, -3, 4, -4, 6, -6]) {
+      const candEntry = snapPointToCanvasGrid({
+        x: entryNode.position.x + perpX * step * CANVAS_GRID_SIZE,
+        y: entryNode.position.y + perpY * step * CANVAS_GRID_SIZE,
+      });
+      const candExit = snapPointToCanvasGrid({
+        x: candEntry.x + dir.x * DEFAULT_TUNNEL_SPAN,
+        y: candEntry.y + dir.y * DEFAULT_TUNNEL_SPAN,
+      });
+      const check = canPlaceTunnelPairAt({
+        existingNodes: activeGraph.nodes,
+        existingEdges: activeGraph.edges,
+        entryPos: candEntry,
+        exitPos: candExit,
+        rotation: rot,
+      });
+      if (check.ok) {
+        return tryPlaceUndergroundTunnelPair(check.entryPos, rot);
+      }
+    }
+    toast.warning('禁止复制地下隧道', {
+      description: '周围空间不足或会与其他地下隧道交叉。',
     });
+    return false;
   }
   if (original.data.buildingId === 'blueprint_module' && original.data.blueprint) {
-    return tryPlaceBlueprint(original.data.blueprint, {
-      x: original.position.x + 40,
-      y: original.position.y + 40,
+    const freePos = findNearestFreeNodePosition({
+      existingNodes: activeGraph.nodes,
+      data: original.data,
+      preferredPos: original.position,
     });
+    if (!freePos) {
+      toast.warning('周围空间不足，无法复制蓝图模块');
+      return false;
+    }
+    return tryPlaceBlueprint(original.data.blueprint, freePos);
   }
 
   const runtimeGlobal = useRuntimeStore.getState().global;
@@ -1187,6 +1476,16 @@ export function tryDuplicateNode(nodeId: string): boolean {
     ...original.data,
     stackCount: techCheck.clampedStack,
   };
+  const freePos = findNearestFreeNodePosition({
+    existingNodes: activeGraph.nodes,
+    data: effectiveData,
+    preferredPos: original.position,
+  });
+  if (!freePos) {
+    toast.warning('禁止复制：周围无可用空位');
+    return false;
+  }
+
   const cost = computeNodeTotalBuildCost(effectiveData);
   const afford = canAffordMaterialCost(runtimeGlobal.warehouse, cost, 1);
   if (!afford.ok) {
@@ -1196,7 +1495,7 @@ export function tryDuplicateNode(nodeId: string): boolean {
     return false;
   }
 
-  const clone = graphState.duplicateNode(nodeId);
+  const clone = graphState.duplicateNode(nodeId, freePos);
   if (clone) {
     if (clone.data.stackCount !== techCheck.clampedStack) {
       useGraphStore
@@ -1509,6 +1808,27 @@ export function tryPasteCopiedNodes(): boolean {
     ),
   );
 
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId] ?? {
+    nodes: [],
+    edges: [],
+  };
+  const preferredOffset = {
+    x: 40 * (graphClipboard.pasteCount + 1),
+    y: 40 * (graphClipboard.pasteCount + 1),
+  };
+  const freeOffset = findNearestFreeGroupOffset({
+    existingNodes: activeGraph.nodes,
+    existingEdges: activeGraph.edges,
+    groupNodes: normalizedNodes,
+    groupEdges: normalizedEdges,
+    preferredOffset,
+  });
+  if (!freeOffset) {
+    toast.warning('禁止粘贴：周围无可用空位或会与现有隧道交叉');
+    return false;
+  }
+
   const afford = canAffordMaterialCost(runtimeGlobal.warehouse, totalCost, 1);
   if (!afford.ok) {
     toast.warning('背包建材不足，无法粘贴', {
@@ -1518,14 +1838,10 @@ export function tryPasteCopiedNodes(): boolean {
   }
 
   graphClipboard.pasteCount += 1;
-  const offset = {
-    x: 40 * graphClipboard.pasteCount,
-    y: 40 * graphClipboard.pasteCount,
-  };
 
   const result = useGraphStore
     .getState()
-    .pasteNodesAndEdges(normalizedNodes, normalizedEdges, offset);
+    .pasteNodesAndEdges(normalizedNodes, normalizedEdges, freeOffset);
   applyMaterialDelta(negateMaterialCost(totalCost, 1));
 
   toast.success('已粘贴节点', {
@@ -2942,13 +3258,23 @@ export function tryBatchRotateNodes(
   if (!activeGraph || nodeIds.length === 0) return 0;
 
   const targetSet = new Set(nodeIds);
-  const validIds = activeGraph.nodes
-    .filter((n) => targetSet.has(n.id))
-    .map((n) => n.id);
+  const validNodes = activeGraph.nodes.filter((n) => targetSet.has(n.id));
+  const validIds = validNodes.map((n) => n.id);
   if (validIds.length === 0) return 0;
 
-  graphState.pushHistorySnapshot();
-  return graphState.batchRotateNodes(validIds, stepClockwise);
+  const preSnap = graphState.captureLayoutSnapshot();
+  const rotatedCount = graphState.batchRotateNodes(validIds, stepClockwise);
+  if (rotatedCount > 0 && preSnap) {
+    graphState.pushLayoutSnapshot(preSnap);
+  } else if (
+    rotatedCount === 0 &&
+    validNodes.some((n) => n.data.buildingId === 'underground_tunnel')
+  ) {
+    toast.warning('无法旋转地下隧道', {
+      description: '旋转后的隧道位置会与其他建筑重叠或与其他地下隧道交叉。',
+    });
+  }
+  return rotatedCount;
 }
 
 export function demolishBoardWithRefund(boardId: string): boolean {

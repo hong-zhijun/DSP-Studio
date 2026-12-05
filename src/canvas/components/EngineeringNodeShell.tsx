@@ -173,6 +173,8 @@ export interface EngineeringNodeShellProps {
   showBufferBar?: boolean;
   /** Selected visual state (teal border + soft outer halo) */
   selected?: boolean;
+  /** Drag-collision conflict state (red alert ring & border) */
+  conflicting?: boolean;
   /** Disabled / halted dimming state */
   disabled?: boolean;
   /** Fixed terrain/base anchor that cannot be dragged on canvas */
@@ -204,6 +206,7 @@ export function EngineeringNodeShell({
   bufferRatio,
   showBufferBar = true,
   selected = false,
+  conflicting = false,
   disabled = false,
   locked = false,
   maxSidePorts = 1,
@@ -219,11 +222,13 @@ export function EngineeringNodeShell({
         ? 'min-h-[124px]'
         : undefined;
   const stripeTone: SemanticTone =
-    faultTone === 'red'
+    conflicting
       ? 'red'
-      : faultTone === 'orange'
-        ? 'orange'
-        : accentTone;
+      : faultTone === 'red'
+        ? 'red'
+        : faultTone === 'orange'
+          ? 'orange'
+          : accentTone;
 
   return (
     <div
@@ -233,13 +238,15 @@ export function EngineeringNodeShell({
         minHeightClass,
         LEFT_ACCENT_BORDER_CLASS[stripeTone],
         locked && 'cursor-default',
-        selected
-          ? 'border-teal shadow-node-selected'
-          : faultTone === 'red'
-            ? 'border-danger'
-            : faultTone === 'orange'
-              ? 'border-amber'
-              : 'border-strong hover:border-teal/70',
+        conflicting
+          ? 'border-danger ring-2 ring-danger/55'
+          : selected
+            ? 'border-teal shadow-node-selected'
+            : faultTone === 'red'
+              ? 'border-danger'
+              : faultTone === 'orange'
+                ? 'border-amber'
+                : 'border-strong hover:border-teal/70',
         disabled && 'opacity-70',
         className,
       )}

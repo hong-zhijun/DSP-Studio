@@ -11,6 +11,16 @@ import {
 } from '@xyflow/react';
 import { create } from 'zustand';
 import {
+  DEFAULT_TUNNEL_SPAN,
+  MIN_TUNNEL_SPAN,
+  computeConvertedTunnelPlacement,
+  findNearestFreeNodePosition,
+  getRotationUnitVector,
+  snapPointToCanvasGrid,
+  snapToCanvasGrid,
+  validateNodesPlacement,
+} from '@/canvas/layoutCollision';
+import {
   computeBeltBuildCost,
   type BeltTier,
 } from '@/data/belts';
@@ -52,6 +62,7 @@ import type {
   WorkspaceSavePayload,
 } from '@/services/persistence';
 import type {
+  BeltWaypoint,
   BlueprintInternalEdge,
   BlueprintInternalNode,
   BlueprintModuleSpec,
@@ -353,6 +364,7 @@ export interface ConnectBeltOptions {
   paidCost?: MaterialCost;
   isVeinCoupling?: boolean;
   isUnderground?: boolean;
+  waypoints?: BeltWaypoint[];
 }
 
 export interface MergeOntoEdgeParams {
@@ -395,6 +407,7 @@ export interface GraphState {
   captureLayoutSnapshot: (boardId?: string) => GraphHistorySnapshot | null;
   pushLayoutSnapshot: (snapshot: GraphHistorySnapshot, boardId?: string) => void;
   pushHistorySnapshot: (boardId?: string) => void;
+  restoreLayoutSnapshot: (snapshot: GraphHistorySnapshot, boardId?: string) => void;
   peekUndoSnapshot: () => GraphHistorySnapshot | null;
   peekRedoSnapshot: () => GraphHistorySnapshot | null;
   commitUndo: () => boolean;
@@ -411,6 +424,7 @@ export interface GraphState {
 
   // Selection actions
   setSelectedNodeId: (nodeId: string | null) => void;
+  selectNodeIds: (nodeIds: readonly string[]) => void;
   toggleNodeSelection: (nodeId: string) => void;
   setSelectedEdgeId: (edgeId: string | null) => void;
 
@@ -424,6 +438,10 @@ export interface GraphState {
     beltTier: BeltTier,
     billedSegments: number,
     undergroundPaidCost: MaterialCost,
+    options?: {
+      exitPosition?: { x: number; y: number };
+      rotation?: NodeRotation;
+    },
   ) => {
     entry: Node<FactoryNodeData>;
     exit: Node<FactoryNodeData>;
@@ -439,7 +457,10 @@ export interface GraphState {
     blueprint: BlueprintModuleSpec,
     position?: { x: number; y: number },
   ) => Node<FactoryNodeData>;
-  duplicateNode: (nodeId: string) => Node<FactoryNodeData> | null;
+  duplicateNode: (
+    nodeId: string,
+    positionOverride?: { x: number; y: number },
+  ) => Node<FactoryNodeData> | null;
   pasteNodesAndEdges: (
     nodes: readonly Node<FactoryNodeData>[],
     edges: readonly Edge<EngineeringEdgeData>[],
@@ -470,6 +491,10 @@ export interface GraphState {
     edgeId: string,
     beltTier: BeltTier,
     nextPaidCost?: MaterialCost,
+  ) => void;
+  updateEdgeWaypoints: (
+    edgeId: string,
+    waypoints: BeltWaypoint[] | undefined,
   ) => void;
   batchUpdateEdgeBeltTiers: (
     updates: ReadonlyArray<{
@@ -517,6 +542,24 @@ export interface GraphState {
     payload: WorkspaceSavePayload,
     meta?: { createdAt?: number; updatedAt?: number },
   ) => void;
+}
+
+function normalizeBoardNodeTypes(graph: BoardGraphState): BoardGraphState {
+  let changed = false;
+  const nextNodes = graph.nodes.map((n) => {
+    const desiredType =
+      n.data.buildingId === 'belt_junction'
+        ? 'beltJunction'
+        : n.data.buildingId === 'underground_tunnel'
+          ? 'tunnelPortal'
+          : 'factoryNode';
+    if (n.type !== desiredType) {
+      changed = true;
+      return { ...n, type: desiredType };
+    }
+    return n;
+  });
+  return changed ? { ...graph, nodes: nextNodes } : graph;
 }
 
 const initial = createStarterPlanetWorkspace();
@@ -570,7 +613,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const state = get();
     const targetGraph = state.graphs[boardId];
     if (!targetGraph) return;
-    const normalized = normalizeTerrainBoardGraph(targetGraph);
+    const normalized = normalizeBoardNodeTypes(normalizeTerrainBoardGraph(targetGraph));
     set((s) => ({
       activeBoardId: boardId,
       selectedNodeId: null,
@@ -696,6 +739,23 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const snap = state.captureLayoutSnapshot(boardIdArg);
     if (!snap) return;
     state.pushLayoutSnapshot(snap, boardIdArg);
+  },
+
+  restoreLayoutSnapshot: (snapshot, boardIdArg) => {
+    const state = get();
+    const boardId = boardIdArg ?? state.activeBoardId;
+    const current = state.graphs[boardId];
+    if (!current) return;
+    const restoredNodes = applyLayoutSnapshotToNodes(current.nodes, snapshot);
+    set((s) => ({
+      graphs: {
+        ...s.graphs,
+        [boardId]: {
+          ...current,
+          nodes: restoredNodes,
+        },
+      },
+    }));
   },
 
   peekUndoSnapshot: () => {
@@ -1010,6 +1070,16 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           undefined,
         isVeinCoupling,
         ...(isUnderground ? { isUnderground: true } : {}),
+        ...(!isVeinCoupling &&
+        !isUnderground &&
+        options?.waypoints &&
+        options.waypoints.length > 0
+          ? {
+              waypoints: options.waypoints.map((wp) =>
+                snapPointToCanvasGrid(wp),
+              ),
+            }
+          : {}),
         billedSegments: isVeinCoupling ? 0 : (options?.billedSegments ?? 1),
         paidCost: isVeinCoupling ? {} : (options?.paidCost ?? {}),
       },
@@ -1100,6 +1170,31 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     }));
   },
 
+  selectNodeIds: (nodeIds) => {
+    const state = get();
+    const boardId = state.activeBoardId;
+    const current = state.graphs[boardId];
+    if (!current) return;
+    const idSet = new Set(nodeIds);
+    const nextNodes = current.nodes.map((n) => ({
+      ...n,
+      selected: idSet.has(n.id),
+    }));
+    const firstSelected = nextNodes.find((n) => n.selected)?.id ?? null;
+    set((s) => ({
+      selectedNodeId: firstSelected,
+      selectedEdgeId: null,
+      graphs: {
+        ...s.graphs,
+        [boardId]: {
+          ...current,
+          nodes: nextNodes,
+          edges: current.edges.map((e) => ({ ...e, selected: false })),
+        },
+      },
+    }));
+  },
+
   toggleNodeSelection: (nodeId) => {
     const state = get();
     const boardId = state.activeBoardId;
@@ -1157,9 +1252,22 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       current.nodes.filter((n) => n.data.buildingId === buildingId).length + 1,
     ).padStart(2, '0');
 
-    const pos = position ?? findFreeBuildSlot(current.nodes, 400, 140);
-
     const defaultRecipe = getDefaultRecipeForBuilding(buildingId);
+    const previewData: FactoryNodeData = {
+      buildingId,
+      label: `${def.name} #${seq}`,
+      enabled: true,
+      stackCount: 1,
+      ...(defaultRecipe ? { recipeId: defaultRecipe } : {}),
+    };
+
+    const pos = position
+      ? snapPointToCanvasGrid(position)
+      : (findNearestFreeNodePosition({
+          existingNodes: current.nodes,
+          data: previewData,
+          preferredPos: { x: 400, y: 140 },
+        }) ?? snapPointToCanvasGrid(findFreeBuildSlot(current.nodes, 400, 140)));
 
     const newNode: Node<FactoryNodeData> = {
       id: nextId('node'),
@@ -1247,6 +1355,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     beltTier,
     billedSegments,
     undergroundPaidCost,
+    options,
   ) => {
     const state = get();
     const boardId = state.activeBoardId;
@@ -1260,22 +1369,32 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const seqNum = String(existingEntries + 1).padStart(2, '0');
     const tunnelCode = `T${seqNum}`;
 
-    const entryPos = position ?? findFreeBuildSlot(current.nodes, 400, 180);
-    const exitPos = { x: Math.round(entryPos.x + 300), y: Math.round(entryPos.y) };
+    const rotation: NodeRotation = options?.rotation ?? 0;
+    const dir = getRotationUnitVector(rotation);
+    const entryPos = snapPointToCanvasGrid(
+      position ?? findFreeBuildSlot(current.nodes, 400, 180),
+    );
+    const exitPos = snapPointToCanvasGrid(
+      options?.exitPosition ?? {
+        x: entryPos.x + dir.x * DEFAULT_TUNNEL_SPAN,
+        y: entryPos.y + dir.y * DEFAULT_TUNNEL_SPAN,
+      },
+    );
 
     const entryId = nextId('tun-in');
     const exitId = nextId('tun-out');
 
     const entry: Node<FactoryNodeData> = {
       id: entryId,
-      type: 'factoryNode',
-      position: { x: Math.round(entryPos.x), y: Math.round(entryPos.y) },
+      type: 'tunnelPortal',
+      position: entryPos,
       selected: true,
       data: {
         buildingId: 'underground_tunnel',
         label: `隧道 ${tunnelCode} 入地`,
         enabled: true,
         stackCount: 1,
+        rotation,
         tunnelRole: 'entry',
         tunnelPairId: exitId,
         tunnelCode,
@@ -1284,7 +1403,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
 
     const exit: Node<FactoryNodeData> = {
       id: exitId,
-      type: 'factoryNode',
+      type: 'tunnelPortal',
       position: exitPos,
       selected: false,
       data: {
@@ -1292,6 +1411,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         label: `隧道 ${tunnelCode} 出地`,
         enabled: true,
         stackCount: 1,
+        rotation,
         tunnelRole: 'exit',
         tunnelPairId: entryId,
         tunnelCode,
@@ -1360,6 +1480,16 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       return { ok: false, reason: '传送带端点节点缺失。' };
     }
 
+    const placement = computeConvertedTunnelPlacement({
+      srcNode,
+      tgtNode,
+      existingNodes: current.nodes,
+      existingEdges: current.edges,
+    });
+    if (!placement.ok) {
+      return { ok: false, reason: placement.reason };
+    }
+
     const existingEntries = current.nodes.filter(
       (n) =>
         n.data.buildingId === 'underground_tunnel' &&
@@ -1368,31 +1498,21 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const seqNum = String(existingEntries + 1).padStart(2, '0');
     const tunnelCode = `T${seqNum}`;
 
-    const dx = tgtNode.position.x - srcNode.position.x;
-    const dy = tgtNode.position.y - srcNode.position.y;
-    const entryPos = {
-      x: Math.round(srcNode.position.x + dx * 0.28),
-      y: Math.round(srcNode.position.y + dy * 0.28),
-    };
-    const exitPos = {
-      x: Math.round(srcNode.position.x + dx * 0.72),
-      y: Math.round(srcNode.position.y + dy * 0.72),
-    };
-
     const entryId = nextId('tun-in');
     const exitId = nextId('tun-out');
     const beltTier = edge.data?.beltTier ?? 1;
 
     const entry: Node<FactoryNodeData> = {
       id: entryId,
-      type: 'factoryNode',
-      position: entryPos,
+      type: 'tunnelPortal',
+      position: placement.entryPos,
       selected: false,
       data: {
         buildingId: 'underground_tunnel',
         label: `隧道 ${tunnelCode} 入地`,
         enabled: true,
         stackCount: 1,
+        rotation: placement.rotation,
         tunnelRole: 'entry',
         tunnelPairId: exitId,
         tunnelCode,
@@ -1401,14 +1521,15 @@ export const useGraphStore = create<GraphState>((set, get) => ({
 
     const exit: Node<FactoryNodeData> = {
       id: exitId,
-      type: 'factoryNode',
-      position: exitPos,
+      type: 'tunnelPortal',
+      position: placement.exitPos,
       selected: false,
       data: {
         buildingId: 'underground_tunnel',
         label: `隧道 ${tunnelCode} 出地`,
         enabled: true,
         stackCount: 1,
+        rotation: placement.rotation,
         tunnelRole: 'exit',
         tunnelPairId: entryId,
         tunnelCode,
@@ -1572,10 +1693,10 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const junctionNode: Node<FactoryNodeData> = {
       id: junctionId,
       type: 'beltJunction',
-      position: {
-        x: Math.round(params.dropPoint.x - 10),
-        y: Math.round(params.dropPoint.y - 10),
-      },
+      position: snapPointToCanvasGrid({
+        x: params.dropPoint.x - 10,
+        y: params.dropPoint.y - 10,
+      }),
       selected: false,
       data: {
         buildingId: 'belt_junction',
@@ -1700,20 +1821,27 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const state = get();
     const boardId = state.activeBoardId;
     const current = state.graphs[boardId] ?? { nodes: [], edges: [] };
-    const pos = position ?? findFreeBuildSlot(current.nodes, 420, 200);
+    const previewData: FactoryNodeData = {
+      buildingId: 'blueprint_module',
+      label: blueprint.name,
+      enabled: true,
+      stackCount: 1,
+      blueprint: structuredClone(blueprint),
+    };
+    const pos = position
+      ? snapPointToCanvasGrid(position)
+      : (findNearestFreeNodePosition({
+          existingNodes: current.nodes,
+          data: previewData,
+          preferredPos: { x: 420, y: 200 },
+        }) ?? snapPointToCanvasGrid(findFreeBuildSlot(current.nodes, 420, 200)));
 
     const newNode: Node<FactoryNodeData> = {
       id: nextId('bp'),
       type: 'factoryNode',
       position: pos,
       selected: true,
-      data: {
-        buildingId: 'blueprint_module',
-        label: blueprint.name,
-        enabled: true,
-        stackCount: 1,
-        blueprint: structuredClone(blueprint),
-      },
+      data: previewData,
     };
 
     set((s) => ({
@@ -1736,7 +1864,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     return newNode;
   },
 
-  duplicateNode: (nodeId) => {
+  duplicateNode: (nodeId, positionOverride) => {
     const state = get();
     const boardId = state.activeBoardId;
     const current = state.graphs[boardId];
@@ -1768,13 +1896,19 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       }
     }
 
+    const nextPos = positionOverride
+      ? snapPointToCanvasGrid(positionOverride)
+      : findNearestFreeNodePosition({
+          existingNodes: current.nodes,
+          data: clonedData,
+          preferredPos: original.position,
+        });
+    if (!nextPos) return null;
+
     const clone: Node<FactoryNodeData> = {
       ...original,
       id: nextId('node'),
-      position: {
-        x: original.position.x + 40,
-        y: original.position.y + 40,
-      },
+      position: nextPos,
       selected: true,
       data: {
         ...clonedData,
@@ -1878,10 +2012,16 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       return {
         ...n,
         id: freshId,
-        position: {
-          x: Math.round(n.position.x + offset.x),
-          y: Math.round(n.position.y + offset.y),
-        },
+        type:
+          data.buildingId === 'belt_junction'
+            ? 'beltJunction'
+            : data.buildingId === 'underground_tunnel'
+              ? 'tunnelPortal'
+              : 'factoryNode',
+        position: snapPointToCanvasGrid({
+          x: n.position.x + offset.x,
+          y: n.position.y + offset.y,
+        }),
         selected: true,
         data,
       };
@@ -1898,6 +2038,11 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         if (nextCode) {
           edgeData.label = `地下 ${nextCode}`;
         }
+      }
+      if (edgeData.waypoints && edgeData.waypoints.length > 0) {
+        edgeData.waypoints = edgeData.waypoints.map((wp) =>
+          snapPointToCanvasGrid({ x: wp.x + offset.x, y: wp.y + offset.y }),
+        );
       }
       pastedEdges.push({
         ...e,
@@ -2554,6 +2699,39 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     }));
   },
 
+  updateEdgeWaypoints: (edgeId, waypoints) => {
+    const state = get();
+    const boardId = state.activeBoardId;
+    const current = state.graphs[boardId];
+    if (!current) return;
+
+    const normalized =
+      waypoints && waypoints.length > 0
+        ? waypoints.map((wp) => snapPointToCanvasGrid(wp))
+        : undefined;
+
+    set((s) => ({
+      graphs: {
+        ...s.graphs,
+        [boardId]: {
+          ...current,
+          edges: current.edges.map((e) => {
+            if (e.id !== edgeId) return e;
+            const prevData = e.data ?? { beltTier: 1 as BeltTier };
+            const nextData: EngineeringEdgeData = { ...prevData };
+            if (normalized) {
+              nextData.waypoints = normalized;
+            } else {
+              delete nextData.waypoints;
+            }
+            return { ...e, data: nextData };
+          }),
+        },
+      },
+      revision: s.revision + 1,
+    }));
+  },
+
   batchUpdateEdgeBeltTiers: (updates) => {
     const state = get();
     const boardId = state.activeBoardId;
@@ -2678,10 +2856,91 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     if (!current || nodeIds.length === 0) return 0;
 
     const targetSet = new Set(nodeIds);
+    const nodeById = new Map(current.nodes.map((n) => [n.id, n]));
+
+    // Expand tunnel selections to full pairs and compute cohesive 90deg rotated pair geometry
+    const handledTunnelPairs = new Set<string>();
+    const tunnelOverrides = new Map<
+      string,
+      { position: { x: number; y: number }; rotation: NodeRotation }
+    >();
+
+    for (const n of current.nodes) {
+      if (!targetSet.has(n.id)) continue;
+      if (n.data.buildingId !== 'underground_tunnel') continue;
+      const partnerId = n.data.tunnelPairId;
+      const partner = partnerId ? nodeById.get(partnerId) : undefined;
+      if (!partner) continue;
+
+      const entry = n.data.tunnelRole === 'exit' ? partner : n;
+      const exit = n.data.tunnelRole === 'exit' ? n : partner;
+      const pairKey = `${entry.id}|${exit.id}`;
+      if (handledTunnelPairs.has(pairKey)) continue;
+      handledTunnelPairs.add(pairKey);
+
+      const prevRot = (entry.data.rotation ?? 0) as NodeRotation;
+      const nextRot = ((prevRot + (stepClockwise ? 90 : 270)) %
+        360) as NodeRotation;
+      const span = Math.max(
+        MIN_TUNNEL_SPAN,
+        snapToCanvasGrid(
+          Math.hypot(
+            exit.position.x - entry.position.x,
+            exit.position.y - entry.position.y,
+          ),
+        ),
+      );
+      const nextDir = getRotationUnitVector(nextRot);
+      const nextEntryPos = snapPointToCanvasGrid(entry.position);
+      const nextExitPos = snapPointToCanvasGrid({
+        x: nextEntryPos.x + nextDir.x * span,
+        y: nextEntryPos.y + nextDir.y * span,
+      });
+
+      const posOverrides = new Map<string, { x: number; y: number }>([
+        [entry.id, nextEntryPos],
+        [exit.id, nextExitPos],
+      ]);
+      const validation = validateNodesPlacement({
+        allNodes: current.nodes,
+        allEdges: current.edges,
+        activeNodeIds: new Set([entry.id, exit.id]),
+        positionOverrides: posOverrides,
+      });
+      if (!validation.ok) {
+        continue;
+      }
+
+      tunnelOverrides.set(entry.id, {
+        position: nextEntryPos,
+        rotation: nextRot,
+      });
+      tunnelOverrides.set(exit.id, {
+        position: nextExitPos,
+        rotation: nextRot,
+      });
+    }
+
     let rotatedCount = 0;
 
     const nextNodes = current.nodes.map((n) => {
+      const tunOverride = tunnelOverrides.get(n.id);
+      if (tunOverride) {
+        rotatedCount += 1;
+        return {
+          ...n,
+          position: tunOverride.position,
+          data: {
+            ...n.data,
+            rotation: tunOverride.rotation,
+          },
+        };
+      }
       if (!targetSet.has(n.id)) return n;
+      if (n.data.buildingId === 'underground_tunnel') {
+        // Tunnel rotation was rejected due to collision/crossing
+        return n;
+      }
       const prevRot = (n.data.rotation ?? 0) as NodeRotation;
       const nextRot = ((prevRot + (stepClockwise ? 90 : 270)) %
         360) as NodeRotation;
@@ -2813,6 +3072,14 @@ export const useGraphStore = create<GraphState>((set, get) => ({
             ? { sorterPaidCost: structuredClone(edge.data.sorterPaidCost) }
             : {}),
           ...(edge.data?.isUnderground ? { isUnderground: true } : {}),
+          ...(edge.data?.waypoints && edge.data.waypoints.length > 0
+            ? {
+                waypoints: edge.data.waypoints.map((wp) => ({
+                  x: Math.round(wp.x - minX),
+                  y: Math.round(wp.y - minY),
+                })),
+              }
+            : {}),
           billedSegments,
           paidCost,
         });
@@ -3050,11 +3317,13 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         type:
           data.buildingId === 'belt_junction'
             ? 'beltJunction'
-            : 'factoryNode',
-        position: {
-          x: Math.round(bpNode.position.x + inner.position.x),
-          y: Math.round(bpNode.position.y + inner.position.y),
-        },
+            : data.buildingId === 'underground_tunnel'
+              ? 'tunnelPortal'
+              : 'factoryNode',
+        position: snapPointToCanvasGrid({
+          x: bpNode.position.x + inner.position.x,
+          y: bpNode.position.y + inner.position.y,
+        }),
         selected: true,
         data,
       };
@@ -3099,6 +3368,16 @@ export const useGraphStore = create<GraphState>((set, get) => ({
               ? {
                   isUnderground: true,
                   ...(ugCode ? { label: `地下 ${ugCode}` } : {}),
+                }
+              : {}),
+            ...(ie.waypoints && ie.waypoints.length > 0
+              ? {
+                  waypoints: ie.waypoints.map((wp) =>
+                    snapPointToCanvasGrid({
+                      x: bpNode.position.x + wp.x,
+                      y: bpNode.position.y + wp.y,
+                    }),
+                  ),
                 }
               : {}),
             billedSegments,
@@ -3309,7 +3588,9 @@ export const useGraphStore = create<GraphState>((set, get) => ({
   hydrateFromSave: (payload, meta) => {
     const normalizedGraphs: Record<string, BoardGraphState> = {};
     for (const [bId, graph] of Object.entries(payload.graphs)) {
-      normalizedGraphs[bId] = normalizeTerrainBoardGraph(graph);
+      normalizedGraphs[bId] = normalizeBoardNodeTypes(
+        normalizeTerrainBoardGraph(graph),
+      );
     }
 
     const firstBoardId = payload.boards[0]?.id ?? '';

@@ -1,0 +1,428 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  CANVAS_GRID_SIZE,
+  checkBeltPolylineHitsBuildings,
+  constrainSingleTunnelPortalDrag,
+  isTunnelPairAligned,
+  segmentsCrossOrOverlap,
+  validateNodesPlacement,
+} from '@/canvas/layoutCollision';
+import {
+  buildBeltEdgeGeometry,
+  resolveNodeHandlePositionFromGraph,
+} from '@/canvas/beltGeometry';
+import { TECH_TREE_LIST, type TechId } from '@/data/techTree';
+import type { ItemId } from '@/data/items';
+import {
+  tryBatchRotateNodes,
+  tryConnectBelt,
+  tryConvertEdgeToTunnel,
+  tryCopySelectedNodes,
+  tryDuplicateNode,
+  tryPasteCopiedNodes,
+  tryPlaceBuilding,
+  tryPlaceUndergroundTunnelPair,
+  tryUpdateEdgeWaypoints,
+} from '@/services/factoryActions';
+import { useAuthStore } from '@/stores/useAuthStore';
+import { useGraphStore } from '@/stores/useGraphStore';
+import { useRuntimeStore } from '@/stores/useRuntimeStore';
+
+vi.mock('@/components/ui', () => ({
+  toast: {
+    success: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn(),
+    error: vi.fn(),
+  },
+}));
+
+const ALL_TECH_IDS: TechId[] = TECH_TREE_LIST.map((t) => t.id);
+
+function makeRichWarehouse(amount = 500): Partial<Record<ItemId, number>> {
+  return {
+    iron_ingot: amount,
+    copper_ingot: amount,
+    stone_brick: amount,
+    glass: amount,
+    steel: amount,
+    gear: amount,
+    magnetic_coil: amount,
+    circuit_board: amount,
+    electric_motor: amount,
+  };
+}
+
+describe('Canvas Collision, 20px Grid Snapping & Compact Underground Tunnels', () => {
+  beforeEach(() => {
+    useAuthStore.setState({
+      visitorMode: {
+        active: false,
+        ownerUsername: null,
+        ownerCreatedAt: null,
+        snapshotUpdatedAt: null,
+        ownBackup: null,
+      },
+    });
+    useGraphStore.getState().resetStarterPlanet();
+    const prev = useRuntimeStore.getState();
+    useRuntimeStore.setState({
+      ...prev,
+      nodesById: {},
+      global: {
+        ...prev.global,
+        warehouse: makeRichWarehouse(500),
+        unlockedTechIds: [...ALL_TECH_IDS],
+      },
+    });
+  });
+
+  it('snaps placed buildings to 20px CAD grid and strictly rejects overlapping placements without spending materials', () => {
+    const boardId = useGraphStore.getState().activeBoardId;
+    const terrainNode = useGraphStore
+      .getState()
+      .graphs[boardId].nodes.find(
+        (n) => n.data.buildingId === 'ore_vein' || n.data.buildingId === 'landing_pod',
+      )!;
+
+    // Placing on top of fixed terrain must be rejected without spending materials
+    const whBeforeTerrain = { ...useRuntimeStore.getState().global.warehouse };
+    expect(tryPlaceBuilding('arc_smelter', { ...terrainNode.position })).toBe(false);
+    expect(useRuntimeStore.getState().global.warehouse).toEqual(whBeforeTerrain);
+
+    // Placing in open plains snaps to 20px grid
+    expect(tryPlaceBuilding('arc_smelter', { x: 2007, y: 2013 })).toBe(true);
+
+    const smelter = useGraphStore
+      .getState()
+      .graphs[boardId].nodes.find((n) => n.data.buildingId === 'arc_smelter')!;
+    expect(smelter.position.x % CANVAS_GRID_SIZE).toBe(0);
+    expect(smelter.position.y % CANVAS_GRID_SIZE).toBe(0);
+    expect(smelter.position).toEqual({ x: 2000, y: 2020 });
+
+    const warehouseBefore = { ...useRuntimeStore.getState().global.warehouse };
+
+    // Attempting to place another building overlapping smelter must be rejected
+    expect(tryPlaceBuilding('assembler_mk1', { x: 2060, y: 2040 })).toBe(false);
+    expect(useRuntimeStore.getState().global.warehouse).toEqual(warehouseBefore);
+
+    // Placing outside clearance succeeds
+    expect(tryPlaceBuilding('assembler_mk1', { x: 2300, y: 2020 })).toBe(true);
+  });
+
+  it('creates compact tunnelPortal nodes aligned to 20px grid and strictly forbids crossing underground tunnels', () => {
+    const boardId = useGraphStore.getState().activeBoardId;
+
+    // Place horizontal tunnel T01 at y=300, x=1200..1440
+    expect(tryPlaceUndergroundTunnelPair({ x: 1203, y: 297 }, 0)).toBe(true);
+    let graph = useGraphStore.getState().graphs[boardId];
+    const t1Entry = graph.nodes.find(
+      (n) => n.data.buildingId === 'underground_tunnel' && n.data.tunnelRole === 'entry',
+    )!;
+    const t1Exit = graph.nodes.find(
+      (n) => n.data.buildingId === 'underground_tunnel' && n.data.tunnelRole === 'exit',
+    )!;
+
+    expect(t1Entry.type).toBe('tunnelPortal');
+    expect(t1Exit.type).toBe('tunnelPortal');
+    expect(t1Entry.position).toEqual({ x: 1200, y: 300 });
+    expect(t1Exit.position).toEqual({ x: 1440, y: 300 });
+    expect(isTunnelPairAligned(t1Entry.position, t1Exit.position, 0)).toBe(true);
+
+    const warehouseBefore = { ...useRuntimeStore.getState().global.warehouse };
+
+    // Vertical tunnel T02 crossing T01 at x=1320, y=200..440 must be strictly rejected
+    expect(tryPlaceUndergroundTunnelPair({ x: 1320, y: 200 }, 90)).toBe(false);
+    expect(useRuntimeStore.getState().global.warehouse).toEqual(warehouseBefore);
+
+    // Collinear overlapping horizontal tunnel at y=300, x=1300..1540 must be rejected
+    expect(tryPlaceUndergroundTunnelPair({ x: 1300, y: 300 }, 0)).toBe(false);
+    expect(useRuntimeStore.getState().global.warehouse).toEqual(warehouseBefore);
+
+    // Parallel non-overlapping tunnel one lane below (y=340) succeeds
+    expect(tryPlaceUndergroundTunnelPair({ x: 1200, y: 340 }, 0)).toBe(true);
+  });
+
+  it('constrains single-portal drag strictly along coaxial tunnel line and rotates tunnel pair cohesively', () => {
+    // Dragging exit portal off-axis must lock to partner Y and enforce >= 40px span
+    const locked = constrainSingleTunnelPortalDrag({
+      rawPos: { x: 1513, y: 455 },
+      role: 'exit',
+      partnerPos: { x: 1200, y: 300 },
+      rotation: 0,
+    });
+    expect(locked).toEqual({ x: 1520, y: 300 });
+
+    // Dragging exit behind entry clamps to minimum span (40px)
+    const clamped = constrainSingleTunnelPortalDrag({
+      rawPos: { x: 1100, y: 300 },
+      role: 'exit',
+      partnerPos: { x: 1200, y: 300 },
+      rotation: 0,
+    });
+    expect(clamped).toEqual({ x: 1240, y: 300 });
+
+    // Cohesive 90-degree rotation of tunnel pair in open space
+    const boardId = useGraphStore.getState().activeBoardId;
+    expect(tryPlaceUndergroundTunnelPair({ x: 1600, y: 300 }, 0)).toBe(true);
+    let graph = useGraphStore.getState().graphs[boardId];
+    const entry = graph.nodes.find(
+      (n) => n.data.buildingId === 'underground_tunnel' && n.data.tunnelRole === 'entry',
+    )!;
+    expect(tryBatchRotateNodes([entry.id], true)).toBe(2);
+
+    graph = useGraphStore.getState().graphs[boardId];
+    const rotEntry = graph.nodes.find((n) => n.id === entry.id)!;
+    const rotExit = graph.nodes.find((n) => n.id === entry.data.tunnelPairId)!;
+    expect(rotEntry.data.rotation).toBe(90);
+    expect(rotExit.data.rotation).toBe(90);
+    expect(rotEntry.position).toEqual({ x: 1600, y: 300 });
+    expect(rotExit.position).toEqual({ x: 1600, y: 540 });
+  });
+
+  it('converts a surface belt into 20px-grid-aligned compact tunnel portals cleanly between buildings', () => {
+    const boardId = useGraphStore.getState().activeBoardId;
+    expect(tryPlaceBuilding('arc_smelter', { x: 1200, y: 1200 })).toBe(true);
+    expect(tryPlaceBuilding('assembler_mk1', { x: 1660, y: 1200 })).toBe(true);
+
+    let graph = useGraphStore.getState().graphs[boardId];
+    const smelter = graph.nodes.find((n) => n.data.buildingId === 'arc_smelter')!;
+    const assembler = graph.nodes.find((n) => n.data.buildingId === 'assembler_mk1')!;
+    expect(
+      tryConnectBelt({
+        source: smelter.id,
+        sourceHandle: 'out-0',
+        target: assembler.id,
+        targetHandle: 'in-0',
+      }),
+    ).toBe(true);
+
+    const edge = useGraphStore
+      .getState()
+      .graphs[boardId].edges.find((e) => e.source === smelter.id)!;
+    expect(tryConvertEdgeToTunnel(edge.id)).toBe(true);
+
+    graph = useGraphStore.getState().graphs[boardId];
+    const tunEntry = graph.nodes.find(
+      (n) => n.data.buildingId === 'underground_tunnel' && n.data.tunnelRole === 'entry',
+    )!;
+    const tunExit = graph.nodes.find(
+      (n) => n.data.buildingId === 'underground_tunnel' && n.data.tunnelRole === 'exit',
+    )!;
+
+    expect(tunEntry.type).toBe('tunnelPortal');
+    expect(tunExit.type).toBe('tunnelPortal');
+    expect(tunEntry.position.x % CANVAS_GRID_SIZE).toBe(0);
+    expect(tunEntry.position.y % CANVAS_GRID_SIZE).toBe(0);
+    expect(tunExit.position.x % CANVAS_GRID_SIZE).toBe(0);
+    expect(tunExit.position.y % CANVAS_GRID_SIZE).toBe(0);
+    expect(tunEntry.position.y).toBe(tunExit.position.y);
+
+    // Must not overlap either smelter or assembler
+    const check = validateNodesPlacement({
+      allNodes: graph.nodes,
+      allEdges: graph.edges,
+      activeNodeIds: new Set([tunEntry.id, tunExit.id]),
+    });
+    expect(check.ok).toBe(true);
+  });
+
+  it('places duplicated and pasted nodes into clean non-overlapping 20px-grid slots', () => {
+    const boardId = useGraphStore.getState().activeBoardId;
+    expect(tryPlaceBuilding('arc_smelter', { x: 2000, y: 1200 })).toBe(true);
+
+    const orig = useGraphStore
+      .getState()
+      .graphs[boardId].nodes.find((n) => n.data.buildingId === 'arc_smelter')!;
+    expect(tryDuplicateNode(orig.id)).toBe(true);
+
+    let graph = useGraphStore.getState().graphs[boardId];
+    const smelters = graph.nodes.filter((n) => n.data.buildingId === 'arc_smelter');
+    expect(smelters).toHaveLength(2);
+    const dup = smelters.find((n) => n.id !== orig.id)!;
+    expect(dup.position.x % CANVAS_GRID_SIZE).toBe(0);
+    expect(dup.position.y % CANVAS_GRID_SIZE).toBe(0);
+    expect(
+      validateNodesPlacement({
+        allNodes: graph.nodes,
+        allEdges: graph.edges,
+        activeNodeIds: new Set([dup.id]),
+      }).ok,
+    ).toBe(true);
+
+    // Copy & paste must also land without overlapping
+    useGraphStore.getState().setSelectedNodeId(orig.id);
+    expect(tryCopySelectedNodes()).toBe(true);
+    expect(tryPasteCopiedNodes()).toBe(true);
+
+    graph = useGraphStore.getState().graphs[boardId];
+    const allSmelters = graph.nodes.filter((n) => n.data.buildingId === 'arc_smelter');
+    expect(allSmelters).toHaveLength(3);
+    const pasted = allSmelters.find((n) => n.id !== orig.id && n.id !== dup.id)!;
+    expect(
+      validateNodesPlacement({
+        allNodes: graph.nodes,
+        allEdges: graph.edges,
+        activeNodeIds: new Set([pasted.id]),
+      }).ok,
+    ).toBe(true);
+  });
+
+  it('migrates legacy factoryNode underground tunnels to compact tunnelPortal on hydrateFromSave', () => {
+    const payload = useGraphStore.getState().toSavePayload();
+    const boardId = payload.activeBoardId;
+    payload.graphs[boardId].nodes.push(
+      {
+        id: 'legacy-tun-in',
+        type: 'factoryNode',
+        position: { x: 2400, y: 1200 },
+        data: {
+          buildingId: 'underground_tunnel',
+          label: '隧道 T01 入地',
+          enabled: true,
+          stackCount: 1,
+          tunnelRole: 'entry',
+          tunnelPairId: 'legacy-tun-out',
+          tunnelCode: 'T01',
+        },
+      },
+      {
+        id: 'legacy-tun-out',
+        type: 'factoryNode',
+        position: { x: 2640, y: 1200 },
+        data: {
+          buildingId: 'underground_tunnel',
+          label: '隧道 T01 出地',
+          enabled: true,
+          stackCount: 1,
+          tunnelRole: 'exit',
+          tunnelPairId: 'legacy-tun-in',
+          tunnelCode: 'T01',
+        },
+      },
+    );
+
+    useGraphStore.getState().hydrateFromSave(payload);
+    const migrated = useGraphStore.getState().graphs[boardId].nodes;
+    expect(migrated.find((n) => n.id === 'legacy-tun-in')?.type).toBe('tunnelPortal');
+    expect(migrated.find((n) => n.id === 'legacy-tun-out')?.type).toBe('tunnelPortal');
+  });
+
+  it('detects proper crossing, T-touch, and collinear overlap between tunnel segments', () => {
+    // Proper X-cross
+    expect(
+      segmentsCrossOrOverlap(
+        { x: 0, y: 100 },
+        { x: 200, y: 100 },
+        { x: 100, y: 0 },
+        { x: 100, y: 200 },
+      ),
+    ).toBe(true);
+    // Collinear overlap
+    expect(
+      segmentsCrossOrOverlap(
+        { x: 0, y: 100 },
+        { x: 200, y: 100 },
+        { x: 160, y: 100 },
+        { x: 360, y: 100 },
+      ),
+    ).toBe(true);
+    // Parallel separated by 20px (1 grid cell) -> allowed
+    expect(
+      segmentsCrossOrOverlap(
+        { x: 0, y: 100 },
+        { x: 200, y: 100 },
+        { x: 0, y: 120 },
+        { x: 200, y: 120 },
+      ),
+    ).toBe(false);
+  });
+
+  it('forbids belts passing through building cards and allows manual waypoint detours around obstacles', () => {
+    const boardId = useGraphStore.getState().activeBoardId;
+    // Place smelter (left), blocking storage (middle), assembler (right) in a straight horizontal row
+    expect(tryPlaceBuilding('arc_smelter', { x: 1800, y: 2000 })).toBe(true);
+    expect(tryPlaceBuilding('storage_mk1', { x: 2120, y: 2000 })).toBe(true);
+    expect(tryPlaceBuilding('assembler_mk1', { x: 2420, y: 2000 })).toBe(true);
+
+    const nodes = useGraphStore.getState().graphs[boardId].nodes;
+    const smelter = nodes.find((n) => n.data.buildingId === 'arc_smelter')!;
+    const blocker = nodes.find((n) => n.data.buildingId === 'storage_mk1')!;
+    const assembler = nodes.find((n) => n.data.buildingId === 'assembler_mk1')!;
+
+    const whBeforeBlocked = { ...useRuntimeStore.getState().global.warehouse };
+
+    // 1. Direct straight belt cuts right through the middle storage building -> strictly rejected without charging materials
+    expect(
+      tryConnectBelt({
+        source: smelter.id,
+        sourceHandle: 'out-0',
+        target: assembler.id,
+        targetHandle: 'in-0',
+      }),
+    ).toBe(false);
+    expect(useRuntimeStore.getState().global.warehouse).toEqual(whBeforeBlocked);
+
+    // 2. Manual waypoint detour routing cleanly ABOVE the blocking storage succeeds and saves snapped waypoints
+    const detourWaypoints = [
+      { x: 2080, y: 1940 },
+      { x: 2380, y: 1940 },
+    ];
+    expect(
+      tryConnectBelt(
+        {
+          source: smelter.id,
+          sourceHandle: 'out-0',
+          target: assembler.id,
+          targetHandle: 'in-0',
+        },
+        { waypoints: detourWaypoints },
+      ),
+    ).toBe(true);
+
+    const edge = useGraphStore
+      .getState()
+      .graphs[boardId].edges.find(
+        (e) => e.source === smelter.id && e.target === assembler.id,
+      )!;
+    expect(edge.data?.waypoints).toEqual(detourWaypoints);
+
+    // Verify orthogonal geometry passes zero buildings
+    const geom = buildBeltEdgeGeometry(
+      resolveNodeHandlePositionFromGraph(smelter, 'source', 'out-0'),
+      resolveNodeHandlePositionFromGraph(assembler, 'target', 'in-0'),
+      edge.data?.waypoints,
+    );
+    expect(
+      checkBeltPolylineHitsBuildings({
+        points: geom.points,
+        nodes,
+        sourceNodeId: smelter.id,
+        targetNodeId: assembler.id,
+      }).ok,
+    ).toBe(true);
+
+    // 3. Trying to drag a waypoint onto the blocking storage card must be rejected
+    expect(
+      tryUpdateEdgeWaypoints(edge.id, [
+        { x: blocker.position.x + 80, y: blocker.position.y + 40 },
+      ]),
+    ).toBe(false);
+    // Original valid detour waypoints stay intact
+    expect(
+      useGraphStore.getState().graphs[boardId].edges.find((e) => e.id === edge.id)
+        ?.data?.waypoints,
+    ).toEqual(detourWaypoints);
+
+    // 4. Moving the detour even higher (valid empty space) succeeds
+    const higherDetour = [
+      { x: 2080, y: 1900 },
+      { x: 2380, y: 1900 },
+    ];
+    expect(tryUpdateEdgeWaypoints(edge.id, higherDetour)).toBe(true);
+    expect(
+      useGraphStore.getState().graphs[boardId].edges.find((e) => e.id === edge.id)
+        ?.data?.waypoints,
+    ).toEqual(higherDetour);
+  });
+});

@@ -12,6 +12,7 @@ import {
   Radar,
   Redo2,
   RotateCcw,
+  Route,
   Undo2,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -45,6 +46,7 @@ import {
   useRuntimeStore,
 } from '@/stores';
 import type { FlightOverlayMode } from '@/stores/usePreferencesStore';
+import { useCanvasInteractionStore } from '../useCanvasInteractionStore';
 
 const FLIGHT_MODE_LABELS: Record<FlightOverlayMode, string> = {
   all: '全显',
@@ -73,6 +75,10 @@ export function CanvasToolbar() {
     (s) => s.cycleFlightOverlayMode,
   );
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
+  const manualBeltMode = useCanvasInteractionStore((s) => s.manualBeltMode);
+  const setManualBeltMode = useCanvasInteractionStore(
+    (s) => s.setManualBeltMode,
+  );
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
   const maxBeltStack = useRuntimeStore((s) => s.global.maxBeltStack);
 
@@ -414,6 +420,26 @@ export function CanvasToolbar() {
             );
           })}
         </div>
+
+        {!isVisitor ? (
+          <>
+            <AppTooltip
+              side="top"
+              content="手动逐段铺设传送带 [B]：点输出口起笔 → 单击空白打拐点 → 按 R 切先横/先竖 → 点目标入口完成（禁止压过建筑）"
+            >
+              <AppButton
+                size="xs"
+                active={manualBeltMode}
+                variant={manualBeltMode ? 'primary' : 'default'}
+                onClick={() => setManualBeltMode(!manualBeltMode)}
+                className="gap-1 tabular-nums"
+              >
+                <Route className="h-3 w-3" />
+                <span>[手动铺带]</span>
+              </AppButton>
+            </AppTooltip>
+          </>
+        ) : null}
 
         <div className="mx-0.5 h-4 w-px bg-subtle" />
 

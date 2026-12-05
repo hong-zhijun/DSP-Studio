@@ -366,13 +366,13 @@ describe('V3 Same-Family In-Place Building Upgrade/Downgrade (tryUpgradeNodeBuil
     const activeBoardId = useGraphStore.getState().activeBoardId;
     const storage = useGraphStore
       .getState()
-      .addBuildingNode('storage_mk1', { x: 400, y: 200 });
+      .addBuildingNode('storage_mk1', { x: 460, y: 200 });
     const smelterA = useGraphStore
       .getState()
       .addBuildingNode('arc_smelter', { x: 160, y: 200 });
     const smelterB = useGraphStore
       .getState()
-      .addBuildingNode('arc_smelter', { x: 160, y: 340 });
+      .addBuildingNode('arc_smelter', { x: 160, y: 360 });
     useGraphStore
       .getState()
       .updateNodeData(storage.id, { storageOutFilter: 'iron_ingot' });
@@ -1482,16 +1482,16 @@ describe('V5 Store Actions, Persistence Migration & Blueprint Sanitization', () 
     const activeBoardId = useGraphStore.getState().activeBoardId;
     const smelter = useGraphStore
       .getState()
-      .addBuildingNode('arc_smelter', { x: 200, y: 200 });
+      .addBuildingNode('arc_smelter', { x: 2200, y: 2000 });
     const assembler = useGraphStore
       .getState()
-      .addBuildingNode('assembler_mk1', { x: 520, y: 200 });
+      .addBuildingNode('assembler_mk1', { x: 2560, y: 2000 });
     const spA = useGraphStore
       .getState()
-      .addBuildingNode('splitter', { x: 200, y: 420 });
+      .addBuildingNode('splitter', { x: 2200, y: 2220 });
     const spB = useGraphStore
       .getState()
-      .addBuildingNode('splitter', { x: 520, y: 420 });
+      .addBuildingNode('splitter', { x: 2560, y: 2220 });
 
     const whStart = { ...useRuntimeStore.getState().global.warehouse };
 

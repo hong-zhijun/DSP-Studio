@@ -1,11 +1,15 @@
 import { useStoreApi, type InternalNode } from '@xyflow/react';
 import { useEffect, useRef } from 'react';
 import {
-  buildSmoothStepGeometry,
+  buildBeltEdgeGeometry,
+  buildManualBeltPreviewPoints,
+  buildPolylineGeometryFromPoints,
   resolveHandlePosition,
   sampleGeometryAtDistance,
+  waypointSignature,
   type PolylineGeometry,
 } from '@/canvas/beltGeometry';
+import { useCanvasInteractionStore } from '@/canvas/useCanvasInteractionStore';
 import type { BeltTier } from '@/data/belts';
 import { ITEMS_BY_ID, type ItemId } from '@/data/items';
 import { isVeinCouplingBuildingPair } from '@/data/ports';
@@ -509,6 +513,7 @@ export function ParticleFlowOverlay() {
         tx: number;
         ty: number;
         tp: string;
+        wpSig: string;
         geom: PolylineGeometry;
       }
     >();
@@ -563,6 +568,9 @@ export function ParticleFlowOverlay() {
           }
         }
 
+        const interaction = useCanvasInteractionStore.getState();
+        const edgeWpPreview = interaction.edgeWaypointPreview;
+
         for (let eIdx = 0; eIdx < edges.length; eIdx++) {
           const edge = edges[eIdx];
           const srcNode = nodeLookup.get(edge.source);
@@ -580,18 +588,27 @@ export function ParticleFlowOverlay() {
             edge.targetHandle,
           );
 
-          // Fast endpoint AABB pre-cull before smoothstep SVG path generation
-          const preMinX = (start.x < end.x ? start.x : end.x) - 300;
-          const preMaxX = (start.x > end.x ? start.x : end.x) + 300;
-          const preMinY = (start.y < end.y ? start.y : end.y) - 300;
-          const preMaxY = (start.y > end.y ? start.y : end.y) + 300;
-          if (
-            preMaxX < viewMinX ||
-            preMinX > viewMaxX ||
-            preMaxY < viewMinY ||
-            preMinY > viewMaxY
-          ) {
-            continue;
+          const edgeData = edge.data as EngineeringEdgeData | undefined;
+          const activeWaypoints =
+            edgeWpPreview && edgeWpPreview.edgeId === edge.id
+              ? edgeWpPreview.waypoints
+              : edgeData?.waypoints;
+          const wpSig = waypointSignature(activeWaypoints);
+
+          // Fast endpoint AABB pre-cull (skipped for custom-waypoint belts that may detour)
+          if (!activeWaypoints || activeWaypoints.length === 0) {
+            const preMinX = (start.x < end.x ? start.x : end.x) - 300;
+            const preMaxX = (start.x > end.x ? start.x : end.x) + 300;
+            const preMinY = (start.y < end.y ? start.y : end.y) - 300;
+            const preMaxY = (start.y > end.y ? start.y : end.y) + 300;
+            if (
+              preMaxX < viewMinX ||
+              preMinX > viewMaxX ||
+              preMaxY < viewMinY ||
+              preMinY > viewMaxY
+            ) {
+              continue;
+            }
           }
 
           let cached = geomCache.get(edge.id);
@@ -602,7 +619,8 @@ export function ParticleFlowOverlay() {
             cached.sp !== start.position ||
             cached.tx !== end.x ||
             cached.ty !== end.y ||
-            cached.tp !== end.position
+            cached.tp !== end.position ||
+            cached.wpSig !== wpSig
           ) {
             cached = {
               sx: start.x,
@@ -611,7 +629,8 @@ export function ParticleFlowOverlay() {
               tx: end.x,
               ty: end.y,
               tp: end.position,
-              geom: buildSmoothStepGeometry(start, end),
+              wpSig,
+              geom: buildBeltEdgeGeometry(start, end, activeWaypoints),
             };
             geomCache.set(edge.id, cached);
           }
@@ -627,7 +646,6 @@ export function ParticleFlowOverlay() {
             continue;
           }
 
-          const edgeData = edge.data as EngineeringEdgeData | undefined;
           const srcData = srcNode.data as FactoryNodeData | undefined;
           const tgtData = tgtNode.data as FactoryNodeData | undefined;
 
@@ -712,13 +730,17 @@ export function ParticleFlowOverlay() {
           }
 
           // Case C: Surface Double-Rail Conveyor Belt (Scheme 2 LOD)
-          const railColor = isSelected
-            ? palette.teal
-            : isBlocked
-              ? palette.red
-              : isOverloaded
-                ? palette.orange
-                : tierStyle.rail;
+          const isPreviewBlocked =
+            edgeWpPreview?.edgeId === edge.id && edgeWpPreview.blocked;
+          const railColor = isPreviewBlocked
+            ? palette.red
+            : isSelected
+              ? palette.teal
+              : isBlocked
+                ? palette.red
+                : isOverloaded
+                  ? palette.orange
+                  : tierStyle.rail;
           const arrowColor = isBlocked
             ? palette.redSoft
             : isOverloaded
@@ -1118,6 +1140,71 @@ export function ParticleFlowOverlay() {
           }
         }
         fCtx.globalAlpha = 1;
+      }
+
+      // Live manual conveyor belt routing preview (drawn on top flight canvas at 60fps)
+      const manualDraft = useCanvasInteractionStore.getState().manualBeltDraft;
+      if (manualDraft && manualDraft.cursorPos) {
+        const srcInternal = rfState.nodeLookup.get(manualDraft.sourceNodeId);
+        if (srcInternal) {
+          const start = resolveHandlePosition(
+            srcInternal,
+            'source',
+            manualDraft.sourceHandle,
+          );
+          const previewPts = buildManualBeltPreviewPoints({
+            start,
+            committedWaypoints: manualDraft.waypoints,
+            cursorSnapped: manualDraft.cursorPos,
+            bendFirst: manualDraft.bendFirst,
+          });
+          if (previewPts.length >= 2) {
+            const previewGeom = buildPolylineGeometryFromPoints(previewPts);
+            const activeTier = prefs.activeBeltTier;
+            const previewStyle = getTierVisualStyle(activeTier, palette);
+            const railCol = manualDraft.blocked ? palette.red : previewStyle.rail;
+            const arrowCol = manualDraft.blocked ? palette.red : previewStyle.arrow;
+
+            fCtx.save();
+            fCtx.setTransform(
+              zoom * dpr,
+              0,
+              0,
+              zoom * dpr,
+              vx * dpr,
+              vy * dpr,
+            );
+            fCtx.globalAlpha = manualDraft.blocked ? 0.92 : 0.86;
+
+            drawDoubleRailTrack(
+              fCtx,
+              previewGeom,
+              10,
+              railCol,
+              palette.beltBed,
+              arrowCol,
+              elapsedSec * previewStyle.speedPxPerSec * 0.7,
+              zoom >= 0.35,
+            );
+
+            // Committed 20px-grid corner markers (crisp CAD squares)
+            fCtx.fillStyle = manualDraft.blocked ? palette.red : palette.teal;
+            fCtx.strokeStyle = palette.beltBed;
+            fCtx.lineWidth = 1.5;
+            for (const wp of manualDraft.waypoints) {
+              fCtx.fillRect(wp.x - 4, wp.y - 4, 8, 8);
+              fCtx.strokeRect(wp.x - 4, wp.y - 4, 8, 8);
+            }
+
+            // Live cursor target crosshair square
+            const cur = manualDraft.cursorPos;
+            fCtx.strokeStyle = manualDraft.blocked ? palette.red : palette.teal;
+            fCtx.lineWidth = 1.6;
+            fCtx.strokeRect(cur.x - 5, cur.y - 5, 10, 10);
+
+            fCtx.restore();
+          }
+        }
       }
 
       rafId = requestAnimationFrame(renderFrame);

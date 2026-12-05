@@ -83,6 +83,7 @@ import {
   getRotationSpec,
   normalizeNodeRotation,
 } from '../rotation';
+import { useCanvasInteractionStore } from '../useCanvasInteractionStore';
 
 const TONE_TEXT_CLASS: Record<SemanticTone, string> = {
   teal: 'text-teal',
@@ -264,6 +265,9 @@ export const FactoryNode = memo(function FactoryNode({
   selected,
 }: NodeProps<Node<FactoryNodeData>>) {
   const runtime = useNodeRuntime(id);
+  const isDragConflicting = useCanvasInteractionStore((s) =>
+    s.conflictingNodeIds.has(id),
+  );
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
   const maxBeltStack = useRuntimeStore((s) => s.global.maxBeltStack);
@@ -2708,6 +2712,7 @@ export const FactoryNode = memo(function FactoryNode({
                 bufferRatio={bufferRatio}
                 showBufferBar={showBufferBar}
                 selected={selected}
+                conflicting={isDragConflicting}
                 disabled={!data.enabled}
                 locked={isLockedTerrain}
                 maxSidePorts={Math.max(ports.inputs.length, ports.outputs.length)}
