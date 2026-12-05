@@ -16,7 +16,6 @@ import {
   calcSlotHeadroom,
   getProliferatorTierForItem,
   getStorageSlotsPerStack,
-  isConstructionMaterial,
   isFluidItem,
   isMinableSolidVein,
   isPumpableFluidVein,
@@ -121,6 +120,7 @@ interface NodeSimState {
   activeItemId: ItemId | null;
   splitterToggle: number;
   energyKj: number;
+  botCount: number;
   droneCount: number;
   vesselCount: number;
   warperCount: number;
@@ -181,6 +181,10 @@ const PLS_SLOT_LIMIT = 3;
 const ILS_SLOT_LIMIT = 5;
 const PLS_SLOT_MAX_QUOTA = 5000;
 const ILS_SLOT_MAX_QUOTA = 10000;
+const MAX_STORAGE_BOTS = 10;
+const BOT_DELIVERY_RATE_PER_MIN = 60;
+const STORAGE_BOT_STANDBY_KW = 30;
+const STORAGE_BOT_ACTIVE_KW = 90;
 const MAX_STATION_DRONES = 50;
 const MAX_STATION_VESSELS = 10;
 const MAX_STATION_WARPERS = 200;
@@ -711,7 +715,14 @@ function buildInitialNodeState(
   const isStation =
     node.buildingId === 'planetary_logistics_station' ||
     node.buildingId === 'interstellar_logistics_station';
+  const isStorageBox =
+    node.buildingId === 'storage_mk1' || node.buildingId === 'storage_mk2';
 
+  const initBotCount = isStorageBox
+    ? prev
+      ? clampInt(prev.botCount, 0, MAX_STORAGE_BOTS)
+      : clampInt(node.botCount ?? 0, 0, MAX_STORAGE_BOTS)
+    : 0;
   const initDroneCount = isStation
     ? prev
       ? clampInt(prev.droneCount, 0, MAX_STATION_DRONES)
@@ -753,6 +764,7 @@ function buildInitialNodeState(
     activeItemId: prev?.activeItemId ?? null,
     splitterToggle: prev?.splitterToggle ?? 0,
     energyKj: initEnergyKj,
+    botCount: initBotCount,
     droneCount: initDroneCount,
     vesselCount: initVesselCount,
     warperCount: initWarperCount,
@@ -1185,6 +1197,14 @@ export class FixedTimestepEngine {
           state.energyKj = Math.max(0, Math.min(cap, saved.energyKj));
         }
         if (
+          (node.buildingId === 'storage_mk1' ||
+            node.buildingId === 'storage_mk2') &&
+          typeof saved.botCount === 'number' &&
+          Number.isFinite(saved.botCount)
+        ) {
+          state.botCount = clampInt(saved.botCount, 0, MAX_STORAGE_BOTS);
+        }
+        if (
           (node.buildingId === 'planetary_logistics_station' ||
             node.buildingId === 'interstellar_logistics_station') &&
           typeof saved.droneCount === 'number' &&
@@ -1307,6 +1327,7 @@ export class FixedTimestepEngine {
             storageOutFilter: inner.data.storageOutFilter,
             portOutFilters: inner.data.portOutFilters,
             logisticsSlots: inner.data.logisticsSlots,
+            botCount: inner.data.botCount,
             droneCount: inner.data.droneCount,
             vesselCount: inner.data.vesselCount,
             warperCount: inner.data.warperCount,
@@ -1414,6 +1435,9 @@ export class FixedTimestepEngine {
     for (const [id, removedState] of Array.from(this.nodeStates.entries())) {
       if (!activeSimIds.has(id)) {
         if (refundRemovedNodes) {
+          if (removedState.botCount > 0) {
+            this.refundItemToWarehouse('logistics_bot', removedState.botCount);
+          }
           if (removedState.droneCount > 0) {
             this.refundItemToWarehouse('logistics_drone', removedState.droneCount);
           }
@@ -1751,13 +1775,38 @@ export class FixedTimestepEngine {
 
   setLogisticsVehicles(
     nodeId: string,
-    kind: 'drone' | 'vessel' | 'warper',
+    kind: 'drone' | 'vessel' | 'warper' | 'bot',
     rawDelta: number,
   ): number {
     if (!Number.isFinite(rawDelta) || rawDelta === 0) return 0;
     const node = this.simNodes.get(nodeId);
     const state = this.nodeStates.get(nodeId);
     if (!node || !state) return 0;
+
+    if (kind === 'bot') {
+      const isStorageBox =
+        node.buildingId === 'storage_mk1' || node.buildingId === 'storage_mk2';
+      if (!isStorageBox) return 0;
+      const current = state.botCount;
+      if (rawDelta > 0) {
+        const want = Math.floor(rawDelta);
+        const space = Math.max(0, MAX_STORAGE_BOTS - current);
+        const inBackpack = Math.floor(this.warehouse.logistics_bot ?? 0);
+        const added = Math.min(want, space, inBackpack);
+        if (added <= 0) return 0;
+        const left = (this.warehouse.logistics_bot ?? 0) - added;
+        this.warehouse.logistics_bot = left <= 0.00001 ? 0 : left;
+        state.botCount = current + added;
+        return added;
+      }
+      const wantRemove = Math.floor(-rawDelta);
+      const headroom = Math.floor(this.getBackpackHeadroom('logistics_bot'));
+      const removed = Math.min(wantRemove, current, headroom);
+      if (removed <= 0) return 0;
+      state.botCount = current - removed;
+      this.warehouse.logistics_bot = (this.warehouse.logistics_bot ?? 0) + removed;
+      return -removed;
+    }
 
     const isPls = node.buildingId === 'planetary_logistics_station';
     const isIls = node.buildingId === 'interstellar_logistics_station';
@@ -2019,7 +2068,7 @@ export class FixedTimestepEngine {
   getBackpackTotals(): Partial<Record<ItemId, number>> {
     const totals: Partial<Record<ItemId, number>> = {};
     for (const item of ITEMS_LIST) {
-      const qty = Math.floor(this.warehouse[item.id] ?? 0);
+      const qty = Math.floor((this.warehouse[item.id] ?? 0) + 1e-6);
       if (qty > 0) {
         totals[item.id] = qty;
       }
@@ -2519,6 +2568,29 @@ export class FixedTimestepEngine {
             state.powerKw = 0;
             state.status = 'IDLE';
             state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
+          }
+          break;
+        }
+        case 'storage_mk1':
+        case 'storage_mk2': {
+          if (node.storageSyncMaterials === true && state.botCount > 0) {
+            let hasDeliverable = false;
+            for (const [rawId, rawAmt] of Object.entries(state.storage)) {
+              if (typeof rawAmt !== 'number' || rawAmt <= 1e-5) continue;
+              if (this.getAutoSyncBackpackHeadroom(rawId as ItemId) > 1e-5) {
+                hasDeliverable = true;
+                break;
+              }
+            }
+            const req = hasDeliverable
+              ? STORAGE_BOT_ACTIVE_KW
+              : STORAGE_BOT_STANDBY_KW;
+            state.powerKw = -req;
+            state.standby = !hasDeliverable;
+            bAcc.reqKw += req;
+          } else {
+            state.powerKw = 0;
+            state.standby = false;
           }
           break;
         }
@@ -3242,40 +3314,75 @@ export class FixedTimestepEngine {
         case 'storage_mk1':
         case 'storage_mk2':
         case 'fluid_tank': {
+          let deliveredTick = 0;
           if (
             node.buildingId !== 'fluid_tank' &&
-            node.storageSyncMaterials === true
+            node.storageSyncMaterials === true &&
+            state.botCount > 0
           ) {
-            for (const [rawId, rawAmt] of Object.entries(state.storage)) {
-              const itemId = rawId as ItemId;
-              if (
-                typeof rawAmt !== 'number' ||
-                rawAmt <= 1e-5 ||
-                !isConstructionMaterial(itemId)
-              ) {
-                continue;
-              }
-              const bpHeadroom = this.getAutoSyncBackpackHeadroom(itemId);
-              if (bpHeadroom <= 1e-5) continue;
-              const toSync = Math.min(rawAmt, bpHeadroom);
-              if (toSync <= 1e-5) continue;
-              const prevAmt = state.storage[itemId] ?? 0;
-              const prevPts = state.storageSprayPoints[itemId] ?? 0;
-              const nextAmt = Math.max(0, prevAmt - toSync);
-              if (nextAmt <= 1e-5) {
-                delete state.storage[itemId];
-                delete state.storageSprayPoints[itemId];
-              } else {
-                state.storage[itemId] = nextAmt;
-                if (prevAmt > 1e-5 && prevPts > 0) {
-                  state.storageSprayPoints[itemId] = prevPts * (nextAmt / prevAmt);
+            let remainingBudget =
+              state.botCount *
+              BOT_DELIVERY_RATE_PER_MIN *
+              eta *
+              (dtSec / 60);
+            if (remainingBudget > 1e-5) {
+              for (const [rawId, rawAmt] of Object.entries(state.storage)) {
+                if (remainingBudget <= 1e-5) break;
+                const itemId = rawId as ItemId;
+                if (typeof rawAmt !== 'number' || rawAmt <= 1e-5) {
+                  continue;
                 }
+                const bpHeadroom = this.getAutoSyncBackpackHeadroom(itemId);
+                if (bpHeadroom <= 1e-9) continue;
+                const toSync = Math.min(rawAmt, bpHeadroom, remainingBudget);
+                if (toSync <= 1e-9) continue;
+                const prevAmt = state.storage[itemId] ?? 0;
+                const prevPts = state.storageSprayPoints[itemId] ?? 0;
+                const nextAmt = Math.max(0, prevAmt - toSync);
+                if (nextAmt <= 1e-5) {
+                  delete state.storage[itemId];
+                  delete state.storageSprayPoints[itemId];
+                } else {
+                  state.storage[itemId] = nextAmt;
+                  if (prevAmt > 1e-5 && prevPts > 0) {
+                    state.storageSprayPoints[itemId] = prevPts * (nextAmt / prevAmt);
+                  }
+                }
+                let nextWh = (this.warehouse[itemId] ?? 0) + toSync;
+                const quota = this.backpackQuotas[itemId];
+                if (
+                  typeof quota === 'number' &&
+                  Math.abs(nextWh - quota) <= 1e-5
+                ) {
+                  nextWh = quota;
+                }
+                this.warehouse[itemId] = nextWh;
+                remainingBudget -= toSync;
+                deliveredTick += toSync;
               }
-              this.warehouse[itemId] = (this.warehouse[itemId] ?? 0) + toSync;
             }
           }
           const total = getStorageTotal(state.storage);
-          state.status = total > 0 ? 'RUN' : 'IDLE';
+          if (deliveredTick > 1e-5) {
+            state.status = eta < 0.99 ? 'LOW_PWR' : 'SYNC';
+            state.smoothedOutputPerMin +=
+              ((deliveredTick / dtSec) * 60 - state.smoothedOutputPerMin) *
+              emaAlpha;
+          } else {
+            state.smoothedOutputPerMin +=
+              (0 - state.smoothedOutputPerMin) * emaAlpha;
+            if (
+              node.buildingId !== 'fluid_tank' &&
+              node.storageSyncMaterials === true &&
+              state.botCount > 0 &&
+              eta < 0.05 &&
+              total > 0
+            ) {
+              state.status = 'LOW_PWR';
+            } else {
+              state.status = total > 0 ? 'RUN' : 'IDLE';
+            }
+          }
           break;
         }
 
@@ -5100,13 +5207,6 @@ export class FixedTimestepEngine {
         return this.getBackpackHeadroom(itemId) > 0.001;
       case 'storage_mk1':
       case 'storage_mk2': {
-        if (tgt.storageSyncMaterials === true && isConstructionMaterial(itemId)) {
-          return (
-            this.getAutoSyncBackpackHeadroom(itemId) +
-              this.getStorageHeadroom(tgt, tgtState, itemId, false) >
-            0.001
-          );
-        }
         return this.getStorageHeadroom(tgt, tgtState, itemId, false) > 0.001;
       }
       case 'fluid_tank':
@@ -5195,12 +5295,6 @@ export class FixedTimestepEngine {
         return this.getBackpackHeadroom(itemId);
       case 'storage_mk1':
       case 'storage_mk2': {
-        if (tgt.storageSyncMaterials === true && isConstructionMaterial(itemId)) {
-          return (
-            this.getAutoSyncBackpackHeadroom(itemId) +
-            this.getStorageHeadroom(tgt, tgtState, itemId, false)
-          );
-        }
         return this.getStorageHeadroom(tgt, tgtState, itemId, false);
       }
       case 'fluid_tank':
@@ -5298,22 +5392,6 @@ export class FixedTimestepEngine {
       tgt.buildingId === 'planetary_logistics_station' ||
       tgt.buildingId === 'interstellar_logistics_station'
     ) {
-      if (
-        (tgt.buildingId === 'storage_mk1' || tgt.buildingId === 'storage_mk2') &&
-        tgt.storageSyncMaterials === true &&
-        isConstructionMaterial(itemId)
-      ) {
-        const bpHeadroom = this.getAutoSyncBackpackHeadroom(itemId);
-        const toBackpack = Math.min(amount, bpHeadroom);
-        if (toBackpack > 0) {
-          this.warehouse[itemId] = (this.warehouse[itemId] ?? 0) + toBackpack;
-        }
-        const remainder = amount - toBackpack;
-        if (remainder > 0.00001) {
-          addToStorage(tgtState, itemId, remainder, avgSprayPoints);
-        }
-        return;
-      }
       if (
         tgt.buildingId === 'interstellar_logistics_station' &&
         itemId === 'space_warper'
@@ -5647,6 +5725,9 @@ export class FixedTimestepEngine {
               accumulatorCapacityKj: accCapKj,
             }
           : {}),
+        ...(node.buildingId === 'storage_mk1' || node.buildingId === 'storage_mk2'
+          ? { botCount: state.botCount }
+          : {}),
         ...(isStation
           ? {
               droneCount: state.droneCount,
@@ -5859,6 +5940,10 @@ export class FixedTimestepEngine {
       }
       const hasEnergy =
         node?.buildingId === 'accumulator_node' && st.energyKj > 0.001;
+      const hasBots =
+        (node?.buildingId === 'storage_mk1' ||
+          node?.buildingId === 'storage_mk2') &&
+        st.botCount > 0;
       const hasVehicles =
         (node?.buildingId === 'planetary_logistics_station' ||
           node?.buildingId === 'interstellar_logistics_station') &&
@@ -5873,6 +5958,7 @@ export class FixedTimestepEngine {
         Object.keys(outputs).length > 0 ||
         Object.keys(storage).length > 0 ||
         hasEnergy ||
+        hasBots ||
         hasVehicles ||
         hasSprayPool
       ) {
@@ -5884,6 +5970,7 @@ export class FixedTimestepEngine {
             ? { storageSprayPoints }
             : {}),
           ...(hasEnergy ? { energyKj: Number(st.energyKj.toFixed(2)) } : {}),
+          ...(hasBots ? { botCount: st.botCount } : {}),
           ...(hasVehicles
             ? {
                 droneCount: st.droneCount,

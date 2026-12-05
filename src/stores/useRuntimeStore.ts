@@ -50,6 +50,7 @@ export interface RuntimeState {
     layers: DysonShellLayerConfig[],
     luminosityMultiplier?: number,
   ) => void;
+  applyOptimisticNodeBotCount: (nodeId: string, botCount: number) => void;
   applyOptimisticNodeWarperCount: (nodeId: string, warperCount: number) => void;
   resetRuntime: (options?: { preserveWorkerConnected?: boolean }) => void;
   setEngineError: (message: string | null) => void;
@@ -320,6 +321,21 @@ export const useRuntimeStore = create<RuntimeState>((set) => ({
           : {}),
       },
     })),
+
+  applyOptimisticNodeBotCount: (nodeId, botCount) =>
+    set((state) => {
+      const existing = state.nodesById[nodeId];
+      if (!existing) return state;
+      return {
+        nodesById: {
+          ...state.nodesById,
+          [nodeId]: {
+            ...existing,
+            botCount: Math.max(0, Math.min(10, Math.floor(botCount))),
+          },
+        },
+      };
+    }),
 
   applyOptimisticNodeWarperCount: (nodeId, warperCount) =>
     set((state) => {

@@ -98,6 +98,7 @@ import {
   tryChangeNodeStackCount,
   tryConvertEdgeToTunnel,
   tryDuplicateNode,
+  trySetStorageBotCount,
   tryUpdateNodeConfig,
   tryUpgradeEdgeBeltTier,
   tryUpgradeNodeBuilding,
@@ -782,9 +783,11 @@ function SelectedNodeInspector({
     ];
   }, [isStation, normalizedStationSlots, runtime?.logisticsStorage]);
 
+  const currentBots = runtime?.botCount ?? data.botCount ?? 0;
   const currentDrones = runtime?.droneCount ?? data.droneCount ?? 0;
   const currentVessels = runtime?.vesselCount ?? data.vesselCount ?? 0;
   const currentWarpers = runtime?.warperCount ?? data.warperCount ?? 0;
+  const backpackBots = Math.floor(warehouse.logistics_bot ?? 0);
   const backpackDrones = Math.floor(warehouse.logistics_drone ?? 0);
   const backpackVessels = Math.floor(warehouse.logistics_vessel ?? 0);
   const backpackWarpers = Math.floor(warehouse.space_warper ?? 0);
@@ -1523,6 +1526,96 @@ function SelectedNodeInspector({
             <span>取出到背包 / 存入储物仓</span>
           </AppButton>
 
+          <div className="space-y-1.5 rounded-[3px] border border-subtle bg-panel px-2 py-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-fg-primary">
+                  仓储配送至背包
+                </div>
+                <div className="text-[9.5px] text-fg-muted">
+                  需装填配送运输机 · 按背包配额自动补给
+                </div>
+              </div>
+              <AppSwitch
+                checked={data.storageSyncMaterials === true}
+                disabled={isVisitor}
+                onCheckedChange={(checked) =>
+                  tryUpdateNodeConfig(nodeId, { storageSyncMaterials: checked })
+                }
+                label={data.storageSyncMaterials ? 'SYNC' : 'OFF'}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-1.5 border-t border-subtle pt-1.5 text-[11px] tabular-nums">
+              <span className="inline-flex min-w-0 items-center gap-1.5 font-semibold text-fg-primary">
+                <GameIcon
+                  kind="item"
+                  id="logistics_bot"
+                  size={16}
+                  alt="配送运输机"
+                  fallbackCode="BOT"
+                  fallbackTone="teal"
+                />
+                <span className="truncate">配送机</span>
+                <span
+                  className={cn(
+                    'font-bold',
+                    currentBots > 0 ? 'text-teal' : 'text-fg-muted',
+                  )}
+                >
+                  {currentBots}/10
+                </span>
+              </span>
+              <span className="shrink-0 text-[10px] text-fg-muted">
+                包内 {backpackBots}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-4 gap-1">
+              <AppButton
+                size="xs"
+                disabled={isVisitor || currentBots <= 0}
+                onClick={() => trySetStorageBotCount(nodeId, 0)}
+              >
+                全撤
+              </AppButton>
+              <AppButton
+                size="xs"
+                disabled={isVisitor || currentBots <= 0}
+                onClick={() => trySetStorageBotCount(nodeId, currentBots - 1)}
+              >
+                -1
+              </AppButton>
+              <AppButton
+                size="xs"
+                disabled={isVisitor || currentBots >= 10 || backpackBots <= 0}
+                onClick={() => trySetStorageBotCount(nodeId, currentBots + 1)}
+              >
+                +1
+              </AppButton>
+              <AppButton
+                size="xs"
+                variant="primary"
+                disabled={isVisitor || currentBots >= 10 || backpackBots <= 0}
+                onClick={() => trySetStorageBotCount(nodeId, 10)}
+              >
+                满载
+              </AppButton>
+            </div>
+
+            {data.storageSyncMaterials ? (
+              currentBots > 0 ? (
+                <div className="text-[10px] text-teal tabular-nums">
+                  配送运力上限 {currentBots * 60}/m · 功耗 30~90 kW
+                </div>
+              ) : (
+                <div className="text-[10px] font-semibold text-amber">
+                  未装填配送运输机，自动补给暂停（T06 解锁制作）
+                </div>
+              )
+            ) : null}
+          </div>
+
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[11px]">
               <span className="text-fg-muted">出仓物品过滤</span>
@@ -1599,23 +1692,94 @@ function SelectedNodeInspector({
             <span>存取物品到背包</span>
           </AppButton>
 
-          <div className="flex items-center justify-between gap-2 rounded-[3px] border border-subtle bg-panel px-2 py-1.5">
-            <div className="min-w-0">
-              <div className="text-[11px] font-semibold text-fg-primary">
-                同步供入建材库
+          <div className="space-y-1.5 rounded-[3px] border border-subtle bg-panel px-2 py-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-fg-primary">
+                  仓储配送至背包
+                </div>
+                <div className="text-[9.5px] text-fg-muted">
+                  需装填配送运输机 · 按背包配额自动补给
+                </div>
               </div>
-              <div className="text-[9.5px] text-fg-muted">
-                入仓建材自动同步到背包可用池
-              </div>
+              <AppSwitch
+                checked={data.storageSyncMaterials === true}
+                disabled={isVisitor}
+                onCheckedChange={(checked) =>
+                  tryUpdateNodeConfig(nodeId, { storageSyncMaterials: checked })
+                }
+                label={data.storageSyncMaterials ? 'SYNC' : 'OFF'}
+              />
             </div>
-            <AppSwitch
-              checked={data.storageSyncMaterials === true}
-              disabled={isVisitor}
-              onCheckedChange={(checked) =>
-                tryUpdateNodeConfig(nodeId, { storageSyncMaterials: checked })
-              }
-              label={data.storageSyncMaterials ? 'SYNC' : 'OFF'}
-            />
+
+            <div className="flex items-center justify-between gap-1.5 border-t border-subtle pt-1.5 text-[11px] tabular-nums">
+              <span className="inline-flex min-w-0 items-center gap-1.5 font-semibold text-fg-primary">
+                <GameIcon
+                  kind="item"
+                  id="logistics_bot"
+                  size={16}
+                  alt="配送运输机"
+                  fallbackCode="BOT"
+                  fallbackTone="teal"
+                />
+                <span className="truncate">配送机</span>
+                <span
+                  className={cn(
+                    'font-bold',
+                    currentBots > 0 ? 'text-teal' : 'text-fg-muted',
+                  )}
+                >
+                  {currentBots}/10
+                </span>
+              </span>
+              <span className="shrink-0 text-[10px] text-fg-muted">
+                包内 {backpackBots}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-4 gap-1">
+              <AppButton
+                size="xs"
+                disabled={isVisitor || currentBots <= 0}
+                onClick={() => trySetStorageBotCount(nodeId, 0)}
+              >
+                全撤
+              </AppButton>
+              <AppButton
+                size="xs"
+                disabled={isVisitor || currentBots <= 0}
+                onClick={() => trySetStorageBotCount(nodeId, currentBots - 1)}
+              >
+                -1
+              </AppButton>
+              <AppButton
+                size="xs"
+                disabled={isVisitor || currentBots >= 10 || backpackBots <= 0}
+                onClick={() => trySetStorageBotCount(nodeId, currentBots + 1)}
+              >
+                +1
+              </AppButton>
+              <AppButton
+                size="xs"
+                variant="primary"
+                disabled={isVisitor || currentBots >= 10 || backpackBots <= 0}
+                onClick={() => trySetStorageBotCount(nodeId, 10)}
+              >
+                满载
+              </AppButton>
+            </div>
+
+            {data.storageSyncMaterials ? (
+              currentBots > 0 ? (
+                <div className="text-[10px] text-teal tabular-nums">
+                  配送运力上限 {currentBots * 60}/m · 功耗 30~90 kW
+                </div>
+              ) : (
+                <div className="text-[10px] font-semibold text-amber">
+                  未装填配送运输机，自动补给暂停（T06 解锁制作）
+                </div>
+              )
+            ) : null}
           </div>
 
           <div className="space-y-1.5">

@@ -1,36 +1,50 @@
 import {
   Backpack,
   Box,
-  ChevronRight,
+  Check,
+  Eye,
   Hammer,
   Pickaxe,
   SlidersHorizontal,
+  Trash2,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
   AppButton,
+  AppContextMenu,
   AppDialog,
-  AppPopover,
+  AppTooltip,
   GameIcon,
   SearchFilterInput,
   StateTag,
+  toast,
+  useConfirm,
+  type AppMenuEntry,
 } from '@/components/ui';
 import {
+  BACKPACK_SLOT_LIMIT,
   ITEMS_LIST,
+  SOLID_ORE_IDS,
   STARTER_MATERIALS,
   calcItemSlots,
+  calcSlotHeadroom,
   isConstructionMaterial,
   isMinableSolidVein,
   type BuildingMaterialId,
-  type ItemCategory,
   type ItemDef,
   type ItemId,
 } from '@/data/items';
 import { RECIPES_LIST, getHandCraftRecipeForItem } from '@/data/recipes';
 import { getUnlockedRecipes } from '@/data/techTree';
 import { cn } from '@/lib/cn';
-import { setBackpackItemQuota } from '@/services/factoryActions';
-import { useAuthStore, useRuntimeStore } from '@/stores';
+import {
+  applyMaterialDelta,
+  discardBackpackItem,
+  enqueueManualCraft,
+  handMineResource,
+  setBackpackItemQuota,
+} from '@/services/factoryActions';
+import { useAuthStore, useGraphStore, useRuntimeStore } from '@/stores';
 import { ItemDetailDialog } from './ItemDetailDialog';
 
 const BACKPACK_QUOTA_PRESETS: ReadonlyArray<{
@@ -52,8 +66,8 @@ export interface WarehouseDialogProps {
 }
 
 type FilterKey =
-  | 'all'
   | 'in_backpack'
+  | 'all'
   | 'building_material'
   | 'craftable'
   | 'raw'
@@ -61,34 +75,22 @@ type FilterKey =
   | 'industrial'
   | 'endgame';
 
-const FILTER_TABS: Array<{ key: FilterKey; label: string }> = [
-  { key: 'all', label: '全部材料' },
+const FILTER_OPTIONS: Array<{ key: FilterKey; label: string }> = [
   { key: 'in_backpack', label: '背包现有' },
+  { key: 'all', label: '全部物料' },
   { key: 'building_material', label: '工程建材' },
   { key: 'craftable', label: '可手搓' },
-  { key: 'raw', label: '基础矿产' },
+  { key: 'raw', label: '矿产流体' },
   { key: 'refined', label: '冶炼精炼' },
   { key: 'industrial', label: '组件化工' },
   { key: 'endgame', label: '科研终局' },
 ];
 
-const CATEGORY_SECTION_LABELS: Record<ItemCategory, string> = {
-  raw: '01 // 基础矿产与流体',
-  smelt: '02 // 初级冶炼产物',
-  fluid: '03 // 精炼流体燃料',
-  component: '04 // 工业基础组件',
-  chemical: '05 // 精密化工产物',
-  endgame: '06 // 科研矩阵与戴森终局',
-};
-
-const CATEGORY_ORDER: ItemCategory[] = [
-  'raw',
-  'smelt',
-  'fluid',
-  'component',
-  'chemical',
-  'endgame',
-];
+function formatCompactCount(qty: number): string {
+  if (qty >= 1_000_000) return `${(qty / 1_000_000).toFixed(1)}M`;
+  if (qty >= 10_000) return `${(qty / 1_000).toFixed(1)}k`;
+  return String(qty);
+}
 
 function matchesFilter(
   item: ItemDef,
@@ -96,10 +98,10 @@ function matchesFilter(
   backpackQty: number,
 ): boolean {
   switch (filter) {
-    case 'all':
-      return true;
     case 'in_backpack':
       return backpackQty > 0;
+    case 'all':
+      return true;
     case 'building_material':
       return isConstructionMaterial(item.id);
     case 'craftable':
@@ -121,9 +123,10 @@ export function WarehouseDialog({
   onOpenCraftQueue,
 }: WarehouseDialogProps) {
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<FilterKey>('all');
+  const [filter, setFilter] = useState<FilterKey>('in_backpack');
   const [selectedItemId, setSelectedItemId] = useState<ItemId | null>(null);
 
+  const confirm = useConfirm();
   const warehouse = useRuntimeStore((s) => s.global.warehouse);
   const backpackQuotas = useRuntimeStore((s) => s.global.backpackQuotas);
   const backpackUsedSlots = useRuntimeStore((s) => s.global.backpackUsedSlots);
@@ -131,12 +134,29 @@ export function WarehouseDialog({
   const craftQueue = useRuntimeStore((s) => s.global.craftQueue);
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
   const nodesById = useRuntimeStore((s) => s.nodesById);
+  const graphs = useGraphStore((s) => s.graphs);
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
 
   const unlockedRecipes = useMemo(
     () => getUnlockedRecipes(unlockedTechIds),
     [unlockedTechIds],
   );
+
+  const unlockedSolidVeins = useMemo(() => {
+    const set = new Set<ItemId>();
+    for (const graph of Object.values(graphs)) {
+      for (const n of graph.nodes) {
+        if (
+          n.data.buildingId === 'ore_vein' &&
+          n.data.veinResource &&
+          isMinableSolidVein(n.data.veinResource)
+        ) {
+          set.add(n.data.veinResource);
+        }
+      }
+    }
+    return set;
+  }, [graphs]);
 
   const { storageByItem, storageUsedSlotsTotal, storageLimitSlotsTotal } =
     useMemo(() => {
@@ -167,11 +187,20 @@ export function WarehouseDialog({
       };
     }, [nodesById]);
 
+  const ownedKindCount = useMemo(
+    () => ITEMS_LIST.filter((item) => Math.floor(warehouse[item.id] ?? 0) > 0).length,
+    [warehouse],
+  );
+
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase();
+    // Searching automatically scans all items so players can find 0-stock recipes quickly
+    const effectiveFilter: FilterKey =
+      q && filter === 'in_backpack' ? 'all' : filter;
+
     return ITEMS_LIST.filter((item) => {
       const qty = Math.floor(warehouse[item.id] ?? 0);
-      if (!matchesFilter(item, filter, qty)) return false;
+      if (!matchesFilter(item, effectiveFilter, qty)) return false;
       if (!q) return true;
       return (
         item.name.toLowerCase().includes(q) ||
@@ -180,14 +209,6 @@ export function WarehouseDialog({
       );
     });
   }, [filter, query, warehouse]);
-
-  const groupedSections = useMemo(() => {
-    return CATEGORY_ORDER.map((cat) => ({
-      category: cat,
-      title: CATEGORY_SECTION_LABELS[cat],
-      items: filteredItems.filter((item) => item.category === cat),
-    })).filter((sec) => sec.items.length > 0);
-  }, [filteredItems]);
 
   const queuedCraftCount = useMemo(
     () =>
@@ -203,21 +224,64 @@ export function WarehouseDialog({
     Math.round((backpackUsedSlots / Math.max(1, backpackSlotLimit)) * 100),
   );
 
+  const handleHandMineItem = (item: ItemDef) => {
+    if (isVisitor || !unlockedSolidVeins.has(item.id)) return;
+    if (SOLID_ORE_IDS.includes(item.id)) {
+      handMineResource(item.id, 5);
+      return;
+    }
+    const slotLimit = backpackSlotLimit || BACKPACK_SLOT_LIMIT;
+    const headroom = Math.floor(calcSlotHeadroom(warehouse, item.id, slotLimit));
+    const gain = Math.min(5, headroom);
+    if (gain <= 0) {
+      toast.warning('背包格位已满', {
+        description: `背包上限 ${slotLimit} 格，请先将多余材料存入储物仓或销毁库存。`,
+      });
+      return;
+    }
+    applyMaterialDelta({ [item.id]: gain });
+    toast.success(`已手动采集天然 ${item.name} +${gain}`);
+  };
+
+  const handleConfirmDiscardAll = (item: ItemDef, qty: number) => {
+    if (isVisitor || qty <= 0) return;
+    void confirm({
+      title: 'DISCARD ITEM',
+      subtitle: '永久销毁背包物品',
+      tone: 'danger',
+      confirmText: `确认销毁全部 (${qty.toLocaleString()})`,
+      message: (
+        <span>
+          确定要永久销毁背包中全部{' '}
+          <strong className="text-fg-primary">{item.name}</strong>（共{' '}
+          <strong className="text-danger tabular-nums">
+            {qty.toLocaleString()}
+          </strong>{' '}
+          个）吗？销毁后无法找回，但会立即腾出对应背包格位。
+        </span>
+      ),
+    }).then((ok) => {
+      if (ok) {
+        discardBackpackItem(item.id, qty);
+      }
+    });
+  };
+
   return (
     <>
       <AppDialog
         open={open}
         onOpenChange={onOpenChange}
         title="BACKPACK"
-        subtitle="伊卡洛斯背包 & 物料图鉴"
-        description="建造设施与手搓合成均消耗背包内库存。手采与手搓成品进入背包；产线大宗产物请接入储物仓/储液罐，右键即可取出到背包，点击物料详情可丢弃销毁多余物品。"
+        subtitle="伊卡洛斯背包"
+        description="一个物品占一格，点击查看详情，右键菜单可手搓、设置配送配额、手采或销毁。"
         size="xl"
         footer={
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-[12.5px] text-fg-secondary tabular-nums">
-              <Backpack className="h-4 w-4 text-teal" />
+            <div className="flex items-center gap-2 text-[12px] text-fg-secondary tabular-nums">
+              <Backpack className="h-3.5 w-3.5 text-teal" />
               <span>
-                背包格位{' '}
+                占格{' '}
                 <strong
                   className={
                     backpackUsedSlots >= backpackSlotLimit
@@ -227,10 +291,11 @@ export function WarehouseDialog({
                 >
                   {backpackUsedSlots}/{backpackSlotLimit}
                 </strong>{' '}
-                格
-                {storageLimitSlotsTotal > 0
-                  ? ` · 画布仓储 ${storageUsedSlotsTotal}/${storageLimitSlotsTotal} 格`
-                  : ' · 画布暂无储物仓/储液罐'}
+                · 现有{' '}
+                <strong className="text-fg-primary">{ownedKindCount}</strong> 种
+              </span>
+              <span className="hidden text-fg-muted sm:inline">
+                · 左键详情 · 右键操作
               </span>
             </div>
             <div className="flex items-center gap-2">
@@ -241,7 +306,7 @@ export function WarehouseDialog({
                   onClick={onOpenCraftQueue}
                 >
                   <Hammer className="h-3.5 w-3.5 animate-pulse" />
-                  <span>查看合成进度 ({queuedCraftCount})</span>
+                  <span>合成队列 ({queuedCraftCount})</span>
                 </AppButton>
               ) : null}
               <AppButton size="sm" onClick={() => onOpenChange(false)}>
@@ -251,14 +316,14 @@ export function WarehouseDialog({
           </div>
         }
       >
-        <div className="space-y-3.5">
-          {/* Backpack & Storage Slot Telemetry Bar */}
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <div className="space-y-1.5 rounded-[4px] border border-subtle bg-header p-2.5">
-              <div className="flex items-center justify-between text-[12px] tabular-nums">
+        <div className="space-y-3">
+          {/* Compact Capacity Strip */}
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="space-y-1 rounded-[4px] border border-subtle bg-header px-2.5 py-2">
+              <div className="flex items-center justify-between text-[11.5px] tabular-nums">
                 <span className="inline-flex items-center gap-1.5 font-bold text-fg-primary">
-                  <Backpack className="h-4 w-4 text-teal" />
-                  <span>伊卡洛斯背包容量</span>
+                  <Backpack className="h-3.5 w-3.5 text-teal" />
+                  <span>背包容量</span>
                 </span>
                 <span
                   className={cn(
@@ -273,7 +338,7 @@ export function WarehouseDialog({
                   {backpackUsedSlots} / {backpackSlotLimit} 格 ({backpackPct}%)
                 </span>
               </div>
-              <div className="h-2 w-full overflow-hidden rounded-[2px] border border-subtle bg-base">
+              <div className="h-1.5 w-full overflow-hidden rounded-[2px] border border-subtle bg-base">
                 <div
                   className={cn(
                     'h-full transition-all duration-150',
@@ -286,306 +351,337 @@ export function WarehouseDialog({
                   style={{ width: `${backpackPct}%` }}
                 />
               </div>
-              <div className="flex items-center justify-between text-[10.5px] text-fg-muted">
-                <span>点击任意物料卡片可查看详情、手搓或丢弃销毁</span>
+              <div className="flex items-center justify-between text-[10px] text-fg-muted">
+                <span>同物品合并显示，按堆叠占用总格位</span>
                 {backpackSlotLimit < 64 ? (
                   <span className="tabular-nums text-sky">
-                    物流科技可扩容至{' '}
+                    科技扩容 →{' '}
                     {backpackSlotLimit < 32
-                      ? '32 / 48 / 64'
+                      ? '32/48/64'
                       : backpackSlotLimit < 48
-                        ? '48 / 64'
-                        : '64'}{' '}
+                        ? '48/64'
+                        : '64'}
                     格
                   </span>
                 ) : (
-                  <span className="text-teal">已达最大扩容 (64 格)</span>
+                  <span className="text-teal">已达上限 64 格</span>
                 )}
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-2 rounded-[4px] border border-subtle bg-header p-2.5">
+            <div className="flex items-center justify-between gap-2 rounded-[4px] border border-subtle bg-header px-2.5 py-2">
               <div className="space-y-0.5">
-                <div className="inline-flex items-center gap-1.5 text-[12px] font-bold text-fg-primary">
-                  <Box className="h-4 w-4 text-sky" />
-                  <span>画布仓储总容量</span>
+                <div className="inline-flex items-center gap-1.5 text-[11.5px] font-bold text-fg-primary">
+                  <Box className="h-3.5 w-3.5 text-sky" />
+                  <span>画布仓储 & 配送</span>
                 </div>
-                <div className="text-[11px] text-fg-muted">
-                  右键画布上的储物仓或储液罐即可存取物品
+                <div className="text-[10.5px] text-fg-muted">
+                  储物仓装填配送运输机并开启配送后，将按配额自动补给
                 </div>
               </div>
               <div className="shrink-0 text-right tabular-nums">
-                <div className="text-[14px] font-extrabold text-sky">
+                <div className="text-[13.5px] font-extrabold text-sky">
                   {storageUsedSlotsTotal} / {storageLimitSlotsTotal} 格
                 </div>
-                <div className="text-[10.5px] text-fg-muted">
-                  小仓 20 / 大仓 60 / 罐 50 格/层
+                <div className="text-[10px] text-fg-muted">
+                  右键储物仓可手动存取
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Search & Category Filter Bar */}
+          {/* Search & Filter Row */}
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div className="w-full sm:w-[240px]">
+            <div className="w-full sm:w-[220px]">
               <SearchFilterInput
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onClear={() => setQuery('')}
-                placeholder="搜索材料名称或代号..."
+                placeholder="搜索名称或代号..."
               />
             </div>
 
             <div className="flex flex-wrap items-center gap-1">
-              {FILTER_TABS.map((tab) => (
+              {FILTER_OPTIONS.map((opt) => (
                 <AppButton
-                  key={tab.key}
+                  key={opt.key}
                   size="xs"
-                  active={filter === tab.key}
-                  onClick={() => setFilter(tab.key)}
+                  active={filter === opt.key}
+                  onClick={() => setFilter(opt.key)}
                 >
-                  {tab.label}
+                  <span>{opt.label}</span>
+                  {opt.key === 'in_backpack' ? (
+                    <span className="ml-0.5 text-[10px] opacity-80 tabular-nums">
+                      ({ownedKindCount})
+                    </span>
+                  ) : null}
                 </AppButton>
               ))}
             </div>
           </div>
 
-          {/* Grouped Material Grid */}
-          {groupedSections.length > 0 ? (
-            <div className="space-y-4">
-              {groupedSections.map((section) => (
-                <div key={section.category} className="space-y-2">
-                  <div className="flex items-center justify-between border-b border-subtle pb-1 text-[12px] font-bold tracking-wider text-fg-muted">
-                    <span>{section.title}</span>
-                    <span className="tabular-nums">
-                      {String(section.items.length).padStart(2, '0')}
-                    </span>
+          {/* Icon-Only Inventory Grid (1 Item = 1 Tile) */}
+          {filteredItems.length > 0 ? (
+            <div className="grid grid-cols-5 gap-2 sm:grid-cols-7 md:grid-cols-8 lg:grid-cols-10">
+              {filteredItems.map((item) => {
+                const backpackQty = Math.floor(warehouse[item.id] ?? 0);
+                const usedSlots = calcItemSlots(item.id, backpackQty);
+                const inStorage = storageByItem[item.id] ?? 0;
+                const quotaValue =
+                  typeof backpackQuotas?.[item.id] === 'number'
+                    ? backpackQuotas[item.id]!
+                    : null;
+                const isMatRelevantNow =
+                  Boolean(item.isBuildingMaterial) &&
+                  ((STARTER_MATERIALS[item.id as BuildingMaterialId] ?? 0) > 0 ||
+                    RECIPES_LIST.some(
+                      (r) =>
+                        unlockedRecipes.has(r.id) &&
+                        r.outputs.some((o) => o.itemId === item.id),
+                    ));
+                const isLowMat = isMatRelevantNow && backpackQty <= 5;
+                const handRecipe = getHandCraftRecipeForItem(item.id);
+                const canHandCraftNow =
+                  Boolean(handRecipe) && unlockedRecipes.has(handRecipe!.id);
+                const maxCraftable =
+                  canHandCraftNow && handRecipe
+                    ? handRecipe.inputs.reduce((minC, slot) => {
+                        const have = Math.floor(warehouse[slot.itemId] ?? 0);
+                        return Math.min(minC, Math.floor(have / slot.amount));
+                      }, Infinity)
+                    : 0;
+                const canHandMineNow = unlockedSolidVeins.has(item.id);
+
+                const quotaLabel =
+                  quotaValue === 0
+                    ? '禁补'
+                    : quotaValue !== null
+                      ? `限 ${quotaValue}`
+                      : '不限';
+
+                const menuItems: AppMenuEntry[] = [
+                  {
+                    type: 'label',
+                    id: `${item.id}-lbl`,
+                    label: `${item.name} // ${item.shortCode}`,
+                  },
+                  {
+                    id: `${item.id}-detail`,
+                    label: '查看物品详情',
+                    icon: <Eye className="h-3.5 w-3.5 text-sky" />,
+                    shortcut: '左键',
+                    onSelect: () => setSelectedItemId(item.id),
+                  },
+                ];
+
+                if (!isVisitor) {
+                  if (canHandCraftNow && handRecipe) {
+                    menuItems.push({ type: 'separator', id: `${item.id}-sep-craft` });
+                    menuItems.push({
+                      type: 'sub',
+                      id: `${item.id}-craft-sub`,
+                      label: '手搓合成',
+                      icon: <Hammer className="h-3.5 w-3.5 text-teal" />,
+                      shortcut: `可造 ${maxCraftable}`,
+                      items: [1, 5, 10].map((cnt) => ({
+                        id: `${item.id}-craft-${cnt}`,
+                        label: `手搓 ×${cnt}`,
+                        disabled: maxCraftable < cnt,
+                        onSelect: () => {
+                          if (enqueueManualCraft(handRecipe.id, cnt)) {
+                            onOpenCraftQueue();
+                          }
+                        },
+                      })),
+                    });
+                  }
+
+                  if (canHandMineNow) {
+                    menuItems.push({
+                      id: `${item.id}-mine`,
+                      label: '手动采集 +5',
+                      icon: <Pickaxe className="h-3.5 w-3.5 text-teal" />,
+                      onSelect: () => handleHandMineItem(item),
+                    });
+                  }
+
+                  menuItems.push({ type: 'separator', id: `${item.id}-sep-quota` });
+                  menuItems.push({
+                    type: 'sub',
+                    id: `${item.id}-quota-sub`,
+                    label: '仓储配送配额',
+                    icon: <SlidersHorizontal className="h-3.5 w-3.5 text-sky" />,
+                    shortcut: quotaLabel,
+                    items: BACKPACK_QUOTA_PRESETS.map((preset) => ({
+                      id: `${item.id}-quota-${String(preset.value)}`,
+                      label: preset.label,
+                      icon:
+                        quotaValue === preset.value ? (
+                          <Check className="h-3 w-3 text-teal" />
+                        ) : undefined,
+                      onSelect: () =>
+                        setBackpackItemQuota(item.id, preset.value),
+                    })),
+                  });
+
+                  if (backpackQty > 0) {
+                    const drop10 = Math.min(10, backpackQty);
+                    const dropStack = Math.min(item.stackSize, backpackQty);
+                    menuItems.push({
+                      type: 'separator',
+                      id: `${item.id}-sep-drop`,
+                    });
+                    menuItems.push({
+                      type: 'sub',
+                      id: `${item.id}-drop-sub`,
+                      label: '丢弃销毁',
+                      icon: <Trash2 className="h-3.5 w-3.5 text-danger" />,
+                      danger: true,
+                      items: [
+                        {
+                          id: `${item.id}-drop-10`,
+                          label: `丢弃 ×${drop10}`,
+                          onSelect: () => discardBackpackItem(item.id, drop10),
+                        },
+                        {
+                          id: `${item.id}-drop-stack`,
+                          label: `丢弃 1 组 (${dropStack})`,
+                          onSelect: () =>
+                            discardBackpackItem(item.id, dropStack),
+                        },
+                        {
+                          type: 'separator',
+                          id: `${item.id}-drop-sep`,
+                        },
+                        {
+                          id: `${item.id}-drop-all`,
+                          label: `全部销毁 (${backpackQty.toLocaleString()})`,
+                          danger: true,
+                          onSelect: () =>
+                            handleConfirmDiscardAll(item, backpackQty),
+                        },
+                      ],
+                    });
+                  }
+                }
+
+                const tooltipContent = (
+                  <div className="space-y-1 text-[11px] tabular-nums">
+                    <div className="flex items-center justify-between gap-3 font-bold text-fg-primary">
+                      <span>{item.name}</span>
+                      <span className="text-[10px] font-semibold text-fg-muted">
+                        {item.stackSize}/格
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-fg-secondary">
+                      <span>
+                        背包{' '}
+                        <strong
+                          className={
+                            backpackQty > 0 ? 'text-teal' : 'text-fg-muted'
+                          }
+                        >
+                          {backpackQty.toLocaleString()}
+                        </strong>
+                        {usedSlots > 0 ? ` (${usedSlots}格)` : ''}
+                      </span>
+                      {inStorage > 0 ? (
+                        <span className="text-sky">
+                          仓储 {inStorage.toLocaleString()}
+                        </span>
+                      ) : null}
+                      {quotaValue !== null ? (
+                        <span
+                          className={
+                            quotaValue === 0 ? 'text-danger' : 'text-amber'
+                          }
+                        >
+                          {quotaValue === 0 ? '禁补' : `配额 ${quotaValue}`}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="border-t border-subtle pt-1 text-[10px] text-fg-muted">
+                      左键详情 · 右键更多操作
+                    </div>
                   </div>
+                );
 
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                    {section.items.map((item) => {
-                      const backpackQty = Math.floor(warehouse[item.id] ?? 0);
-                      const usedSlots = calcItemSlots(item.id, backpackQty);
-                      const inStorage = storageByItem[item.id] ?? 0;
-                      const isMat = isConstructionMaterial(item.id);
-                      const quotaValue =
-                        typeof backpackQuotas?.[item.id] === 'number'
-                          ? backpackQuotas[item.id]!
-                          : null;
-                      const isMatRelevantNow =
-                        Boolean(item.isBuildingMaterial) &&
-                        ((STARTER_MATERIALS[item.id as BuildingMaterialId] ?? 0) > 0 ||
-                          RECIPES_LIST.some(
-                            (r) =>
-                              unlockedRecipes.has(r.id) &&
-                              r.outputs.some((o) => o.itemId === item.id),
-                          ));
-                      const isLowMat = isMatRelevantNow && backpackQty <= 5;
-                      const handRecipe = getHandCraftRecipeForItem(item.id);
-                      const canHandCraftNow =
-                        Boolean(handRecipe) &&
-                        unlockedRecipes.has(handRecipe!.id);
-                      const isSolidVein = isMinableSolidVein(item.id);
-
-                      return (
-                        <div
-                          key={item.id}
+                return (
+                  <AppContextMenu key={item.id} items={menuItems}>
+                    <div>
+                      <AppTooltip content={tooltipContent} side="top">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedItemId(item.id)}
+                          aria-label={`${item.name} ${backpackQty}`}
                           className={cn(
-                            'group flex w-full flex-col gap-2 rounded-[3px] border border-l-2 bg-header px-3 py-2.5 text-left transition-colors hover:border-teal hover:bg-cell',
-                            isLowMat
-                              ? 'border-amber/60 border-l-amber'
-                              : isMat
-                                ? 'border-subtle border-l-teal'
-                                : backpackQty > 0
-                                  ? 'border-subtle border-l-sky'
-                                  : 'border-subtle border-l-strong',
+                            'group relative flex aspect-square w-full cursor-pointer items-center justify-center rounded-[3px] border transition-colors',
+                            backpackQty > 0
+                              ? isLowMat
+                                ? 'border-amber/70 bg-header hover:border-amber hover:bg-cell'
+                                : 'border-subtle bg-header hover:border-teal hover:bg-cell'
+                              : 'border-subtle/60 bg-base/70 opacity-60 hover:border-strong hover:bg-header hover:opacity-100',
                           )}
                         >
-                          <button
-                            type="button"
-                            onClick={() => setSelectedItemId(item.id)}
-                            className="flex w-full cursor-pointer items-center justify-between gap-2.5 text-left"
+                          {/* Tiny top-left quota marker only when constrained */}
+                          {quotaValue === 0 ? (
+                            <span className="pointer-events-none absolute left-1 top-1 rounded-[2px] border border-danger/60 bg-danger-soft px-1 text-[9px] font-bold leading-tight text-danger">
+                              禁
+                            </span>
+                          ) : quotaValue !== null ? (
+                            <span className="pointer-events-none absolute left-1 top-1 rounded-[2px] border border-amber/60 bg-amber-soft px-1 text-[9px] font-bold leading-tight text-amber">
+                              限
+                            </span>
+                          ) : null}
+
+                          <GameIcon
+                            kind="item"
+                            id={item.id}
+                            size={38}
+                            alt={item.name}
+                            fallbackCode={item.shortCode}
+                            fallbackTone={item.tone}
+                            className={cn(
+                              'transition-transform duration-100 group-hover:scale-105',
+                              backpackQty === 0 && 'grayscale-[35%]',
+                            )}
+                          />
+
+                          {/* Bottom-right quantity readout */}
+                          <span
+                            className={cn(
+                              'pointer-events-none absolute bottom-1 right-1 rounded-[2px] bg-panel/90 px-1 py-[0.5px] text-[11px] font-extrabold leading-none tabular-nums',
+                              isLowMat
+                                ? 'text-amber'
+                                : backpackQty > 0
+                                  ? 'text-fg-primary'
+                                  : 'text-fg-muted',
+                            )}
                           >
-                            <div className="flex min-w-0 items-center gap-2.5">
-                              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[3px] border border-subtle bg-base">
-                                <GameIcon
-                                  kind="item"
-                                  id={item.id}
-                                  size={28}
-                                  alt={item.name}
-                                  fallbackCode={item.shortCode}
-                                  fallbackTone={item.tone}
-                                />
-                              </div>
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="truncate text-[13.5px] font-bold text-fg-primary group-hover:text-teal">
-                                    {item.name}
-                                  </span>
-                                  <span className="shrink-0 rounded-[2px] border border-subtle bg-base px-1 text-[10px] text-fg-muted">
-                                    {item.stackSize}/格
-                                  </span>
-                                </div>
-                                <div className="mt-0.5 flex flex-wrap items-center gap-1">
-                                  {isMat ? (
-                                    <StateTag tone="teal">建材</StateTag>
-                                  ) : null}
-                                  {quotaValue === 0 ? (
-                                    <StateTag tone="red">禁补</StateTag>
-                                  ) : quotaValue !== null ? (
-                                    <StateTag tone="orange">
-                                      限 {quotaValue}
-                                    </StateTag>
-                                  ) : null}
-                                  {item.proliferatorTier ? (
-                                    <StateTag tone="purple">增产剂</StateTag>
-                                  ) : null}
-                                  {item.state === 'fluid' ? (
-                                    <StateTag tone="blue">流体</StateTag>
-                                  ) : null}
-                                  {item.fuelBurnRatePerMin ||
-                                  item.id === 'deuteron_fuel_rod' ||
-                                  item.id === 'antimatter_fuel_rod' ? (
-                                    <StateTag tone="orange">燃料</StateTag>
-                                  ) : null}
-                                  {usedSlots > 0 ? (
-                                    <span className="text-[10.5px] text-fg-muted tabular-nums">
-                                      占 {usedSlots} 格
-                                    </span>
-                                  ) : null}
-                                </div>
-                              </div>
-                            </div>
-
-                            <div className="shrink-0 text-right tabular-nums">
-                              <div
-                                className={cn(
-                                  'text-[17px] font-extrabold leading-tight',
-                                  isLowMat
-                                    ? 'text-amber'
-                                    : backpackQty > 0
-                                      ? isMat
-                                        ? 'text-teal'
-                                        : 'text-fg-primary'
-                                      : 'text-fg-muted',
-                                )}
-                              >
-                                {backpackQty.toLocaleString()}
-                              </div>
-                              {inStorage > 0 ? (
-                                <div className="text-[10.5px] font-semibold text-sky">
-                                  储物仓 {inStorage.toLocaleString()}
-                                </div>
-                              ) : (
-                                <div className="text-[10.5px] text-fg-muted">
-                                  背包存量
-                                </div>
-                              )}
-                            </div>
-                          </button>
-
-                          <div className="flex w-full items-center justify-between gap-2 border-t border-subtle pt-1.5 text-[11px] text-fg-muted">
-                            <button
-                              type="button"
-                              onClick={() => setSelectedItemId(item.id)}
-                              className="inline-flex min-w-0 flex-1 cursor-pointer items-center gap-1 truncate text-left hover:text-fg-primary"
-                            >
-                              {canHandCraftNow ? (
-                                <>
-                                  <Hammer className="h-3 w-3 shrink-0 text-teal" />
-                                  <span className="truncate text-fg-secondary">
-                                    支持手动合成 / 产线生产
-                                  </span>
-                                </>
-                              ) : handRecipe ? (
-                                <span className="truncate">待解锁配方后可手搓</span>
-                              ) : isSolidVein ? (
-                                <>
-                                  <Pickaxe className="h-3 w-3 shrink-0 text-teal" />
-                                  <span className="truncate">矿脉手采 / 采矿机采集</span>
-                                </>
-                              ) : (
-                                <span className="truncate">需自动化产线获取</span>
-                              )}
-                            </button>
-
-                            <div className="flex shrink-0 items-center gap-1.5">
-                              {!isVisitor ? (
-                                <AppPopover
-                                  side="top"
-                                  align="end"
-                                  title={`AUTO QUOTA // ${item.name}`}
-                                  className="w-[236px]"
-                                  trigger={
-                                    <button
-                                      type="button"
-                                      onClick={(e) => e.stopPropagation()}
-                                      className={cn(
-                                        'inline-flex cursor-pointer items-center gap-1 rounded-[2px] border px-1.5 py-[1px] text-[10px] font-semibold tabular-nums transition-colors',
-                                        quotaValue === 0
-                                          ? 'border-danger/60 bg-danger-soft text-danger'
-                                          : quotaValue !== null
-                                            ? 'border-amber/60 bg-amber-soft text-amber'
-                                            : 'border-subtle bg-panel text-fg-secondary hover:border-teal hover:text-teal',
-                                      )}
-                                    >
-                                      <SlidersHorizontal className="h-2.5 w-2.5" />
-                                      <span>
-                                        {quotaValue === 0
-                                          ? '禁补'
-                                          : quotaValue !== null
-                                            ? `限 ${quotaValue}`
-                                            : '补给配额'}
-                                      </span>
-                                    </button>
-                                  }
-                                >
-                                  <div className="space-y-2">
-                                    <p className="text-[10.5px] leading-snug text-fg-secondary">
-                                      限制同步储物仓自动往背包补给「{item.name}」的库存上限，防止低阶物料塞满背包。
-                                    </p>
-                                    <div className="grid grid-cols-3 gap-1">
-                                      {BACKPACK_QUOTA_PRESETS.map((preset) => (
-                                        <AppButton
-                                          key={preset.label}
-                                          size="xs"
-                                          active={quotaValue === preset.value}
-                                          onClick={() =>
-                                            setBackpackItemQuota(
-                                              item.id,
-                                              preset.value,
-                                            )
-                                          }
-                                          className="px-1 text-[10px] tabular-nums"
-                                        >
-                                          {preset.label}
-                                        </AppButton>
-                                      ))}
-                                    </div>
-                                  </div>
-                                </AppPopover>
-                              ) : null}
-
-                              <button
-                                type="button"
-                                onClick={() => setSelectedItemId(item.id)}
-                                className="inline-flex cursor-pointer items-center gap-0.5 text-fg-secondary hover:text-teal"
-                              >
-                                <span>详情</span>
-                                <ChevronRight className="h-3 w-3" />
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
+                            {formatCompactCount(backpackQty)}
+                          </span>
+                        </button>
+                      </AppTooltip>
+                    </div>
+                  </AppContextMenu>
+                );
+              })}
             </div>
           ) : (
-            <div className="rounded-[3px] border border-subtle bg-header py-8 text-center text-[13px] text-fg-muted">
-              未找到匹配 “{query}” 的材料
+            <div className="flex flex-col items-center justify-center gap-2 rounded-[3px] border border-subtle bg-header py-10 text-center">
+              <StateTag tone="muted">EMPTY</StateTag>
+              <div className="text-[12.5px] text-fg-muted">
+                {query.trim()
+                  ? `未找到匹配 “${query}” 的物料`
+                  : filter === 'in_backpack'
+                    ? '背包当前为空，可切换「全部物料 / 可手搓」查看或合成'
+                    : '当前分类下暂无物料'}
+              </div>
+              {filter === 'in_backpack' && !query.trim() ? (
+                <AppButton size="xs" onClick={() => setFilter('all')}>
+                  查看全部物料
+                </AppButton>
+              ) : null}
             </div>
           )}
         </div>

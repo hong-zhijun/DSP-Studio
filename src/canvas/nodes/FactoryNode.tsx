@@ -1139,7 +1139,7 @@ export const FactoryNode = memo(function FactoryNode({
       );
     }
 
-    // 5. Storage Mk.I (md: 210px, compact icon + count + optional output filter + slot readout)
+    // 5. Storage Mk.I (md: 210px, compact icon + count + optional output filter + bot indicator)
     if (data.buildingId === 'storage_mk1') {
       const displayItem = storageFilterItem ?? topStoredItem;
       const filteredStock = storageFilterItem
@@ -1149,56 +1149,94 @@ export const FactoryNode = memo(function FactoryNode({
             )?.amount ?? 0,
           )
         : storedCount;
+      const botCount = runtime?.botCount ?? data.botCount ?? 0;
+      const showBotStrip = botCount > 0 || data.storageSyncMaterials === true;
       return (
-        <div className="flex w-full items-center gap-2">
-          <div
-            className={cn(
-              'flex h-10 w-10 shrink-0 items-center justify-center rounded-[3px] border bg-cell',
-              storageFilterItem ? 'border-teal/55' : 'border-subtle',
-            )}
-          >
-            {displayItem ? (
-              <GameIcon
-                kind="item"
-                id={displayItem.id}
-                size={34}
-                alt={displayItem.name}
-                fallbackCode={displayItem.shortCode}
-                fallbackTone={displayItem.tone}
-              />
-            ) : (
-              <span className="text-[10.5px] font-bold text-fg-muted">空仓</span>
-            )}
+        <div className="flex w-full flex-col gap-1.5">
+          <div className="flex w-full items-center gap-2">
+            <div
+              className={cn(
+                'flex h-10 w-10 shrink-0 items-center justify-center rounded-[3px] border bg-cell',
+                storageFilterItem ? 'border-teal/55' : 'border-subtle',
+              )}
+            >
+              {displayItem ? (
+                <GameIcon
+                  kind="item"
+                  id={displayItem.id}
+                  size={34}
+                  alt={displayItem.name}
+                  fallbackCode={displayItem.shortCode}
+                  fallbackTone={displayItem.tone}
+                />
+              ) : (
+                <span className="text-[10.5px] font-bold text-fg-muted">空仓</span>
+              )}
+            </div>
+            <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+              {storageFilterItem ? (
+                <span className="truncate text-[11px] font-bold leading-tight text-teal">
+                  滤: {storageFilterItem.name}
+                </span>
+              ) : (
+                <span className="truncate text-[12px] font-semibold leading-tight text-fg-primary">
+                  {topStoredItem ? topStoredItem.name : '待入库仓储'}
+                </span>
+              )}
+              <span className="truncate text-[15px] font-extrabold leading-tight text-sky tabular-nums">
+                {filteredStock}{' '}
+                <span className="text-[10.5px] font-semibold text-fg-muted">
+                  {storageFilterItem && storedCount !== filteredStock
+                    ? `/ 总 ${storedCount}`
+                    : '· 右键取货'}
+                </span>
+              </span>
+            </div>
           </div>
-          <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-            {storageFilterItem ? (
-              <span className="truncate text-[11px] font-bold leading-tight text-teal">
-                滤: {storageFilterItem.name}
+
+          {showBotStrip ? (
+            <div
+              className={cn(
+                'flex items-center justify-between gap-1.5 rounded-[2px] border px-1.5 py-0.5 text-[10px] tabular-nums',
+                data.storageSyncMaterials && botCount > 0
+                  ? 'border-teal/45 bg-teal-soft/40 text-teal'
+                  : data.storageSyncMaterials
+                    ? 'border-amber/50 bg-amber-soft/50 text-amber'
+                    : 'border-subtle bg-cell text-fg-secondary',
+              )}
+            >
+              <span className="inline-flex items-center gap-1 font-semibold">
+                <GameIcon
+                  kind="item"
+                  id="logistics_bot"
+                  size={13}
+                  alt="配送运输机"
+                  fallbackCode="BOT"
+                  fallbackTone="teal"
+                />
+                <span>配送机 {botCount}/10</span>
               </span>
-            ) : (
-              <span className="truncate text-[12px] font-semibold leading-tight text-fg-primary">
-                {topStoredItem ? topStoredItem.name : '待入库仓储'}
+              <span className="font-bold">
+                {data.storageSyncMaterials
+                  ? botCount > 0
+                    ? 'SYNC'
+                    : '缺机'
+                  : '待机'}
               </span>
-            )}
-            <span className="truncate text-[15px] font-extrabold leading-tight text-sky tabular-nums">
-              {filteredStock}{' '}
-              <span className="text-[10.5px] font-semibold text-fg-muted">
-                {storageFilterItem && storedCount !== filteredStock
-                  ? `/ 总 ${storedCount}`
-                  : '· 右键取货'}
-              </span>
-            </span>
-          </div>
+            </div>
+          ) : null}
         </div>
       );
     }
 
-    // 5a. Storage Mk.II (md: 210px, 60 slots/stack + dual output filter badges)
+    // 5a. Storage Mk.II (md: 210px, 60 slots/stack + dual output filter badges + bot indicator)
     if (data.buildingId === 'storage_mk2') {
       const filters = data.portOutFilters ?? {};
       const out0Item = filters['out-0'] ? ITEMS_BY_ID[filters['out-0']] : null;
       const out1Item = filters['out-1'] ? ITEMS_BY_ID[filters['out-1']] : null;
       const displayItem = topStoredItem ?? out0Item ?? out1Item;
+      const botCount = runtime?.botCount ?? data.botCount ?? 0;
+      const showBotStrip = botCount > 0 || data.storageSyncMaterials === true;
 
       return (
         <div className="flex w-full flex-col gap-1.5">
@@ -1214,7 +1252,7 @@ export const FactoryNode = memo(function FactoryNode({
                   fallbackTone={displayItem.tone}
                 />
               ) : (
-                <span className="text-[10px] font-bold text-fg-muted">空仓</span>
+                <span className="text-[10.5px] font-bold text-fg-muted">空仓</span>
               )}
             </div>
             <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
@@ -1229,6 +1267,38 @@ export const FactoryNode = memo(function FactoryNode({
               </span>
             </div>
           </div>
+
+          {showBotStrip ? (
+            <div
+              className={cn(
+                'flex items-center justify-between gap-1.5 rounded-[2px] border px-1.5 py-0.5 text-[10px] tabular-nums',
+                data.storageSyncMaterials && botCount > 0
+                  ? 'border-teal/45 bg-teal-soft/40 text-teal'
+                  : data.storageSyncMaterials
+                    ? 'border-amber/50 bg-amber-soft/50 text-amber'
+                    : 'border-subtle bg-cell text-fg-secondary',
+              )}
+            >
+              <span className="inline-flex items-center gap-1 font-semibold">
+                <GameIcon
+                  kind="item"
+                  id="logistics_bot"
+                  size={13}
+                  alt="配送运输机"
+                  fallbackCode="BOT"
+                  fallbackTone="teal"
+                />
+                <span>配送机 {botCount}/10</span>
+              </span>
+              <span className="font-bold">
+                {data.storageSyncMaterials
+                  ? botCount > 0
+                    ? 'SYNC'
+                    : '缺机'
+                  : '待机'}
+              </span>
+            </div>
+          ) : null}
 
           <div className="grid grid-cols-2 gap-1 text-[10px] tabular-nums">
             {[

@@ -1114,9 +1114,12 @@ export const useGraphStore = create<GraphState>((set, get) => ({
             }
           : {}),
         ...(buildingId === 'storage_mk1'
-          ? { storageLimitRatio: 1, storageOutFilter: null }
+          ? { storageLimitRatio: 1, storageOutFilter: null, botCount: 0 }
           : {}),
-        ...(buildingId === 'storage_mk2' || buildingId === 'fluid_tank'
+        ...(buildingId === 'storage_mk2'
+          ? { portOutFilters: {}, storageLimitRatio: 1, botCount: 0 }
+          : {}),
+        ...(buildingId === 'fluid_tank'
           ? { portOutFilters: {}, storageLimitRatio: 1 }
           : {}),
         ...(buildingId === 'planetary_logistics_station'
@@ -1607,6 +1610,12 @@ export const useGraphStore = create<GraphState>((set, get) => ({
 
     const clonedData = structuredClone(original.data);
     if (
+      clonedData.buildingId === 'storage_mk1' ||
+      clonedData.buildingId === 'storage_mk2'
+    ) {
+      clonedData.botCount = 0;
+    }
+    if (
       clonedData.buildingId === 'planetary_logistics_station' ||
       clonedData.buildingId === 'interstellar_logistics_station'
     ) {
@@ -1695,6 +1704,12 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const pastedNodes: Node<FactoryNodeData>[] = srcNodes.map((n) => {
       const freshId = idMap.get(n.id)!;
       const data = structuredClone(n.data);
+      if (
+        data.buildingId === 'storage_mk1' ||
+        data.buildingId === 'storage_mk2'
+      ) {
+        data.botCount = 0;
+      }
       if (
         data.buildingId === 'planetary_logistics_station' ||
         data.buildingId === 'interstellar_logistics_station'
@@ -2707,6 +2722,12 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       const freshId = idMap.get(inner.id)!;
       const data = structuredClone(inner.data);
       if (
+        data.buildingId === 'storage_mk1' ||
+        data.buildingId === 'storage_mk2'
+      ) {
+        data.botCount = 0;
+      }
+      if (
         data.buildingId === 'planetary_logistics_station' ||
         data.buildingId === 'interstellar_logistics_station'
       ) {
@@ -2924,6 +2945,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           storageOutFilter: n.data.storageOutFilter,
           portOutFilters: n.data.portOutFilters,
           logisticsSlots: n.data.logisticsSlots,
+          botCount: n.data.botCount,
           droneCount: n.data.droneCount,
           vesselCount: n.data.vesselCount,
           warperCount: n.data.warperCount,

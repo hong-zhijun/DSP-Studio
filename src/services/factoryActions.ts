@@ -1322,6 +1322,16 @@ export function enqueueManualCraft(recipeId: RecipeId, count = 1): boolean {
   }
 
   const craftSlotLimit = runtimeGlobal.backpackSlotLimit || BACKPACK_SLOT_LIMIT;
+  for (const queued of runtimeGlobal.craftQueue) {
+    const qRecipe = RECIPES_BY_ID[queued.recipeId];
+    if (!qRecipe) continue;
+    const rem = Math.max(0, queued.totalCount - queued.completedCount);
+    if (rem <= 0) continue;
+    for (const qOut of qRecipe.outputs) {
+      simulated[qOut.itemId] =
+        (simulated[qOut.itemId] ?? 0) + qOut.amount * rem;
+    }
+  }
   for (const outSlot of recipe.outputs) {
     const headroom = calcSlotHeadroom(simulated, outSlot.itemId, craftSlotLimit);
     if (headroom < outSlot.amount * count) {
@@ -2731,6 +2741,14 @@ export function sanitizeAndRecomputeBlueprint(
     );
     cleanData.enabled = cleanData.enabled !== false;
     if (
+      cleanData.buildingId === 'storage_mk1' ||
+      cleanData.buildingId === 'storage_mk2'
+    ) {
+      cleanData.botCount = 0;
+    } else {
+      delete cleanData.botCount;
+    }
+    if (
       cleanData.buildingId === 'planetary_logistics_station' ||
       cleanData.buildingId === 'interstellar_logistics_station'
     ) {
@@ -3045,6 +3063,125 @@ export function adjustLogisticsWarpers(
   runtime.applyOptimisticWarehouseDelta({ space_warper: removed });
   runtime.applyOptimisticNodeWarperCount(nodeId, current - removed);
   return true;
+}
+
+const MAX_STORAGE_BOTS_UI = 10;
+
+export function trySetStorageBotCount(
+  nodeId: string,
+  targetCount: number,
+): boolean {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止装填或取回配送运输机');
+    return false;
+  }
+
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId];
+  const node = activeGraph?.nodes.find((n) => n.id === nodeId);
+  if (
+    !node ||
+    (node.data.buildingId !== 'storage_mk1' &&
+      node.data.buildingId !== 'storage_mk2')
+  ) {
+    toast.warning('仅储物仓与大型储物仓支持装填配送运输机');
+    return false;
+  }
+
+  const runtime = useRuntimeStore.getState();
+  const current = Math.max(
+    0,
+    Math.min(
+      MAX_STORAGE_BOTS_UI,
+      Math.floor(runtime.nodesById[nodeId]?.botCount ?? node.data.botCount ?? 0),
+    ),
+  );
+  const clampedTarget = Math.max(
+    0,
+    Math.min(MAX_STORAGE_BOTS_UI, Math.floor(Number(targetCount) || 0)),
+  );
+  const requestedDelta = clampedTarget - current;
+  if (requestedDelta === 0) return true;
+
+  const warehouse = runtime.global.warehouse;
+  const slotLimit = runtime.global.backpackSlotLimit || BACKPACK_SLOT_LIMIT;
+
+  if (requestedDelta > 0) {
+    const space = Math.max(0, MAX_STORAGE_BOTS_UI - current);
+    if (space <= 0) {
+      toast.info(`配送运输机机位已满 (${MAX_STORAGE_BOTS_UI}/${MAX_STORAGE_BOTS_UI})`);
+      return false;
+    }
+    const inBackpack = Math.floor(warehouse.logistics_bot ?? 0);
+    if (inBackpack <= 0) {
+      toast.warning('背包中暂无可用的配送运输机', {
+        description: '请在科技树解锁 [T06] 高速物流与垂直建造 I 后手搓或生产配送运输机。',
+      });
+      return false;
+    }
+    const added = Math.min(requestedDelta, space, inBackpack);
+    if (added <= 0) return false;
+
+    engineClient.send({
+      type: 'SET_LOGISTICS_VEHICLES',
+      nodeId,
+      kind: 'bot',
+      delta: added,
+    });
+    runtime.applyOptimisticWarehouseDelta({ logistics_bot: -added });
+    runtime.applyOptimisticNodeBotCount(nodeId, current + added);
+    return true;
+  }
+
+  if (current <= 0) {
+    toast.info('储物仓内已无配送运输机可取回');
+    return false;
+  }
+  const headroom = Math.floor(
+    calcSlotHeadroom(warehouse, 'logistics_bot', slotLimit),
+  );
+  if (headroom <= 0) {
+    toast.warning('背包格位已满，无法取回配送运输机');
+    return false;
+  }
+  const removed = Math.min(-requestedDelta, current, headroom);
+  if (removed <= 0) return false;
+
+  engineClient.send({
+    type: 'SET_LOGISTICS_VEHICLES',
+    nodeId,
+    kind: 'bot',
+    delta: -removed,
+  });
+  runtime.applyOptimisticWarehouseDelta({ logistics_bot: removed });
+  runtime.applyOptimisticNodeBotCount(nodeId, current - removed);
+  return true;
+}
+
+export function discardBackpackItem(
+  itemId: ItemId,
+  rawAmount: number,
+): number {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止丢弃背包物品');
+    return 0;
+  }
+  const runtime = useRuntimeStore.getState();
+  const have = Math.floor(runtime.global.warehouse[itemId] ?? 0);
+  const actual = Math.min(Math.floor(rawAmount), have);
+  if (actual <= 0) return 0;
+
+  engineClient.send({
+    type: 'DISCARD_BACKPACK_ITEM',
+    itemId,
+    amount: actual,
+  });
+  runtime.applyOptimisticWarehouseDelta({ [itemId]: -actual });
+  const item = ITEMS_BY_ID[itemId];
+  toast.warning(`已丢弃销毁 ${item.name} ×${actual.toLocaleString()}`, {
+    description: '对应背包格位已立即释放。',
+  });
+  return actual;
 }
 
 export function setBackpackItemQuota(

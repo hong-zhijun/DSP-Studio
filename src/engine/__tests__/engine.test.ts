@@ -1063,8 +1063,8 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
 describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () => {
   const allTechs: TechId[] = TECH_TREE_LIST.map((t) => t.id);
 
-  it('defines complete V2/V3/V5 data tables (77 items, 40 buildings, 71 recipes, 42 techs, 6 planets)', () => {
-    expect(ITEMS_LIST.length).toBe(77);
+  it('defines complete V2/V3/V5 data tables (78 items, 40 buildings, 72 recipes, 42 techs, 6 planets)', () => {
+    expect(ITEMS_LIST.length).toBe(78);
     expect(BUILDING_MATERIAL_IDS.length).toBe(16);
     expect(SOLID_ORE_IDS).toEqual(
       expect.arrayContaining([
@@ -1093,8 +1093,8 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
     expect(getFacilityForBuilding('particle_collider')).toBe('particle_collider');
     expect(getFacilityForBuilding('matrix_lab_mk2')).toBe('matrix_lab');
 
-    // 21 V1 + 26 V2 + 12 V3 + 12 V5 recipes = 71
-    expect(RECIPES_LIST.length).toBe(71);
+    // 21 V1 + 26 V2 + 12 V3 + 13 V5 recipes = 72
+    expect(RECIPES_LIST.length).toBe(72);
     // 12 V1 + 12 V2 + 8 V3 + 10 V5 techs = 42
     expect(TECH_TREE_LIST.length).toBe(42);
 
@@ -1622,6 +1622,7 @@ describe('FixedTimestepEngine (DSP-Studio V3 Endgame & Upgrade Chains)', () => {
     const graph: EngineGraphSnapshot = {
       activeBoardId: 'b1',
       nodes: [
+        { id: 'pwr', boardId: 'b1', buildingId: 'wind_turbine', enabled: true, stackCount: 1 },
         {
           id: 'st2',
           boardId: 'b1',
@@ -1647,6 +1648,7 @@ describe('FixedTimestepEngine (DSP-Studio V3 Endgame & Upgrade Chains)', () => {
           enabled: true,
           stackCount: 1,
           storageSyncMaterials: true,
+          botCount: 4,
         },
       ],
       edges: [
@@ -3016,8 +3018,9 @@ describe('Audit Hardening (Tech Tree DAG Closure & Engine Edge Cases)', () => {
     const graph: EngineGraphSnapshot = {
       activeBoardId: 'b1',
       nodes: [
+        { id: 'pwr', boardId: 'b1', buildingId: 'wind_turbine', enabled: true, stackCount: 1 },
         { id: 'src', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1, storageOutFilter: 'frame_material' },
-        { id: 'dst', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1, storageSyncMaterials: true },
+        { id: 'dst', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1, storageSyncMaterials: true, botCount: 6 },
       ],
       edges: [
         { id: 'e1', boardId: 'b1', source: 'src', sourceHandle: 'out-0', target: 'dst', targetHandle: 'in-0', beltTier: 1 },
@@ -3771,12 +3774,13 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
     expect(ilsEng.getBackpackTotals().space_warper).toBeCloseTo(backpackBefore + warpersLeft, 0);
   });
 
-  it('enforces per-item backpackQuotas on storageSyncMaterials auto-sync', () => {
+  it('enforces mounted logistics_bot requirement and per-item backpackQuotas on storage delivery', () => {
     const graph: EngineGraphSnapshot = {
       activeBoardId: 'b1',
       nodes: [
+        { id: 'pwr', boardId: 'b1', buildingId: 'wind_turbine', enabled: true, stackCount: 1 },
         { id: 'src', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1, storageOutFilter: 'iron_ingot' },
-        { id: 'dst', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1, storageSyncMaterials: true },
+        { id: 'dst', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1, storageSyncMaterials: true, botCount: 0 },
       ],
       edges: [
         { id: 'e1', boardId: 'b1', source: 'src', sourceHandle: 'out-0', target: 'dst', targetHandle: 'in-0', beltTier: 2 },
@@ -3786,7 +3790,7 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
     eng.initFromSnapshot(
       graph,
       makeEngineState({
-        warehouse: { iron_ingot: 10 },
+        warehouse: { iron_ingot: 10, logistics_bot: 6 },
         backpackQuotas: { iron_ingot: 25 },
         nodeStates: {
           src: { inputs: {}, outputs: {}, storage: { iron_ingot: 100 } },
@@ -3794,6 +3798,17 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
       }),
       1,
     );
+
+    // Without mounted logistics bots, storageSyncMaterials must NOT deliver to backpack
+    for (let i = 0; i < 300; i++) eng.stepOnce(1 / 60);
+    expect(eng.getBackpackTotals().iron_ingot).toBe(10);
+    expect(eng.getTelemetrySnapshot().nodes.dst.botCount).toBe(0);
+
+    // Mount 5 logistics bots from backpack -> storage
+    expect(eng.setLogisticsVehicles('dst', 'bot', 5)).toBe(5);
+    expect(eng.getBackpackTotals().logistics_bot).toBe(1);
+    expect(eng.getTelemetrySnapshot().nodes.dst.botCount).toBe(5);
+
     for (let i = 0; i < 600; i++) eng.stepOnce(1 / 60);
     // Sync must stop cleanly at quota = 25!
     expect(eng.getBackpackTotals().iron_ingot).toBe(25);
@@ -3803,6 +3818,12 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
     eng.setBackpackQuota('iron_ingot', 40);
     for (let i = 0; i < 600; i++) eng.stepOnce(1 / 60);
     expect(eng.getBackpackTotals().iron_ingot).toBe(40);
+
+    // Unloading 2 bots returns them to backpack; demolishing storage refunds remaining 3 bots
+    expect(eng.setLogisticsVehicles('dst', 'bot', -2)).toBe(-2);
+    expect(eng.getBackpackTotals().logistics_bot).toBe(3);
+    eng.patchGraph('b1', [graph.nodes[0], graph.nodes[1]], [], undefined, true);
+    expect(eng.getBackpackTotals().logistics_bot).toBe(6);
   });
 
   it('supports repeatable Tier 10 infinite techs with scaling white matrix costs, totalUniverseMatrixUploaded, bonuses, and full V5 snapshot round-trip', () => {

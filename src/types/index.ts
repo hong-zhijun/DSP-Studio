@@ -129,6 +129,8 @@ export interface FactoryNodeData extends Record<string, unknown> {
   portOutFilters?: Record<string, ItemId | null>;
   /** Configured logistics slots for PLS (3 slots) and ILS (5 slots) */
   logisticsSlots?: LogisticsSlotConfig[];
+  /** Loaded warehouse logistics bots (storage_mk1 / storage_mk2, max 10) */
+  botCount?: number;
   /** Loaded planetary logistics drones (PLS/ILS, max 50) */
   droneCount?: number;
   /** Loaded interstellar logistics vessels (ILS, max 10) */

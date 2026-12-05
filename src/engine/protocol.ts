@@ -62,6 +62,7 @@ export interface EngineNodeDescriptor {
   storageOutFilter?: ItemId | null;
   portOutFilters?: Record<string, ItemId | null>;
   logisticsSlots?: LogisticsSlotConfig[];
+  botCount?: number;
   droneCount?: number;
   vesselCount?: number;
   warperCount?: number;
@@ -120,6 +121,7 @@ export interface NodeRuntimeMetrics {
   storageAutoLimitSlots?: number;
   accumulatorEnergyKj?: number;
   accumulatorCapacityKj?: number;
+  botCount?: number;
   droneCount?: number;
   vesselCount?: number;
   warperCount?: number;
@@ -256,6 +258,7 @@ export interface SerializedNodeState {
   storage?: Record<string, number>;
   storageSprayPoints?: Record<string, number>;
   energyKj?: number;
+  botCount?: number;
   droneCount?: number;
   vesselCount?: number;
   warperCount?: number;
@@ -379,7 +382,7 @@ export type EngineCommand =
   | {
       type: 'SET_LOGISTICS_VEHICLES';
       nodeId: string;
-      kind: 'drone' | 'vessel' | 'warper';
+      kind: 'drone' | 'vessel' | 'warper' | 'bot';
       delta: number;
     }
   | {

@@ -418,6 +418,25 @@ function normalizeV5WorkspacePayload(
           delete nextData.splitterInputPriority;
           changed = true;
         }
+        if (
+          data.buildingId === 'storage_mk1' ||
+          data.buildingId === 'storage_mk2'
+        ) {
+          if (data.botCount !== undefined) {
+            const clamped = Math.max(
+              0,
+              Math.min(10, Math.floor(Number(data.botCount) || 0)),
+            );
+            if (clamped !== data.botCount) {
+              nextData = { ...nextData, botCount: clamped };
+              changed = true;
+            }
+          }
+        } else if (data.botCount !== undefined) {
+          nextData = { ...nextData };
+          delete nextData.botCount;
+          changed = true;
+        }
         if (data.buildingId === 'interstellar_logistics_station') {
           if (data.warperCount !== undefined) {
             const clamped = Math.max(

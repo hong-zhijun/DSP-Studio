@@ -31,6 +31,7 @@ export type RecipeId =
   | 'craft_frame_material'
   | 'craft_thruster'
   | 'craft_reinforced_thruster'
+  | 'craft_logistics_bot'
   | 'craft_logistics_drone'
   | 'craft_logistics_vessel'
   | 'craft_accumulator'
@@ -410,6 +411,19 @@ export const RECIPES_LIST: RecipeDef[] = [
       { itemId: 'electromagnetic_turbine', amount: 5 },
     ],
     outputs: [{ itemId: 'reinforced_thruster', amount: 1 }],
+    handCraftable: true,
+  },
+  {
+    id: 'craft_logistics_bot',
+    name: '配送运输机',
+    facility: 'assembler',
+    durationSec: 2.0,
+    inputs: [
+      { itemId: 'iron_ingot', amount: 2 },
+      { itemId: 'electric_motor', amount: 1 },
+      { itemId: 'circuit_board', amount: 2 },
+    ],
+    outputs: [{ itemId: 'logistics_bot', amount: 1 }],
     handCraftable: true,
   },
   {

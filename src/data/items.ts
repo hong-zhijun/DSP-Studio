@@ -47,6 +47,7 @@ export type ItemId =
   | 'frame_material'
   | 'thruster'
   | 'reinforced_thruster'
+  | 'logistics_bot'
   | 'logistics_drone'
   | 'logistics_vessel'
   | 'accumulator'
@@ -530,6 +531,15 @@ export const ITEMS_LIST: ItemDef[] = [
     category: 'component',
     state: 'solid',
     tone: 'blue',
+    stackSize: 100,
+  },
+  {
+    id: 'logistics_bot',
+    name: '配送运输机',
+    shortCode: 'BOT',
+    category: 'component',
+    state: 'solid',
+    tone: 'teal',
     stackSize: 100,
   },
   {
