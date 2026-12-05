@@ -2992,11 +2992,20 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     let movedNodes = 0;
     let resolvedOverlaps = 0;
 
-    // 1. Anchor fixed terrain nodes in place first (never moved)
+    // 1. Anchor fixed terrain nodes in place first, snapping any legacy <=10px grid remainder
+    //    so ore vein outputs always sit on exact 20n+10 belt lanes.
     for (const n of current.nodes) {
       if (isFixedTerrainBuilding(n.data.buildingId)) {
-        placedNodes.push(n);
-        nextById.set(n.id, n);
+        const snapped = snapPointToCanvasGrid(n.position);
+        const nextTerrain =
+          snapped.x !== n.position.x || snapped.y !== n.position.y
+            ? { ...n, position: snapped }
+            : n;
+        if (nextTerrain !== n) {
+          movedNodes += 1;
+        }
+        placedNodes.push(nextTerrain);
+        nextById.set(n.id, nextTerrain);
       }
     }
 

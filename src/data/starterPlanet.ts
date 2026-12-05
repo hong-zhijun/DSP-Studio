@@ -959,7 +959,7 @@ function createMulberry32(seed: number): () => number {
   };
 }
 
-function snapToGrid(value: number, step = 10): number {
+function snapToGrid(value: number, step = 20): number {
   return Math.round(value / step) * step;
 }
 
@@ -1417,6 +1417,16 @@ export function normalizeTerrainBoardGraph(
         const fb = fallbackAnchors[fallbackIdx % fallbackAnchors.length];
         fallbackIdx += 1;
         nextPos = migratedPositions[fb.id] ?? fb.anchor;
+      }
+    }
+
+    // Keep all fixed terrain nodes (ore_vein) snapped to the 20px CAD grid so their
+    // output ports sit on exact 20n+10 belt lanes and align straight with extractors.
+    if (isFixed) {
+      const snappedX = snapToGrid(nextPos.x, 20);
+      const snappedY = snapToGrid(nextPos.y, 20);
+      if (snappedX !== nextPos.x || snappedY !== nextPos.y) {
+        nextPos = { x: snappedX, y: snappedY };
       }
     }
 

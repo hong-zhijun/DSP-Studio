@@ -650,4 +650,18 @@ describe('Canvas Collision, 20px Grid Snapping & Compact Underground Tunnels', (
       y: 2413,
     });
   });
+
+  it('places all generated ore veins on 20px grid so vein outputs align straight with 20n+10 extractor lanes', () => {
+    const boardId = useGraphStore.getState().activeBoardId;
+    const veins = useGraphStore
+      .getState()
+      .graphs[boardId].nodes.filter((n) => n.data.buildingId === 'ore_vein');
+    expect(veins.length).toBeGreaterThan(0);
+    for (const vein of veins) {
+      expect(vein.position.x % CANVAS_GRID_SIZE).toBe(0);
+      expect(vein.position.y % CANVAS_GRID_SIZE).toBe(0);
+      const out0 = resolveNodeHandlePositionFromGraph(vein, 'source', 'out-0');
+      expect((out0.y - 10) % CANVAS_GRID_SIZE).toBe(0);
+    }
+  });
 });
