@@ -4,6 +4,7 @@ import {
   buildBeltEdgeGeometry,
   buildManualBeltPreviewPoints,
   buildPolylineGeometryFromPoints,
+  computeUndergroundLegGeometry,
   resolveHandlePosition,
   sampleGeometryAtDistance,
   waypointSignature,
@@ -1153,58 +1154,115 @@ export function ParticleFlowOverlay() {
             'source',
             manualDraft.sourceHandle,
           );
-          const previewPts = buildManualBeltPreviewPoints({
-            start,
-            committedWaypoints: manualDraft.waypoints,
-            cursorSnapped: manualDraft.cursorPos,
-            bendFirst: manualDraft.bendFirst,
-          });
-          if (previewPts.length >= 2) {
-            const previewGeom = buildPolylineGeometryFromPoints(previewPts);
-            const activeTier = prefs.activeBeltTier;
-            const previewStyle = getTierVisualStyle(activeTier, palette);
-            const railCol = manualDraft.blocked ? palette.red : previewStyle.rail;
-            const arrowCol = manualDraft.blocked ? palette.red : previewStyle.arrow;
+          const activeTier = prefs.activeBeltTier;
+          const previewStyle = getTierVisualStyle(activeTier, palette);
 
-            fCtx.save();
-            fCtx.setTransform(
-              zoom * dpr,
-              0,
-              0,
-              zoom * dpr,
-              vx * dpr,
-              vy * dpr,
-            );
-            fCtx.globalAlpha = manualDraft.blocked ? 0.92 : 0.86;
+          fCtx.save();
+          fCtx.setTransform(
+            zoom * dpr,
+            0,
+            0,
+            zoom * dpr,
+            vx * dpr,
+            vy * dpr,
+          );
 
-            drawDoubleRailTrack(
-              fCtx,
-              previewGeom,
-              10,
-              railCol,
-              palette.beltBed,
-              arrowCol,
-              elapsedSec * previewStyle.speedPxPerSec * 0.7,
-              zoom >= 0.35,
-            );
+          if (manualDraft.layer === 'underground') {
+            const leg = computeUndergroundLegGeometry({
+              startHandle: start,
+              committedWaypoints: manualDraft.waypoints,
+              cursorLanePos: manualDraft.cursorPos,
+            });
 
-            // Committed 20px-grid corner markers (crisp CAD squares)
-            fCtx.fillStyle = manualDraft.blocked ? palette.red : palette.teal;
-            fCtx.strokeStyle = palette.beltBed;
-            fCtx.lineWidth = 1.5;
-            for (const wp of manualDraft.waypoints) {
-              fCtx.fillRect(wp.x - 4, wp.y - 4, 8, 8);
-              fCtx.strokeRect(wp.x - 4, wp.y - 4, 8, 8);
+            // 1. Committed ground prefix up to entry portal
+            if (manualDraft.waypoints.length > 0) {
+              const prefixPts = buildManualBeltPreviewPoints({
+                start,
+                committedWaypoints: leg.prefixWaypoints,
+                cursorSnapped: leg.entryCenter,
+                bendFirst: manualDraft.bendFirst,
+              });
+              if (prefixPts.length >= 2) {
+                const prefixGeom = buildPolylineGeometryFromPoints(prefixPts);
+                fCtx.globalAlpha = 0.85;
+                drawDoubleRailTrack(
+                  fCtx,
+                  prefixGeom,
+                  10,
+                  manualDraft.blocked ? palette.red : previewStyle.rail,
+                  palette.beltBed,
+                  manualDraft.blocked ? palette.red : previewStyle.arrow,
+                  elapsedSec * previewStyle.speedPxPerSec * 0.7,
+                  zoom >= 0.35,
+                );
+              }
             }
 
-            // Live cursor target crosshair square
-            const cur = manualDraft.cursorPos;
-            fCtx.strokeStyle = manualDraft.blocked ? palette.red : palette.teal;
-            fCtx.lineWidth = 1.6;
-            fCtx.strokeRect(cur.x - 5, cur.y - 5, 10, 10);
+            // 2. Dashed subterranean tunnel span (entry -> exit)
+            const ugColor = manualDraft.blocked ? palette.red : palette.blue;
+            fCtx.globalAlpha = 0.92;
+            fCtx.strokeStyle = ugColor;
+            fCtx.lineWidth = 3;
+            fCtx.setLineDash([7, 5]);
+            fCtx.lineDashOffset = -elapsedSec * 28;
+            fCtx.beginPath();
+            fCtx.moveTo(leg.entryCenter.x, leg.entryCenter.y);
+            fCtx.lineTo(leg.exitCenter.x, leg.exitCenter.y);
+            fCtx.stroke();
+            fCtx.setLineDash([]);
 
-            fCtx.restore();
+            // 3. Entry & Exit 20x20 compact portal previews
+            fCtx.fillStyle = palette.beltBed;
+            fCtx.strokeStyle = ugColor;
+            fCtx.lineWidth = 2;
+            fCtx.fillRect(leg.entryPos.x, leg.entryPos.y, 20, 20);
+            fCtx.strokeRect(leg.entryPos.x, leg.entryPos.y, 20, 20);
+
+            fCtx.strokeStyle = manualDraft.blocked ? palette.red : palette.teal;
+            fCtx.fillRect(leg.exitPos.x, leg.exitPos.y, 20, 20);
+            fCtx.strokeRect(leg.exitPos.x, leg.exitPos.y, 20, 20);
+          } else {
+            const previewPts = buildManualBeltPreviewPoints({
+              start,
+              committedWaypoints: manualDraft.waypoints,
+              cursorSnapped: manualDraft.cursorPos,
+              bendFirst: manualDraft.bendFirst,
+            });
+            if (previewPts.length >= 2) {
+              const previewGeom = buildPolylineGeometryFromPoints(previewPts);
+              const railCol = manualDraft.blocked ? palette.red : previewStyle.rail;
+              const arrowCol = manualDraft.blocked ? palette.red : previewStyle.arrow;
+
+              fCtx.globalAlpha = manualDraft.blocked ? 0.92 : 0.86;
+              drawDoubleRailTrack(
+                fCtx,
+                previewGeom,
+                10,
+                railCol,
+                palette.beltBed,
+                arrowCol,
+                elapsedSec * previewStyle.speedPxPerSec * 0.7,
+                zoom >= 0.35,
+              );
+
+              // Committed 20px-grid corner markers (crisp CAD squares)
+              fCtx.fillStyle = manualDraft.blocked ? palette.red : palette.teal;
+              fCtx.strokeStyle = palette.beltBed;
+              fCtx.lineWidth = 1.5;
+              for (const wp of manualDraft.waypoints) {
+                fCtx.fillRect(wp.x - 4, wp.y - 4, 8, 8);
+                fCtx.strokeRect(wp.x - 4, wp.y - 4, 8, 8);
+              }
+
+              // Live cursor target crosshair square
+              const cur = manualDraft.cursorPos;
+              fCtx.strokeStyle = manualDraft.blocked ? palette.red : palette.teal;
+              fCtx.lineWidth = 1.6;
+              fCtx.strokeRect(cur.x - 5, cur.y - 5, 10, 10);
+            }
           }
+
+          fCtx.restore();
         }
       }
 

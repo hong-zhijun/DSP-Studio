@@ -1,6 +1,9 @@
 import type { Connection, Edge, Node } from '@xyflow/react';
 import {
+  beltLaneCenterToCompactNodePos,
   buildBeltEdgeGeometry,
+  computeUndergroundLegGeometry,
+  inferTerminalRotationFromPoints,
   resolveNodeHandlePositionFromGraph,
   validateSurfaceBeltRoute,
 } from '@/canvas/beltGeometry';
@@ -578,6 +581,394 @@ export function tryUpdateEdgeWaypoints(
 
   graphState.updateEdgeWaypoints(edgeId, snapped);
   return true;
+}
+
+/**
+ * Finishes a manually laid conveyor belt halfway in open space (without connecting to a building input),
+ * placing a compact 20x20 belt terminal node so the player can resume extending it later.
+ */
+export function tryFinishBeltHalfway(params: {
+  sourceNodeId: string;
+  sourceHandle: string;
+  waypoints: readonly BeltWaypoint[];
+  endLanePos: { x: number; y: number };
+}): { ok: true; terminalNodeId: string } | { ok: false } {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止铺设传送带');
+    return { ok: false };
+  }
+
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId];
+  if (!activeGraph) return { ok: false };
+
+  const srcNode = activeGraph.nodes.find((n) => n.id === params.sourceNodeId);
+  if (!srcNode) return { ok: false };
+  if (srcNode.data.buildingId === 'ore_vein') {
+    toast.warning('天然矿脉需先接入采矿机，不能直接拉出半截传送带');
+    return { ok: false };
+  }
+
+  const srcOccupied = activeGraph.edges.some(
+    (e) =>
+      e.source === params.sourceNodeId &&
+      (e.sourceHandle ?? 'out-0') === params.sourceHandle,
+  );
+  if (srcOccupied) {
+    toast.warning('单口单带：该输出口已连接传送带');
+    return { ok: false };
+  }
+
+  const endCenter = snapPointToBeltLane(params.endLanePos);
+  const terminalPos = beltLaneCenterToCompactNodePos(endCenter);
+
+  const previewTerminalData: FactoryNodeData = {
+    buildingId: 'belt_junction',
+    label: '传送带端头',
+    enabled: true,
+    stackCount: 1,
+    rotation: 0,
+  };
+  const spotCheck = canPlaceSingleNodeAt(
+    activeGraph.nodes,
+    previewTerminalData,
+    terminalPos,
+  );
+  if (!spotCheck.ok) {
+    toast.warning('禁止在此截断传送带', { description: spotCheck.reason });
+    return { ok: false };
+  }
+
+  const snappedAll = params.waypoints.map((wp) => snapPointToBeltLane(wp));
+  const edgeWaypoints =
+    snappedAll.length > 0 &&
+    snappedAll[snappedAll.length - 1].x === endCenter.x &&
+    snappedAll[snappedAll.length - 1].y === endCenter.y
+      ? snappedAll.slice(0, -1)
+      : snappedAll;
+
+  const startHandle = resolveNodeHandlePositionFromGraph(
+    srcNode,
+    'source',
+    params.sourceHandle,
+  );
+  const roughPts = [
+    { x: startHandle.x, y: startHandle.y },
+    ...edgeWaypoints,
+    endCenter,
+  ];
+  const terminalRotation = inferTerminalRotationFromPoints(
+    roughPts,
+    startHandle.position,
+  );
+
+  const virtualTerminalNode: Node<FactoryNodeData> = {
+    id: '__virtual_terminal__',
+    type: 'beltJunction',
+    position: spotCheck.snapped,
+    data: {
+      ...previewTerminalData,
+      rotation: terminalRotation,
+    },
+  };
+  const endHandle = resolveNodeHandlePositionFromGraph(
+    virtualTerminalNode,
+    'target',
+    'in-0',
+  );
+  const geom = buildBeltEdgeGeometry(
+    startHandle,
+    endHandle,
+    edgeWaypoints.length > 0 ? edgeWaypoints : undefined,
+  );
+
+  if (geom.totalLen < 12) {
+    toast.warning('传送带长度过短，请再拉远至少 1 格');
+    return { ok: false };
+  }
+
+  const routeCheck = validateSurfaceBeltRoute({
+    points: geom.points,
+    nodes: activeGraph.nodes,
+    edges: activeGraph.edges,
+    sourceNodeId: srcNode.id,
+  });
+  if (!routeCheck.ok) {
+    toast.warning('禁止铺设传送带', { description: routeCheck.reason });
+    return { ok: false };
+  }
+
+  const runtimeGlobal = useRuntimeStore.getState().global;
+  const maxUnlockedTier = getMaxBeltTier(runtimeGlobal.unlockedTechIds);
+  const preferredTier = usePreferencesStore.getState().activeBeltTier;
+  const beltTier = Math.min(preferredTier, maxUnlockedTier) as BeltTier;
+
+  const maxUnlockedSorterTier = getMaxSorterTier(runtimeGlobal.unlockedTechIds);
+  const preferredSorterTier = usePreferencesStore.getState().activeSorterTier;
+  const sorterTier = Math.min(
+    preferredSorterTier,
+    maxUnlockedSorterTier,
+  ) as SorterTier;
+
+  const sorterEndpoints = countEdgeSorters({
+    sourceBuildingId: srcNode.data.buildingId,
+    targetBuildingId: 'belt_junction',
+    sourceHandle: params.sourceHandle,
+    targetHandle: 'in-0',
+    isUnderground: false,
+    sourceBlueprint: srcNode.data.blueprint,
+  });
+  const sorterCount = sorterEndpoints.count;
+  const sorterCost = computeSorterBuildCost(sorterTier, sorterCount);
+
+  const segments = computeBeltSegmentsFromLength(geom.totalLen);
+  const beltCost = computeBeltBuildCost(beltTier, segments);
+  const totalCost = mergeMaterialCosts(beltCost, sorterCost);
+
+  const afford = canAffordMaterialCost(runtimeGlobal.warehouse, totalCost, 1);
+  if (!afford.ok) {
+    toast.warning(
+      `背包材料不足，无法铺设 ${BELT_SPECS[beltTier].name} (${segments} 组)`,
+      { description: `缺少：${formatMaterialSummary(afford.missing)}` },
+    );
+    return { ok: false };
+  }
+
+  const terminalNode = graphState.addBeltTerminalNode(
+    spotCheck.snapped,
+    terminalRotation,
+  );
+  const res = useGraphStore.getState().onConnect(
+    {
+      source: srcNode.id,
+      sourceHandle: params.sourceHandle,
+      target: terminalNode.id,
+      targetHandle: 'in-0',
+    },
+    {
+      beltTier,
+      sorterTier,
+      sorterCount,
+      sorterPaidCost: sorterCost,
+      billedSegments: segments,
+      paidCost: beltCost,
+      isVeinCoupling: false,
+      waypoints: edgeWaypoints.length > 0 ? edgeWaypoints : undefined,
+    },
+  );
+  if (!res.ok) {
+    useGraphStore.getState().deleteNode(terminalNode.id);
+    if (res.reason) toast.warning('传送带连接被拒绝', { description: res.reason });
+    return { ok: false };
+  }
+
+  applyMaterialDelta(negateMaterialCost(totalCost, 1));
+  toast.success('已截断并保留半截传送带', {
+    description: '点击末端小方块的出口可随时继续往后铺设',
+  });
+  return { ok: true, terminalNodeId: terminalNode.id };
+}
+
+/**
+ * Commits an underground tunnel leg while manually laying a conveyor belt (toggled with R):
+ * atomically lays the ground prefix belt + compact entry/exit tunnel portals + underground span,
+ * then returns the exit portal ID so the user can seamlessly continue laying on the ground.
+ */
+export function tryCommitUndergroundBeltLeg(params: {
+  sourceNodeId: string;
+  sourceHandle: string;
+  committedWaypoints: readonly BeltWaypoint[];
+  cursorLanePos: { x: number; y: number };
+}): { ok: true; exitNodeId: string; tunnelCode: string } | { ok: false } {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止铺设地下通道');
+    return { ok: false };
+  }
+
+  if (!checkPlanetPlacementRule('underground_tunnel')) {
+    return { ok: false };
+  }
+
+  const runtimeGlobal = useRuntimeStore.getState().global;
+  const unlocked = getUnlockedBuildings(runtimeGlobal.unlockedTechIds);
+  if (!unlocked.has('underground_tunnel')) {
+    const reqTech = getRequiredTechForBuilding('underground_tunnel');
+    toast.warning('地下隧道尚未解锁', {
+      description: reqTech ? `请先研究科技：${reqTech.name}` : undefined,
+    });
+    return { ok: false };
+  }
+
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId];
+  if (!activeGraph) return { ok: false };
+
+  const srcNode = activeGraph.nodes.find((n) => n.id === params.sourceNodeId);
+  if (!srcNode) return { ok: false };
+  if (srcNode.data.buildingId === 'ore_vein') {
+    toast.warning('天然矿脉需先接入采矿机，不能直接下地');
+    return { ok: false };
+  }
+
+  const srcOccupied = activeGraph.edges.some(
+    (e) =>
+      e.source === params.sourceNodeId &&
+      (e.sourceHandle ?? 'out-0') === params.sourceHandle,
+  );
+  if (srcOccupied) {
+    toast.warning('单口单带：该输出口已连接传送带');
+    return { ok: false };
+  }
+
+  const startHandle = resolveNodeHandlePositionFromGraph(
+    srcNode,
+    'source',
+    params.sourceHandle,
+  );
+  const leg = computeUndergroundLegGeometry({
+    startHandle,
+    committedWaypoints: params.committedWaypoints,
+    cursorLanePos: snapPointToBeltLane(params.cursorLanePos),
+  });
+
+  // 1. Validate tunnel portals don't overlap buildings & underground span doesn't cross other tunnels
+  const tunCheck = canPlaceTunnelPairAt({
+    existingNodes: activeGraph.nodes,
+    existingEdges: activeGraph.edges,
+    entryPos: leg.entryPos,
+    exitPos: leg.exitPos,
+    rotation: leg.rotation,
+  });
+  if (!tunCheck.ok) {
+    toast.warning('禁止下地跨线', { description: tunCheck.reason });
+    return { ok: false };
+  }
+
+  // 2. Validate ground prefix belt (source -> entry in-0) doesn't hit buildings or surface belts
+  const virtualEntryNode: Node<FactoryNodeData> = {
+    id: '__virtual_tun_in__',
+    type: 'tunnelPortal',
+    position: tunCheck.entryPos,
+    data: {
+      buildingId: 'underground_tunnel',
+      label: '入地口',
+      enabled: true,
+      stackCount: 1,
+      rotation: leg.rotation,
+      tunnelRole: 'entry',
+    },
+  };
+  const entryInHandle = resolveNodeHandlePositionFromGraph(
+    virtualEntryNode,
+    'target',
+    'in-0',
+  );
+  const prefixGeom = buildBeltEdgeGeometry(
+    startHandle,
+    entryInHandle,
+    leg.prefixWaypoints.length > 0 ? leg.prefixWaypoints : undefined,
+  );
+  const prefixRouteCheck = validateSurfaceBeltRoute({
+    points: prefixGeom.points,
+    nodes: activeGraph.nodes,
+    edges: activeGraph.edges,
+    sourceNodeId: srcNode.id,
+  });
+  if (!prefixRouteCheck.ok) {
+    toast.warning('前置地上段路径冲突', { description: prefixRouteCheck.reason });
+    return { ok: false };
+  }
+
+  // 3. Calculate combined cost upfront (prefix belt + source sorter + tunnel housing + underground belt)
+  const maxUnlockedTier = getMaxBeltTier(runtimeGlobal.unlockedTechIds);
+  const preferredTier = usePreferencesStore.getState().activeBeltTier;
+  const beltTier = Math.min(preferredTier, maxUnlockedTier) as BeltTier;
+
+  const maxUnlockedSorterTier = getMaxSorterTier(runtimeGlobal.unlockedTechIds);
+  const preferredSorterTier = usePreferencesStore.getState().activeSorterTier;
+  const sorterTier = Math.min(
+    preferredSorterTier,
+    maxUnlockedSorterTier,
+  ) as SorterTier;
+
+  const sorterEndpoints = countEdgeSorters({
+    sourceBuildingId: srcNode.data.buildingId,
+    targetBuildingId: 'underground_tunnel',
+    sourceHandle: params.sourceHandle,
+    targetHandle: 'in-0',
+    isUnderground: false,
+    sourceBlueprint: srcNode.data.blueprint,
+  });
+  const sorterCount = sorterEndpoints.count;
+  const sorterCost = computeSorterBuildCost(sorterTier, sorterCount);
+
+  const prefixSegments =
+    prefixGeom.totalLen >= 20
+      ? computeBeltSegmentsFromLength(prefixGeom.totalLen)
+      : 0;
+  const prefixBeltCost =
+    prefixSegments > 0 ? computeBeltBuildCost(beltTier, prefixSegments) : {};
+
+  const ugSegments = computeBeltSegmentsFromLength(leg.spanPx);
+  const ugBeltCost = computeBeltBuildCost(beltTier, ugSegments);
+  const housingCost = BUILDINGS_BY_ID.underground_tunnel.buildCost;
+
+  const totalCost = mergeMaterialCosts(
+    prefixBeltCost,
+    sorterCost,
+    housingCost,
+    ugBeltCost,
+  );
+  const afford = canAffordMaterialCost(runtimeGlobal.warehouse, totalCost, 1);
+  if (!afford.ok) {
+    toast.warning('背包材料不足，无法铺设地下跨线段', {
+      description: `缺少：${formatMaterialSummary(afford.missing)}`,
+    });
+    return { ok: false };
+  }
+
+  // 4. Commit tunnel pair + ground prefix atomically
+  const { entry, exit } = graphState.addUndergroundTunnelPair(
+    tunCheck.entryPos,
+    beltTier,
+    ugSegments,
+    ugBeltCost,
+    { exitPosition: tunCheck.exitPos, rotation: leg.rotation },
+  );
+
+  const connectRes = useGraphStore.getState().onConnect(
+    {
+      source: srcNode.id,
+      sourceHandle: params.sourceHandle,
+      target: entry.id,
+      targetHandle: 'in-0',
+    },
+    {
+      beltTier,
+      sorterTier,
+      sorterCount,
+      sorterPaidCost: sorterCost,
+      billedSegments: prefixSegments,
+      paidCost: prefixBeltCost,
+      isVeinCoupling: false,
+      waypoints:
+        leg.prefixWaypoints.length > 0 ? leg.prefixWaypoints : undefined,
+    },
+  );
+  if (!connectRes.ok) {
+    useGraphStore.getState().deleteNode(entry.id);
+    if (connectRes.reason) {
+      toast.warning('前置传送带连接失败', { description: connectRes.reason });
+    }
+    return { ok: false };
+  }
+
+  applyMaterialDelta(negateMaterialCost(totalCost, 1));
+  const code = entry.data.tunnelCode ?? 'TUN';
+  toast.success(`已铺设地下跨线 ${code}`, {
+    description: '已自动回到地上模式，可继续往后铺设或按 Esc 停在此处',
+  });
+  return { ok: true, exitNodeId: exit.id, tunnelCode: code };
 }
 
 export function tryMergeBeltOntoEdge(params: {

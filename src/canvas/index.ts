@@ -45,6 +45,7 @@ export {
   useCanvasInteractionStore,
   type EdgeWaypointPreview,
   type ManualBeltDraft,
+  type ManualBeltLayer,
 } from './useCanvasInteractionStore';
 export {
   getRotationSpec,

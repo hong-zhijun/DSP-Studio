@@ -14,10 +14,14 @@ import type {
 } from '@/types';
 import {
   BELT_TRACK_CLEARANCE_PX,
+  CANVAS_GRID_SIZE,
+  MIN_TUNNEL_SPAN,
   checkBeltPolylineHitsBuildings,
   getFactoryPortLaneOffsetPx,
   getNodeBounds,
   segmentsCrossOrOverlap,
+  snapPointToBeltLane,
+  snapPointToCanvasGrid,
 } from './layoutCollision';
 import { getRotationSpec, normalizeNodeRotation } from './rotation';
 
@@ -690,6 +694,118 @@ export function validateSurfaceBeltRoute(params: {
     hitEdgeIds: belt.hitEdgeIds,
     reason,
   };
+}
+
+export interface UndergroundLegGeometry {
+  entryCenter: Point2D;
+  exitCenter: Point2D;
+  entryPos: Point2D;
+  exitPos: Point2D;
+  rotation: NodeRotation;
+  spanPx: number;
+  prefixWaypoints: BeltWaypoint[];
+}
+
+export function beltLaneCenterToCompactNodePos(laneCenter: Point2D): Point2D {
+  return snapPointToCanvasGrid({
+    x: laneCenter.x - CANVAS_GRID_SIZE / 2,
+    y: laneCenter.y - CANVAS_GRID_SIZE / 2,
+  });
+}
+
+/**
+ * Computes exact coaxial 20px-grid tunnel entry/exit portals and ground prefix waypoints
+ * while laying an underground leg in manual belt routing mode (toggled by R).
+ */
+export function computeUndergroundLegGeometry(params: {
+  startHandle: ResolvedHandle;
+  committedWaypoints: readonly BeltWaypoint[];
+  cursorLanePos: Point2D;
+}): UndergroundLegGeometry {
+  const { startHandle, committedWaypoints, cursorLanePos } = params;
+  const sNorm = getHandleNormal(startHandle.position);
+
+  const entryCenter: Point2D =
+    committedWaypoints.length > 0
+      ? snapPointToBeltLane(committedWaypoints[committedWaypoints.length - 1])
+      : snapPointToBeltLane({
+          x: startHandle.x + sNorm.x * CANVAS_GRID_SIZE,
+          y: startHandle.y + sNorm.y * CANVAS_GRID_SIZE,
+        });
+
+  const dx = cursorLanePos.x - entryCenter.x;
+  const dy = cursorLanePos.y - entryCenter.y;
+
+  let rotation: NodeRotation;
+  let exitCenter: Point2D;
+  let spanPx: number;
+
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    const dirX = dx === 0 ? (sNorm.x !== 0 ? sNorm.x : 1) : dx > 0 ? 1 : -1;
+    rotation = dirX > 0 ? 0 : 180;
+    spanPx = Math.max(
+      MIN_TUNNEL_SPAN,
+      Math.round(Math.abs(dx) / CANVAS_GRID_SIZE) * CANVAS_GRID_SIZE,
+    );
+    exitCenter = snapPointToBeltLane({
+      x: entryCenter.x + dirX * spanPx,
+      y: entryCenter.y,
+    });
+  } else {
+    const dirY = dy > 0 ? 1 : -1;
+    rotation = dirY > 0 ? 90 : 270;
+    spanPx = Math.max(
+      MIN_TUNNEL_SPAN,
+      Math.round(Math.abs(dy) / CANVAS_GRID_SIZE) * CANVAS_GRID_SIZE,
+    );
+    exitCenter = snapPointToBeltLane({
+      x: entryCenter.x,
+      y: entryCenter.y + dirY * spanPx,
+    });
+  }
+
+  return {
+    entryCenter,
+    exitCenter,
+    entryPos: beltLaneCenterToCompactNodePos(entryCenter),
+    exitPos: beltLaneCenterToCompactNodePos(exitCenter),
+    rotation,
+    spanPx,
+    prefixWaypoints:
+      committedWaypoints.length > 0 ? committedWaypoints.slice(0, -1) : [],
+  };
+}
+
+/**
+ * Infers a clean 4-way NodeRotation (0/90/180/270) from the final segment of a polyline.
+ */
+export function inferTerminalRotationFromPoints(
+  points: readonly Point2D[],
+  fallbackHandlePos: Position,
+): NodeRotation {
+  if (points.length >= 2) {
+    const prev = points[points.length - 2];
+    const last = points[points.length - 1];
+    const dx = last.x - prev.x;
+    const dy = last.y - prev.y;
+    if (Math.abs(dx) >= Math.abs(dy) && Math.abs(dx) > 0.5) {
+      return dx >= 0 ? 0 : 180;
+    }
+    if (Math.abs(dy) > 0.5) {
+      return dy >= 0 ? 90 : 270;
+    }
+  }
+  switch (fallbackHandlePos) {
+    case Position.Bottom:
+      return 90;
+    case Position.Left:
+      return 180;
+    case Position.Top:
+      return 270;
+    case Position.Right:
+    default:
+      return 0;
+  }
 }
 
 export function buildSmoothStepGeometry(

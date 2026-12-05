@@ -16,10 +16,12 @@ import type { ItemId } from '@/data/items';
 import {
   tryAlignActiveBoardToGrid,
   tryBatchRotateNodes,
+  tryCommitUndergroundBeltLeg,
   tryConnectBelt,
   tryConvertEdgeToTunnel,
   tryCopySelectedNodes,
   tryDuplicateNode,
+  tryFinishBeltHalfway,
   tryPasteCopiedNodes,
   tryPlaceBuilding,
   tryPlaceUndergroundTunnelPair,
@@ -663,5 +665,113 @@ describe('Canvas Collision, 20px Grid Snapping & Compact Underground Tunnels', (
       const out0 = resolveNodeHandlePositionFromGraph(vein, 'source', 'out-0');
       expect((out0.y - 10) % CANVAS_GRID_SIZE).toBe(0);
     }
+  });
+
+  it('allows finishing a belt halfway in open space and resuming from its terminal later', () => {
+    const boardId = useGraphStore.getState().activeBoardId;
+    expect(tryPlaceBuilding('arc_smelter', { x: 2000, y: 3600 })).toBe(true);
+    expect(tryPlaceBuilding('assembler_mk1', { x: 2700, y: 3600 })).toBe(true);
+
+    const nodes = useGraphStore.getState().graphs[boardId].nodes;
+    const smelter = nodes.find((n) => n.data.buildingId === 'arc_smelter')!;
+    const assembler = nodes.find((n) => n.data.buildingId === 'assembler_mk1')!;
+
+    // Stop halfway at open belt lane (2450, 3650) without connecting to assembler
+    const halfway = tryFinishBeltHalfway({
+      sourceNodeId: smelter.id,
+      sourceHandle: 'out-0',
+      waypoints: [{ x: 2450, y: 3650 }],
+      endLanePos: { x: 2450, y: 3650 },
+    });
+    expect(halfway.ok).toBe(true);
+    if (!halfway.ok) return;
+
+    const terminal = useGraphStore
+      .getState()
+      .graphs[boardId].nodes.find((n) => n.id === halfway.terminalNodeId)!;
+    expect(terminal.type).toBe('beltJunction');
+    expect(terminal.position).toEqual({ x: 2440, y: 3640 });
+    expect(terminal.data.rotation).toBe(0);
+
+    // Later resume laying from the terminal's out-0 to the assembler
+    expect(
+      tryConnectBelt({
+        source: terminal.id,
+        sourceHandle: 'out-0',
+        target: assembler.id,
+        targetHandle: 'in-0',
+      }),
+    ).toBe(true);
+  });
+
+  it('commits an underground leg mid-route (R toggle) to cross an existing surface belt and resumes ground laying', () => {
+    const boardId = useGraphStore.getState().activeBoardId;
+    // Existing vertical surface belt running at x=2410 from y=3960..4300
+    expect(tryPlaceBuilding('arc_smelter', { x: 2300, y: 3800 })).toBe(true);
+    expect(tryPlaceBuilding('storage_mk1', { x: 2300, y: 4300 })).toBe(true);
+    // Horizontal line: left smelter (2000, 4040) -> cross under vertical belt -> right assembler (2700, 4040)
+    expect(tryPlaceBuilding('arc_smelter', { x: 2000, y: 4040 })).toBe(true);
+    expect(tryPlaceBuilding('assembler_mk1', { x: 2700, y: 4040 })).toBe(true);
+
+    const nodes = useGraphStore.getState().graphs[boardId].nodes;
+    const vSrc = nodes.find(
+      (n) => n.data.buildingId === 'arc_smelter' && n.position.x === 2300,
+    )!;
+    const vTgt = nodes.find(
+      (n) => n.data.buildingId === 'storage_mk1' && n.position.x === 2300,
+    )!;
+    const hSrc = nodes.find(
+      (n) => n.data.buildingId === 'arc_smelter' && n.position.x === 2000,
+    )!;
+    const hTgt = nodes.find(
+      (n) => n.data.buildingId === 'assembler_mk1' && n.position.x === 2700,
+    )!;
+    useGraphStore.getState().batchRotateNodes([vSrc.id, vTgt.id], true);
+
+    expect(
+      tryConnectBelt({
+        source: vSrc.id,
+        sourceHandle: 'out-0',
+        target: vTgt.id,
+        targetHandle: 'in-0',
+      }),
+    ).toBe(true);
+
+    // Direct ground belt across vertical belt is blocked
+    expect(
+      tryConnectBelt({
+        source: hSrc.id,
+        sourceHandle: 'out-0',
+        target: hTgt.id,
+        targetHandle: 'in-0',
+      }),
+    ).toBe(false);
+
+    // Switch to underground (R) at x=2330, y=4090 and resurface past the vertical belt at x=2490, y=4090
+    const legRes = tryCommitUndergroundBeltLeg({
+      sourceNodeId: hSrc.id,
+      sourceHandle: 'out-0',
+      committedWaypoints: [{ x: 2330, y: 4090 }],
+      cursorLanePos: { x: 2490, y: 4090 },
+    });
+    expect(legRes.ok).toBe(true);
+    if (!legRes.ok) return;
+
+    // Seamlessly continue ground belt from the tunnel exit to the right assembler
+    expect(
+      tryConnectBelt({
+        source: legRes.exitNodeId,
+        sourceHandle: 'out-0',
+        target: hTgt.id,
+        targetHandle: 'in-0',
+      }),
+    ).toBe(true);
+
+    const graph = useGraphStore.getState().graphs[boardId];
+    const ugEdges = graph.edges.filter((e) => e.data?.isUnderground);
+    expect(ugEdges).toHaveLength(1);
+    const exitNode = graph.nodes.find((n) => n.id === legRes.exitNodeId)!;
+    expect(exitNode.type).toBe('tunnelPortal');
+    expect(exitNode.position).toEqual({ x: 2480, y: 4080 });
   });
 });

@@ -2,11 +2,14 @@ import { create } from 'zustand';
 import type { BeltWaypoint } from '@/types';
 import type { BendFirstAxis } from './beltGeometry';
 
+export type ManualBeltLayer = 'ground' | 'underground';
+
 export interface ManualBeltDraft {
   sourceNodeId: string;
   sourceHandle: string;
   waypoints: BeltWaypoint[];
   cursorPos: { x: number; y: number } | null;
+  layer: ManualBeltLayer;
   bendFirst: BendFirstAxis;
   blocked: boolean;
   blockedReason: string | null;
@@ -44,6 +47,8 @@ interface CanvasInteractionState {
   ) => void;
   appendManualBeltWaypoint: (wp: BeltWaypoint) => void;
   popManualBeltWaypoint: () => boolean;
+  toggleManualBeltLayer: () => ManualBeltLayer | null;
+  setManualBeltLayer: (layer: ManualBeltLayer) => void;
   toggleManualBeltBendAxis: () => void;
   clearManualBeltDraft: () => void;
 
@@ -128,6 +133,7 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
           sourceHandle,
           waypoints: [],
           cursorPos: null,
+          layer: 'ground',
           bendFirst: 'hv',
           blocked: false,
           blockedReason: null,
@@ -194,10 +200,25 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
     popManualBeltWaypoint: () => {
       const draft = get().manualBeltDraft;
       if (!draft) return false;
+      if (draft.layer === 'underground') {
+        set({
+          manualBeltDraft: {
+            ...draft,
+            layer: 'ground',
+            blocked: false,
+            blockedReason: null,
+          },
+          conflictingNodeIds: EMPTY_SET,
+          conflictingEdgeIds: EMPTY_SET,
+          conflictReason: null,
+        });
+        return true;
+      }
       if (draft.waypoints.length === 0) {
         set({
           manualBeltDraft: null,
           conflictingNodeIds: EMPTY_SET,
+          conflictingEdgeIds: EMPTY_SET,
           conflictReason: null,
         });
         return false;
@@ -210,9 +231,45 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
           blockedReason: null,
         },
         conflictingNodeIds: EMPTY_SET,
+        conflictingEdgeIds: EMPTY_SET,
         conflictReason: null,
       });
       return true;
+    },
+
+    toggleManualBeltLayer: () => {
+      const draft = get().manualBeltDraft;
+      if (!draft) return null;
+      const nextLayer: ManualBeltLayer =
+        draft.layer === 'ground' ? 'underground' : 'ground';
+      set({
+        manualBeltDraft: {
+          ...draft,
+          layer: nextLayer,
+          blocked: false,
+          blockedReason: null,
+        },
+        conflictingNodeIds: EMPTY_SET,
+        conflictingEdgeIds: EMPTY_SET,
+        conflictReason: null,
+      });
+      return nextLayer;
+    },
+
+    setManualBeltLayer: (layer) => {
+      const draft = get().manualBeltDraft;
+      if (!draft || draft.layer === layer) return;
+      set({
+        manualBeltDraft: {
+          ...draft,
+          layer,
+          blocked: false,
+          blockedReason: null,
+        },
+        conflictingNodeIds: EMPTY_SET,
+        conflictingEdgeIds: EMPTY_SET,
+        conflictReason: null,
+      });
     },
 
     toggleManualBeltBendAxis: () => {

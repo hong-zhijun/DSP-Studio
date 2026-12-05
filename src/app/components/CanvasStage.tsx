@@ -30,6 +30,7 @@ import {
   FactoryNode,
   ParticleFlowOverlay,
   TunnelPortalNode,
+  canPlaceTunnelPairAt,
   constrainSingleTunnelPortalDrag,
   snapPointToBeltLane,
   snapPointToCanvasGrid,
@@ -39,6 +40,7 @@ import {
 import {
   buildBeltEdgeGeometry,
   buildManualBeltPreviewPoints,
+  computeUndergroundLegGeometry,
   pickJunctionSideHandle,
   projectPointOntoPolyline,
   resolveHandlePosition,
@@ -91,10 +93,12 @@ import {
   demolishNodesWithRefund,
   resolveEdgeSorterEndpoints,
   tryBatchRotateNodes,
+  tryCommitUndergroundBeltLeg,
   tryConnectBelt,
   tryConvertEdgeToTunnel,
   tryCopySelectedNodes,
   tryDuplicateNode,
+  tryFinishBeltHalfway,
   tryMergeBeltOntoEdge,
   tryPasteCopiedNodes,
   tryPlaceBlueprint,
@@ -157,12 +161,28 @@ function DragConflictBanner() {
         className="pointer-events-none absolute top-3 left-1/2 z-30 -translate-x-1/2 rounded-[4px] border border-danger border-l-2 bg-panel/95 px-3 py-1.5 font-mono text-[11.5px] font-semibold text-danger shadow-panel"
       >
         BLOCKED // {conflictReason}
-        {manualBeltDraft ? '（按 R 切换先横/先竖绕行）' : '（松手将回退原位）'}
+        {manualBeltDraft
+          ? manualBeltDraft.layer === 'underground'
+            ? '（请将出地口移至空地且勿交叉其他隧道，按 R 可回地上）'
+            : '（按 R 切地下跨线，或按 Tab 切换拐向绕行）'
+          : '（松手将回退原位）'}
       </div>
     );
   }
 
   if (manualBeltDraft) {
+    if (manualBeltDraft.layer === 'underground') {
+      return (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none absolute top-3 left-1/2 z-30 -translate-x-1/2 rounded-[4px] border border-sky border-l-2 bg-panel/95 px-3 py-1.5 font-mono text-[11.5px] font-semibold text-sky shadow-panel"
+        >
+          UNDERGROUND // 地下跨线 · 单击空地设置出地口（可穿地面带/建筑，禁穿地下隧道）· [R] 回地上 · 右键退回
+        </div>
+      );
+    }
+
     const axisLabel = manualBeltDraft.bendFirst === 'hv' ? '先横后竖' : '先竖后横';
     return (
       <div
@@ -170,7 +190,7 @@ function DragConflictBanner() {
         aria-live="polite"
         className="pointer-events-none absolute top-3 left-1/2 z-30 -translate-x-1/2 rounded-[4px] border border-teal border-l-2 bg-panel/95 px-3 py-1.5 font-mono text-[11.5px] font-semibold text-teal shadow-panel"
       >
-        MANUAL BELT // 单击空白打拐点 ({manualBeltDraft.waypoints.length}) · 点目标入口完成 · [R] {axisLabel} · 右键退回 · [Esc] 取消
+        GROUND // 地上铺带 · 单击打拐点 ({manualBeltDraft.waypoints.length}) · [R] 切地下 · [Tab] {axisLabel} · 双击/[Enter] 留半截带 · 右键退回
       </div>
     );
   }
@@ -182,7 +202,7 @@ function DragConflictBanner() {
         aria-live="polite"
         className="pointer-events-none absolute top-3 left-1/2 z-30 -translate-x-1/2 rounded-[4px] border border-sky border-l-2 bg-panel/95 px-3 py-1.5 font-mono text-[11.5px] font-semibold text-sky shadow-panel"
       >
-        MANUAL BELT // 手动铺带模式已开启：请点击任意设施输出口起笔（按 B 或 Esc 退出）
+        MANUAL BELT // 手动铺带已开启：点击任意输出口或半截带端头起笔（按 B 或 Esc 退出）
       </div>
     );
   }
@@ -824,6 +844,66 @@ function CanvasStageInner() {
         ? resolveHandlePosition(rfInternal, 'source', draft.sourceHandle)
         : resolveNodeHandlePositionFromGraph(srcNode, 'source', draft.sourceHandle);
 
+      if (draft.layer === 'underground') {
+        const leg = computeUndergroundLegGeometry({
+          startHandle,
+          committedWaypoints: draft.waypoints,
+          cursorLanePos: cursorSnapped,
+        });
+        const tunCheck = canPlaceTunnelPairAt({
+          existingNodes: currGraph.nodes,
+          existingEdges: currGraph.edges,
+          entryPos: leg.entryPos,
+          exitPos: leg.exitPos,
+          rotation: leg.rotation,
+        });
+        if (!tunCheck.ok) {
+          interaction.updateManualBeltCursor(
+            cursorSnapped,
+            true,
+            tunCheck.reason ?? '地下隧道位置冲突',
+          );
+          return;
+        }
+        // Also verify ground prefix (if any) doesn't hit buildings/surface belts
+        const virtualEntry = {
+          id: '__virtual_tun_in__',
+          position: tunCheck.entryPos,
+          data: {
+            buildingId: 'underground_tunnel' as const,
+            label: '入地口',
+            enabled: true,
+            stackCount: 1,
+            rotation: leg.rotation,
+            tunnelRole: 'entry' as const,
+          },
+        };
+        const entryInHandle = resolveNodeHandlePositionFromGraph(
+          virtualEntry,
+          'target',
+          'in-0',
+        );
+        const prefixGeom = buildBeltEdgeGeometry(
+          startHandle,
+          entryInHandle,
+          leg.prefixWaypoints.length > 0 ? leg.prefixWaypoints : undefined,
+        );
+        const prefixCheck = validateSurfaceBeltRoute({
+          points: prefixGeom.points,
+          nodes: currGraph.nodes,
+          edges: currGraph.edges,
+          sourceNodeId: srcNode.id,
+        });
+        interaction.updateManualBeltCursor(
+          cursorSnapped,
+          !prefixCheck.ok,
+          prefixCheck.reason ?? null,
+          prefixCheck.hitNodeIds,
+          prefixCheck.hitEdgeIds,
+        );
+        return;
+      }
+
       const previewPts = buildManualBeltPreviewPoints({
         start: startHandle,
         committedWaypoints: draft.waypoints,
@@ -1034,13 +1114,69 @@ function CanvasStageInner() {
         return;
       }
 
-      // Backspace during manual belt routing pops last waypoint instead of demolishing selection
+      // Backspace during manual belt routing pops last waypoint (or returns from underground to ground)
       if (
         event.key === 'Backspace' &&
         useCanvasInteractionStore.getState().manualBeltDraft
       ) {
         event.preventDefault();
         useCanvasInteractionStore.getState().popManualBeltWaypoint();
+        const updatedDraft = useCanvasInteractionStore.getState().manualBeltDraft;
+        if (updatedDraft?.cursorPos) {
+          evaluateManualDraftAtCursor(updatedDraft.cursorPos);
+        }
+        return;
+      }
+
+      // Tab during manual belt routing toggles L-bend direction (horizontal-first <-> vertical-first)
+      if (
+        event.key === 'Tab' &&
+        useCanvasInteractionStore.getState().manualBeltDraft
+      ) {
+        event.preventDefault();
+        useCanvasInteractionStore.getState().toggleManualBeltBendAxis();
+        const updatedDraft = useCanvasInteractionStore.getState().manualBeltDraft;
+        if (updatedDraft?.cursorPos) {
+          evaluateManualDraftAtCursor(updatedDraft.cursorPos);
+        }
+        return;
+      }
+
+      // Enter / Space during ground manual belt routing finishes and keeps a half-laid belt in open space
+      if (
+        (event.key === 'Enter' || event.key === ' ' || event.code === 'Space') &&
+        useCanvasInteractionStore.getState().manualBeltDraft
+      ) {
+        if (event.repeat) return;
+        const draft = useCanvasInteractionStore.getState().manualBeltDraft!;
+        event.preventDefault();
+        if (draft.layer === 'underground') {
+          if (draft.cursorPos) {
+            const res = tryCommitUndergroundBeltLeg({
+              sourceNodeId: draft.sourceNodeId,
+              sourceHandle: draft.sourceHandle,
+              committedWaypoints: draft.waypoints,
+              cursorLanePos: draft.cursorPos,
+            });
+            if (res.ok) {
+              useCanvasInteractionStore.getState().clearManualBeltDraft();
+            }
+          }
+          return;
+        }
+        const endLanePos =
+          draft.cursorPos ?? draft.waypoints[draft.waypoints.length - 1];
+        if (endLanePos) {
+          const res = tryFinishBeltHalfway({
+            sourceNodeId: draft.sourceNodeId,
+            sourceHandle: draft.sourceHandle,
+            waypoints: draft.waypoints,
+            endLanePos,
+          });
+          if (res.ok) {
+            useCanvasInteractionStore.getState().clearManualBeltDraft();
+          }
+        }
         return;
       }
 
@@ -1221,11 +1357,20 @@ function CanvasStageInner() {
 
       if (event.key !== 'r' && event.key !== 'R') return;
 
-      // While laying a manual belt, R flips the L-bend direction (horizontal-first <-> vertical-first)
+      // While laying a manual belt, R toggles GROUND <-> UNDERGROUND (DSP-style elevation/tunnel switch)
       const activeDraft = useCanvasInteractionStore.getState().manualBeltDraft;
       if (activeDraft) {
         event.preventDefault();
-        useCanvasInteractionStore.getState().toggleManualBeltBendAxis();
+        if (activeDraft.layer === 'ground') {
+          const unlocked = getUnlockedBuildings(
+            useRuntimeStore.getState().global.unlockedTechIds,
+          );
+          if (!unlocked.has('underground_tunnel')) {
+            toast.warning('地下隧道尚未解锁，请先在科技树研究前置科技');
+            return;
+          }
+        }
+        useCanvasInteractionStore.getState().toggleManualBeltLayer();
         const updatedDraft = useCanvasInteractionStore.getState().manualBeltDraft;
         if (updatedDraft?.cursorPos) {
           evaluateManualDraftAtCursor(updatedDraft.cursorPos);
@@ -1343,8 +1488,11 @@ function CanvasStageInner() {
           const interaction = useCanvasInteractionStore.getState();
           const handleEl = targetEl.closest('.react-flow__handle');
 
-          // Case 1: Active manual belt draft — clicking a target handle completes the belt
-          if (interaction.manualBeltDraft) {
+          // Case 1: Active ground manual belt draft — clicking a target handle completes the belt
+          if (
+            interaction.manualBeltDraft &&
+            interaction.manualBeltDraft.layer === 'ground'
+          ) {
             if (handleEl && handleEl.classList.contains('target')) {
               const targetNodeId = handleEl.getAttribute('data-nodeid');
               const targetHandle = handleEl.getAttribute('data-handleid');
@@ -1564,6 +1712,41 @@ function CanvasStageInner() {
               const snapped = snapPointToBeltLane(
                 screenToFlowPosition({ x: event.clientX, y: event.clientY }),
               );
+
+              // Underground layer: clicking clear ground places paired entry/exit portals and resumes ground laying from exit
+              if (draft.layer === 'underground') {
+                const res = tryCommitUndergroundBeltLeg({
+                  sourceNodeId: draft.sourceNodeId,
+                  sourceHandle: draft.sourceHandle,
+                  committedWaypoints: draft.waypoints,
+                  cursorLanePos: snapped,
+                });
+                if (res.ok) {
+                  interaction.startManualBeltDraft(res.exitNodeId, 'out-0');
+                  evaluateManualDraftAtCursor(snapped);
+                }
+                return;
+              }
+
+              // Ground layer: clicking the last committed waypoint again (or double-clicking) truncates and keeps a half-laid belt
+              const lastCommitted = draft.waypoints[draft.waypoints.length - 1];
+              if (
+                lastCommitted &&
+                lastCommitted.x === snapped.x &&
+                lastCommitted.y === snapped.y
+              ) {
+                const res = tryFinishBeltHalfway({
+                  sourceNodeId: draft.sourceNodeId,
+                  sourceHandle: draft.sourceHandle,
+                  waypoints: draft.waypoints,
+                  endLanePos: snapped,
+                });
+                if (res.ok) {
+                  interaction.clearManualBeltDraft();
+                }
+                return;
+              }
+
               const currGraph = useGraphStore.getState().graphs[activeBoardId];
               const srcNode = currGraph?.nodes.find(
                 (n) => n.id === draft.sourceNodeId,
@@ -1593,7 +1776,7 @@ function CanvasStageInner() {
                   toast.warning('禁止放置拐点', {
                     description:
                       routeCheck.reason ??
-                      '按 R 键可切换先横/先竖绕行，或改选空白网格点。',
+                      '按 R 键可切地下跨线，或按 Tab 切换拐向绕行。',
                   });
                   return;
                 }

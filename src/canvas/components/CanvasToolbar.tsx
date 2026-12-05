@@ -425,7 +425,7 @@ export function CanvasToolbar() {
           <>
             <AppTooltip
               side="top"
-              content="手动逐段铺设传送带 [B]：点输出口起笔 → 单击空白打拐点 → 按 R 切先横/先竖 → 点目标入口完成（禁止压过建筑）"
+              content="手动铺带 [B]：点输出口起笔 → 单击空白打拐点 → [R] 切地上/地下跨线 → [Tab] 切拐向 → 双击/[Enter] 截断留半截带"
             >
               <AppButton
                 size="xs"

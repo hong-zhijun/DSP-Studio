@@ -435,6 +435,10 @@ export interface GraphState {
     buildingId: BuildingId,
     position?: { x: number; y: number },
   ) => Node<FactoryNodeData>;
+  addBeltTerminalNode: (
+    position: { x: number; y: number },
+    rotation?: NodeRotation,
+  ) => Node<FactoryNodeData>;
   addUndergroundTunnelPair: (
     position: { x: number; y: number } | undefined,
     beltTier: BeltTier,
@@ -1355,6 +1359,40 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     }));
 
     return newNode;
+  },
+
+  addBeltTerminalNode: (position, rotation = 0) => {
+    const state = get();
+    const boardId = state.activeBoardId;
+    const current = state.graphs[boardId] ?? { nodes: [], edges: [] };
+    const snappedPos = snapPointToCanvasGrid(position);
+
+    const terminalNode: Node<FactoryNodeData> = {
+      id: nextId('jnc'),
+      type: 'beltJunction',
+      position: snappedPos,
+      selected: false,
+      data: {
+        buildingId: 'belt_junction',
+        label: '传送带端头',
+        enabled: true,
+        stackCount: 1,
+        rotation,
+      },
+    };
+
+    set((s) => ({
+      graphs: {
+        ...s.graphs,
+        [boardId]: {
+          ...current,
+          nodes: [...current.nodes, terminalNode],
+        },
+      },
+      revision: s.revision + 1,
+    }));
+
+    return terminalNode;
   },
 
   addUndergroundTunnelPair: (
