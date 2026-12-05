@@ -14,6 +14,7 @@ import {
 import { TECH_TREE_LIST, type TechId } from '@/data/techTree';
 import type { ItemId } from '@/data/items';
 import {
+  tryAlignActiveBoardToGrid,
   tryBatchRotateNodes,
   tryConnectBelt,
   tryConvertEdgeToTunnel,
@@ -22,6 +23,7 @@ import {
   tryPasteCopiedNodes,
   tryPlaceBuilding,
   tryPlaceUndergroundTunnelPair,
+  tryUndoGraphAction,
   tryUpdateEdgeWaypoints,
 } from '@/services/factoryActions';
 import { useAuthStore } from '@/stores/useAuthStore';
@@ -541,5 +543,111 @@ describe('Canvas Collision, 20px Grid Snapping & Compact Underground Tunnels', (
         { x: 2450, y: 3190 },
       ]),
     ).toBe(false);
+  });
+
+  it('aligns off-grid legacy buildings, separates overlaps, aligns skewed tunnels, and supports Ctrl+Z undo', () => {
+    const boardId = useGraphStore.getState().activeBoardId;
+    // Inject legacy off-grid & overlapping nodes directly into the board graph
+    useGraphStore.setState((s) => ({
+      graphs: {
+        ...s.graphs,
+        [boardId]: {
+          ...s.graphs[boardId],
+          nodes: [
+            ...s.graphs[boardId].nodes,
+            {
+              id: 'legacy-a',
+              type: 'factoryNode',
+              position: { x: 2407, y: 2413 },
+              data: {
+                buildingId: 'arc_smelter',
+                label: '旧熔炉 #1',
+                enabled: true,
+                stackCount: 1,
+              },
+            },
+            {
+              id: 'legacy-b',
+              type: 'factoryNode',
+              position: { x: 2433, y: 2419 }, // overlapping legacy-a & off-grid
+              data: {
+                buildingId: 'arc_smelter',
+                label: '旧熔炉 #2',
+                enabled: true,
+                stackCount: 1,
+              },
+            },
+            {
+              id: 'legacy-tun-in',
+              type: 'factoryNode',
+              position: { x: 2405, y: 2703 },
+              data: {
+                buildingId: 'underground_tunnel',
+                label: '隧道 T01 入地',
+                enabled: true,
+                stackCount: 1,
+                rotation: 0,
+                tunnelRole: 'entry',
+                tunnelPairId: 'legacy-tun-out',
+                tunnelCode: 'T01',
+              },
+            },
+            {
+              id: 'legacy-tun-out',
+              type: 'factoryNode',
+              position: { x: 2631, y: 2749 }, // skewed Y & off-grid
+              data: {
+                buildingId: 'underground_tunnel',
+                label: '隧道 T01 出地',
+                enabled: true,
+                stackCount: 1,
+                rotation: 0,
+                tunnelRole: 'exit',
+                tunnelPairId: 'legacy-tun-in',
+                tunnelCode: 'T01',
+              },
+            },
+          ],
+        },
+      },
+    }));
+
+    expect(tryAlignActiveBoardToGrid()).toBe(true);
+
+    let nodes = useGraphStore.getState().graphs[boardId].nodes;
+    const a = nodes.find((n) => n.id === 'legacy-a')!;
+    const b = nodes.find((n) => n.id === 'legacy-b')!;
+    const tIn = nodes.find((n) => n.id === 'legacy-tun-in')!;
+    const tOut = nodes.find((n) => n.id === 'legacy-tun-out')!;
+
+    expect(a.position.x % CANVAS_GRID_SIZE).toBe(0);
+    expect(a.position.y % CANVAS_GRID_SIZE).toBe(0);
+    expect(b.position.x % CANVAS_GRID_SIZE).toBe(0);
+    expect(b.position.y % CANVAS_GRID_SIZE).toBe(0);
+    // Overlap resolved cleanly
+    expect(
+      validateNodesPlacement({
+        allNodes: nodes,
+        allEdges: useGraphStore.getState().graphs[boardId].edges,
+        activeNodeIds: new Set([b.id]),
+      }).ok,
+    ).toBe(true);
+    // Tunnel upgraded to compact portal and coaxially aligned on 20px grid
+    expect(tIn.type).toBe('tunnelPortal');
+    expect(tOut.type).toBe('tunnelPortal');
+    expect(tIn.position.y).toBe(tOut.position.y);
+    expect(tIn.position.x % CANVAS_GRID_SIZE).toBe(0);
+    expect(tOut.position.x % CANVAS_GRID_SIZE).toBe(0);
+
+    // Second invocation reports already aligned
+    expect(tryAlignActiveBoardToGrid()).toBe(false);
+
+    // Undo restores original positions cleanly
+    expect(tryUndoGraphAction()).toBe(true);
+    nodes = useGraphStore.getState().graphs[boardId].nodes;
+    expect(nodes.find((n) => n.id === 'legacy-a')?.position).toEqual({
+      x: 2407,
+      y: 2413,
+    });
   });
 });

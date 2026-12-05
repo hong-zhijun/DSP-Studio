@@ -7,6 +7,7 @@ import {
   Eye,
   FlaskConical,
   Globe,
+  Grid3X3,
   LogOut,
   Moon,
   MoreHorizontal,
@@ -56,6 +57,7 @@ import {
   resetWorkspaceToStarterPlanet,
   returnToOwnPlanet,
   syncSaveToCloudNow,
+  tryAlignActiveBoardToGrid,
 } from '@/services/factoryActions';
 import {
   useAuthStore,
@@ -311,6 +313,15 @@ export function Topbar({
     },
     ...(!isVisitor
       ? ([
+          { type: 'separator', id: 'm-sep-align' },
+          {
+            id: 'm-align-grid',
+            label: '一键对齐画布到 20px 网格',
+            icon: <Grid3X3 className="h-3.5 w-3.5 text-teal" />,
+            onSelect: () => {
+              tryAlignActiveBoardToGrid();
+            },
+          },
           { type: 'separator', id: 'm-sep-1' },
           {
             id: 'm-clear',

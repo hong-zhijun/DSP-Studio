@@ -13,6 +13,7 @@ import { create } from 'zustand';
 import {
   DEFAULT_TUNNEL_SPAN,
   MIN_TUNNEL_SPAN,
+  canPlaceSingleNodeAt,
   computeConvertedTunnelPlacement,
   findNearestFreeNodePosition,
   getRotationUnitVector,
@@ -522,6 +523,11 @@ export interface GraphState {
     nodeIds: readonly string[],
     stepClockwise?: boolean,
   ) => number;
+  alignActiveBoardToGrid: () => {
+    movedNodes: number;
+    resolvedOverlaps: number;
+    snappedEdges: number;
+  };
 
   // Blueprint packing & unpacking
   packNodesToBlueprint: (
@@ -2969,6 +2975,188 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     }));
 
     return rotatedCount;
+  },
+
+  alignActiveBoardToGrid: () => {
+    const state = get();
+    const boardId = state.activeBoardId;
+    const current = state.graphs[boardId];
+    if (!current) {
+      return { movedNodes: 0, resolvedOverlaps: 0, snappedEdges: 0 };
+    }
+
+    const nodeById = new Map(current.nodes.map((n) => [n.id, n]));
+    const placedNodes: Node<FactoryNodeData>[] = [];
+    const nextById = new Map<string, Node<FactoryNodeData>>();
+
+    let movedNodes = 0;
+    let resolvedOverlaps = 0;
+
+    // 1. Anchor fixed terrain nodes in place first (never moved)
+    for (const n of current.nodes) {
+      if (isFixedTerrainBuilding(n.data.buildingId)) {
+        placedNodes.push(n);
+        nextById.set(n.id, n);
+      }
+    }
+
+    // 2. Align paired underground tunnels coaxially onto 20px grid
+    const handledTunnelIds = new Set<string>();
+    for (const n of current.nodes) {
+      if (n.data.buildingId !== 'underground_tunnel' || handledTunnelIds.has(n.id)) {
+        continue;
+      }
+      const partner = n.data.tunnelPairId
+        ? nodeById.get(n.data.tunnelPairId)
+        : undefined;
+
+      if (partner && partner.data.buildingId === 'underground_tunnel') {
+        const entry = n.data.tunnelRole === 'exit' ? partner : n;
+        const exit = n.data.tunnelRole === 'exit' ? n : partner;
+        handledTunnelIds.add(entry.id);
+        handledTunnelIds.add(exit.id);
+
+        const rot = (entry.data.rotation ?? 0) as NodeRotation;
+        const dir = getRotationUnitVector(rot);
+        const snappedEntry = snapPointToCanvasGrid(entry.position);
+        const rawSpan =
+          dir.x !== 0
+            ? (exit.position.x - entry.position.x) * dir.x
+            : (exit.position.y - entry.position.y) * dir.y;
+        const span = Math.max(MIN_TUNNEL_SPAN, snapToCanvasGrid(rawSpan));
+        const snappedExit = snapPointToCanvasGrid({
+          x: snappedEntry.x + dir.x * span,
+          y: snappedEntry.y + dir.y * span,
+        });
+
+        const nextEntry: Node<FactoryNodeData> = {
+          ...entry,
+          type: 'tunnelPortal',
+          position: snappedEntry,
+          data: { ...entry.data, rotation: rot },
+        };
+        const nextExit: Node<FactoryNodeData> = {
+          ...exit,
+          type: 'tunnelPortal',
+          position: snappedExit,
+          data: { ...exit.data, rotation: rot },
+        };
+
+        if (
+          snappedEntry.x !== entry.position.x ||
+          snappedEntry.y !== entry.position.y ||
+          entry.type !== 'tunnelPortal'
+        ) {
+          movedNodes += 1;
+        }
+        if (
+          snappedExit.x !== exit.position.x ||
+          snappedExit.y !== exit.position.y ||
+          exit.type !== 'tunnelPortal' ||
+          exit.data.rotation !== rot
+        ) {
+          movedNodes += 1;
+        }
+
+        placedNodes.push(nextEntry, nextExit);
+        nextById.set(entry.id, nextEntry);
+        nextById.set(exit.id, nextExit);
+      } else {
+        handledTunnelIds.add(n.id);
+        const snapped = snapPointToCanvasGrid(n.position);
+        const nextNode: Node<FactoryNodeData> = {
+          ...n,
+          type: 'tunnelPortal',
+          position: snapped,
+        };
+        if (
+          snapped.x !== n.position.x ||
+          snapped.y !== n.position.y ||
+          n.type !== 'tunnelPortal'
+        ) {
+          movedNodes += 1;
+        }
+        placedNodes.push(nextNode);
+        nextById.set(n.id, nextNode);
+      }
+    }
+
+    // 3. Snap all remaining movable buildings & belt junctions to 20px grid,
+    //    separating any overlapping legacy nodes to the nearest clean grid slot.
+    for (const n of current.nodes) {
+      if (nextById.has(n.id)) continue;
+
+      const snapped = snapPointToCanvasGrid(n.position);
+      let finalPos = snapped;
+
+      if (n.data.buildingId !== 'belt_junction') {
+        const check = canPlaceSingleNodeAt(placedNodes, n.data, snapped);
+        if (!check.ok) {
+          const freePos = findNearestFreeNodePosition({
+            existingNodes: placedNodes,
+            data: n.data,
+            preferredPos: snapped,
+          });
+          if (freePos) {
+            finalPos = freePos;
+            resolvedOverlaps += 1;
+          }
+        }
+      }
+
+      const desiredType =
+        n.data.buildingId === 'belt_junction' ? 'beltJunction' : 'factoryNode';
+      const nextNode: Node<FactoryNodeData> = {
+        ...n,
+        type: desiredType,
+        position: finalPos,
+      };
+      if (finalPos.x !== n.position.x || finalPos.y !== n.position.y) {
+        movedNodes += 1;
+      }
+      placedNodes.push(nextNode);
+      nextById.set(n.id, nextNode);
+    }
+
+    const nextNodes = current.nodes.map((n) => nextById.get(n.id) ?? n);
+
+    // 4. Snap custom belt waypoints to 20n+10 belt lanes
+    let snappedEdges = 0;
+    const nextEdges = current.edges.map((e) => {
+      const wps = e.data?.waypoints;
+      if (!wps || wps.length === 0) return e;
+      const snappedWps = wps.map((wp) => snapPointToBeltLane(wp));
+      const changed = snappedWps.some(
+        (wp, idx) => wp.x !== wps[idx].x || wp.y !== wps[idx].y,
+      );
+      if (!changed) return e;
+      snappedEdges += 1;
+      return {
+        ...e,
+        data: {
+          ...e.data!,
+          waypoints: snappedWps,
+        },
+      };
+    });
+
+    if (movedNodes === 0 && snappedEdges === 0) {
+      return { movedNodes: 0, resolvedOverlaps: 0, snappedEdges: 0 };
+    }
+
+    set((s) => ({
+      graphs: {
+        ...s.graphs,
+        [boardId]: {
+          ...current,
+          nodes: nextNodes,
+          edges: nextEdges,
+        },
+      },
+      revision: s.revision + 1,
+    }));
+
+    return { movedNodes, resolvedOverlaps, snappedEdges };
   },
 
   packNodesToBlueprint: (nodeIds, name, code) => {

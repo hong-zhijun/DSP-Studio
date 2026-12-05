@@ -3281,6 +3281,38 @@ export function tryBatchRotateNodes(
   return rotatedCount;
 }
 
+export function tryAlignActiveBoardToGrid(): boolean {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止修改画布布局');
+    return false;
+  }
+
+  const graphState = useGraphStore.getState();
+  const preSnap = graphState.captureLayoutSnapshot();
+  const res = graphState.alignActiveBoardToGrid();
+
+  if (res.movedNodes === 0 && res.snappedEdges === 0) {
+    toast.info('当前画布已全部对齐 20px 网格，无需调整');
+    return false;
+  }
+
+  if (res.movedNodes > 0 && preSnap) {
+    graphState.pushLayoutSnapshot(preSnap);
+  }
+
+  const parts: string[] = [];
+  if (res.movedNodes > 0) parts.push(`已对齐 ${res.movedNodes} 个设施/隧道`);
+  if (res.resolvedOverlaps > 0) {
+    parts.push(`自动分开 ${res.resolvedOverlaps} 处重叠`);
+  }
+  if (res.snappedEdges > 0) parts.push(`规整 ${res.snappedEdges} 条自定义带`);
+
+  toast.success('已一键对齐画布到 20px 网格', {
+    description: `${parts.join('，')}（可按 Ctrl+Z 撤销）`,
+  });
+  return true;
+}
+
 export function demolishBoardWithRefund(boardId: string): boolean {
   if (useAuthStore.getState().visitorMode.active) {
     toast.warning('只读观摩模式禁止拆除扩展画布');
