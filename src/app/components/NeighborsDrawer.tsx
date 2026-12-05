@@ -30,6 +30,8 @@ export interface NeighborsDrawerProps {
   onOpenChange: (open: boolean) => void;
 }
 
+const REGULAR_TECH_COUNT = TECH_TREE_LIST.filter((t) => !t.isInfinite).length;
+
 function formatTime(ts: number | null): string {
   if (!ts) return '暂无存档';
   return new Date(ts).toLocaleString('zh-CN', {
@@ -238,6 +240,9 @@ export function NeighborsDrawer({ open, onOpenChange }: NeighborsDrawerProps) {
                   const purpleRate = item.summary.purpleRate ?? 0;
                   const greenRate = item.summary.greenRate ?? 0;
                   const whiteRate = item.summary.whiteRate ?? 0;
+                  const totalWhiteUploaded = Math.floor(
+                    item.summary.totalUniverseMatrixUploaded ?? 0,
+                  );
                   const techUnlocked = item.summary.techUnlocked ?? 1;
                   const nodeCount = item.summary.nodeCount ?? 0;
                   const hasShell = structurePoints > 0 || cellSails > 0;
@@ -257,6 +262,18 @@ export function NeighborsDrawer({ open, onOpenChange }: NeighborsDrawerProps) {
                           </span>
                         </div>
                         <div className="flex items-center gap-1.5">
+                          {totalWhiteUploaded > 0 ? (
+                            <span className="inline-flex items-center gap-1 rounded-[2px] border border-quantum/50 bg-quantum-soft px-1.5 py-[1px] text-[10px] font-bold text-quantum tabular-nums">
+                              <GameIcon
+                                kind="item"
+                                id="universe_matrix"
+                                size={11}
+                                fallbackCode="WHT"
+                                fallbackTone="blue"
+                              />
+                              <span>白糖 {totalWhiteUploaded.toLocaleString()}</span>
+                            </span>
+                          ) : null}
                           {isViewing ? (
                             <StateTag tone="orange">VIEWING</StateTag>
                           ) : item.hasSave ? (
@@ -359,9 +376,17 @@ export function NeighborsDrawer({ open, onOpenChange }: NeighborsDrawerProps) {
                         />
                         <KvRow
                           label="科技 / 节点"
-                          value={`${techUnlocked}/${TECH_TREE_LIST.length} · ${nodeCount}N`}
+                          value={`${techUnlocked}/${REGULAR_TECH_COUNT} · ${nodeCount}N`}
                           tone="blue"
                         />
+                        {totalWhiteUploaded > 0 ? (
+                          <KvRow
+                            label="累计上传白糖"
+                            value={`${totalWhiteUploaded.toLocaleString()} 枚`}
+                            tone="purple"
+                            className="col-span-2"
+                          />
+                        ) : null}
                         {hasShell ? (
                           <KvRow
                             label="壳帆 / 云帆"

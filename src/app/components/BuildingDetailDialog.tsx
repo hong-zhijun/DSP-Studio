@@ -26,7 +26,8 @@ import {
   FLUID_TANK_SLOTS_PER_STACK,
   ITEMS_BY_ID,
   ITEMS_LIST,
-  SOLID_ORE_IDS,
+  MINABLE_SOLID_VEIN_IDS,
+  PROLIFERATOR_SPECS,
   STORAGE_MK2_SLOTS_PER_STACK,
   STORAGE_SLOTS_PER_STACK,
   THERMAL_FUEL_IDS,
@@ -35,9 +36,12 @@ import {
 import { getRecipesForBuilding } from '@/data/recipes';
 import {
   TECH_TREE_LIST,
+  getEffectiveMiningMultiplier,
   getLogisticsBonusMultiplier,
+  getLogisticsCarrierMultiplier,
+  getMaxBeltStack,
   getMaxStackCount,
-  getMiningBonusMultiplier,
+  getRayTransmissionEfficiency,
   getRequiredTechForBuilding,
   getRequiredTechForRecipe,
   getUnlockedBuildings,
@@ -71,7 +75,7 @@ function formatStackKind(kind: BuildingDef['stackKind']): string {
     case 'vertical':
       return '垂直堆叠扩建';
     case 'generator':
-      return '发电阵列并联';
+      return '发电 / 发射阵列并联';
     case 'none':
     default:
       return '单台独立部署';
@@ -144,6 +148,12 @@ const COLLIDER_CHAIN: BuildingChainStep[] = [
   { buildingId: 'particle_collider', metric: '对撞重氢/奇异/反物质' },
 ];
 
+const LOGISTICS_ENHANCE_CHAIN: BuildingChainStep[] = [
+  { buildingId: 'splitter', metric: '输入/输出双优先' },
+  { buildingId: 'spray_coater', metric: '增产喷涂 Mk.I~III' },
+  { buildingId: 'automatic_piler', metric: '2~4 层集装 (7200/m)' },
+];
+
 const BUILDING_FAMILY_CHAINS: Partial<Record<BuildingId, BuildingChainStep[]>> = {
   miner_mk1: MINER_CHAIN,
   miner_mk2: MINER_CHAIN,
@@ -158,6 +168,9 @@ const BUILDING_FAMILY_CHAINS: Partial<Record<BuildingId, BuildingChainStep[]>> =
   storage_mk2: STORAGE_CHAIN,
   matrix_lab: MATRIX_LAB_CHAIN,
   matrix_lab_mk2: MATRIX_LAB_CHAIN,
+  splitter: LOGISTICS_ENHANCE_CHAIN,
+  spray_coater: LOGISTICS_ENHANCE_CHAIN,
+  automatic_piler: LOGISTICS_ENHANCE_CHAIN,
   planetary_logistics_station: INDEPENDENT_LOGISTICS_STATIONS,
   interstellar_logistics_station: INDEPENDENT_LOGISTICS_STATIONS,
   wind_turbine: POWER_CHAIN,
@@ -242,6 +255,31 @@ function buildTechUpgradeSteps(building: BuildingDef): TechUpgradeStep[] {
     ) {
       effects.push(
         `物流运输机/星际船运力提升至 ${tech.logisticsBonusMultiplier}×`,
+      );
+    }
+
+    if (
+      (building.id === 'automatic_piler' ||
+        building.id === 'planetary_logistics_station' ||
+        building.id === 'interstellar_logistics_station' ||
+        building.id === 'orbital_collector' ||
+        building.id === 'miner_mk2') &&
+      tech.beltStackCap &&
+      tech.beltStackCap > 1
+    ) {
+      effects.push(
+        `集装叠层上限提升至 ×${tech.beltStackCap} 层（蓝带最高 ${1800 * tech.beltStackCap}/m）`,
+      );
+    }
+
+    if (
+      building.id === 'spray_coater' &&
+      (tech.id === 'proliferator_tech_2' || tech.id === 'proliferator_tech_3')
+    ) {
+      effects.push(
+        tech.id === 'proliferator_tech_2'
+          ? '解锁增产剂 Mk.II (+20% 额外 / +50% 加速 · 24 次/瓶)'
+          : '解锁增产剂 Mk.III (+25% 额外 / +100% 加速 · 60 次/瓶)',
       );
     }
 
@@ -348,6 +386,7 @@ export function BuildingDetailDialog({
   onOpenTechTree,
 }: BuildingDetailDialogProps) {
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
+  const infiniteTechLevels = useRuntimeStore((s) => s.global.infiniteTechLevels);
   const warehouse = useRuntimeStore((s) => s.global.warehouse);
 
   const building = buildingId ? BUILDINGS_BY_ID[buildingId] : null;
@@ -384,8 +423,15 @@ export function BuildingDetailDialog({
   const isUnlocked = unlockedBuildings.has(building.id);
   const reqTech = getRequiredTechForBuilding(building.id);
   const maxStack = getMaxStackCount(building.id, unlockedTechIds);
-  const miningBonus = getMiningBonusMultiplier(unlockedTechIds);
-  const logisticsBonus = getLogisticsBonusMultiplier(unlockedTechIds);
+  const maxBeltStack = getMaxBeltStack(unlockedTechIds);
+  const miningBonus = getEffectiveMiningMultiplier(
+    unlockedTechIds,
+    infiniteTechLevels,
+  );
+  const logisticsBonus =
+    getLogisticsBonusMultiplier(unlockedTechIds) *
+    getLogisticsCarrierMultiplier(infiniteTechLevels);
+  const rayTransmissionEff = getRayTransmissionEfficiency(infiniteTechLevels);
   const upgradeChain = BUILDING_FAMILY_CHAINS[building.id];
   const isInPlaceUpgradeable = Boolean(getBuildingUpgradeChain(building.id));
   const isIndependentLogistics =
@@ -567,6 +613,13 @@ export function BuildingDetailDialog({
                       : 'muted'
                 }
               />
+              {building.powerKw < 0 ? (
+                <KvRow
+                  label="停工待机功耗 (5%)"
+                  value={formatPowerKw(Math.round(building.powerKw * 0.05))}
+                  tone="blue"
+                />
+              ) : null}
               {recipes.length > 0 ? (
                 <KvRow
                   label="制造速度倍率"
@@ -588,7 +641,11 @@ export function BuildingDetailDialog({
               {building.stackKind !== 'none' ? (
                 <KvRow
                   label="当前堆叠/阵列上限"
-                  value={`×${maxStack}`}
+                  value={
+                    building.stackKind === 'generator'
+                      ? `×${maxStack}（发电/发射阵列并联）`
+                      : `×${maxStack}`
+                  }
                   tone="teal"
                 />
               ) : null}
@@ -854,7 +911,7 @@ export function BuildingDetailDialog({
             </div>
           ) : building.id === 'miner_mk1' || building.id === 'miner_mk2' ? (
             <div className="flex flex-wrap gap-1.5">
-              {SOLID_ORE_IDS.map((oreId) => {
+              {MINABLE_SOLID_VEIN_IDS.map((oreId) => {
                 const ore = ITEMS_BY_ID[oreId];
                 const baseRate = building.id === 'miner_mk2' ? 360 : 180;
                 return (
@@ -877,6 +934,56 @@ export function BuildingDetailDialog({
                   </div>
                 );
               })}
+            </div>
+          ) : building.id === 'spray_coater' ? (
+            <div className="space-y-2 text-[11.5px] tabular-nums">
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                {([1, 2, 3] as const).map((tier) => {
+                  const spec = PROLIFERATOR_SPECS[tier];
+                  const item = ITEMS_BY_ID[spec.itemId];
+                  return (
+                    <div
+                      key={tier}
+                      className="space-y-1 rounded-[3px] border border-subtle border-l-2 border-l-amber bg-panel p-2"
+                    >
+                      <div className="flex items-center gap-1.5 font-bold text-fg-primary">
+                        <GameIcon
+                          kind="item"
+                          id={item.id}
+                          size={16}
+                          alt={item.name}
+                          fallbackCode={item.shortCode}
+                          fallbackTone={item.tone}
+                        />
+                        <span>{item.name}</span>
+                      </div>
+                      <div className="text-[10.5px] text-fg-secondary">
+                        基准 {spec.baseCharges} 次 · 功耗 {spec.powerMultiplier.toFixed(1)}×
+                      </div>
+                      <div className="text-[10.5px] font-semibold text-teal">
+                        额外 +{(spec.extraBonus * 100).toFixed(1).replace(/\.0$/, '')}% / 加速 +
+                        {Math.round(spec.speedBonus * 100)}%
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5 text-[11px] text-fg-secondary">
+                左主口 [in-0] 进货、左药口 [in-1] 进增产剂；支持自喷涂增产剂（最多 +25% 喷涂次数），缺药或断电时主路货物原样直通，绝不堵塞产线。
+              </div>
+            </div>
+          ) : building.id === 'automatic_piler' ? (
+            <div className="space-y-1.5 rounded-[3px] border border-subtle bg-panel p-2.5 text-[11.5px] tabular-nums">
+              <div className="flex flex-wrap items-center gap-2">
+                <StateTag tone="blue">当前集装上限 ×{maxBeltStack} 层</StateTag>
+                <StateTag tone="teal">
+                  蓝带等效吞吐 {1800 * maxBeltStack}/m
+                </StateTag>
+                <StateTag tone="purple">最高支持 4 层 (7200/m)</StateTag>
+              </div>
+              <p className="text-[11px] leading-relaxed text-fg-secondary">
+                支持 [in-0] 与 [in-1] 双路同种货物汇流或单带自动叠层；研究「增产剂 Mk.II 与自动集装」开放 2 层（3600/m），研究「增产剂 Mk.III 与集装物流整合」开放 4 层（7200/m）。
+              </p>
             </div>
           ) : building.id === 'orbital_collector' ? (
             <div className="space-y-2">
@@ -1016,26 +1123,42 @@ export function BuildingDetailDialog({
                   </span>
                 </div>
                 {building.id === 'interstellar_logistics_station' ? (
-                  <div className="inline-flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
-                    <GameIcon
-                      kind="item"
-                      id="logistics_vessel"
-                      size={18}
-                      alt="星际物流运输船"
-                      fallbackCode="VSL"
-                      fallbackTone="purple"
-                    />
-                    <span className="font-semibold text-fg-primary">星际运输船</span>
-                    <span className="font-bold text-quantum">
-                      最多 10 艘 ({(180 * logisticsBonus).toFixed(0)}/m·艘)
-                    </span>
-                  </div>
+                  <>
+                    <div className="inline-flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
+                      <GameIcon
+                        kind="item"
+                        id="logistics_vessel"
+                        size={18}
+                        alt="星际物流运输船"
+                        fallbackCode="VSL"
+                        fallbackTone="purple"
+                      />
+                      <span className="font-semibold text-fg-primary">星际运输船</span>
+                      <span className="font-bold text-quantum">
+                        最多 10 艘 ({(180 * logisticsBonus).toFixed(0)}/m·艘)
+                      </span>
+                    </div>
+                    <div className="inline-flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
+                      <GameIcon
+                        kind="item"
+                        id="space_warper"
+                        size={18}
+                        alt="空间翘曲器"
+                        fallbackCode="WRP"
+                        fallbackTone="purple"
+                      />
+                      <span className="font-semibold text-fg-primary">空间翘曲器</span>
+                      <span className="font-bold text-sky">
+                        机库 200 枚（跨星系 2 枚/船）
+                      </span>
+                    </div>
+                  </>
                 ) : null}
               </div>
               <div className="rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5 text-[11px] text-fg-secondary tabular-nums">
                 {building.id === 'interstellar_logistics_station'
-                  ? '5 物料供需槽（每槽上限 10000，支持本地 + 星际双模式），6 进 6 出（出口独立过滤），待机 -1.0 MW / 满飞 -10.0 MW。'
-                  : '3 物料供需槽（每槽上限 5000，支持本地供应 / 需求 / 仓储），4 进 4 出（出口独立过滤），待机 -500 kW / 满飞 -4.0 MW。'}
+                  ? `5 物料供需槽（每槽上限 10000，支持本地 + 星际双模式），6 进 6 出（自动启用已解锁 ×${maxBeltStack} 层集装），母星系内免翘曲器，跨外星系每船消耗 2 枚；待机 -1.0 MW / 满飞 -10.0 MW。`
+                  : `3 物料供需槽（每槽上限 5000，支持本地供应 / 需求 / 仓储），4 进 4 出（自动启用已解锁 ×${maxBeltStack} 层集装），待机 -500 kW / 满飞 -4.0 MW。`}
               </div>
             </div>
           ) : building.id === 'accumulator_node' ? (
@@ -1129,7 +1252,7 @@ export function BuildingDetailDialog({
                 <div className="rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
                   <div className="font-bold text-teal">⚡ 并网发电模式</div>
                   <div className="text-[10.5px] text-fg-secondary">
-                    请求 18.75 MW 戴森功率 → 80% 并网输出 +15.00 MW（透镜催化 +30.00 MW）
+                    当前传输效率 {(rayTransmissionEff * 100).toFixed(1)}% · 并网输出 +15.00 MW/台（透镜催化 +30.00 MW，支持阵列并联）
                   </div>
                 </div>
                 <div className="rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
@@ -1178,19 +1301,40 @@ export function BuildingDetailDialog({
               <span className="font-bold text-quantum">永久戴森壳结构点 (+96 kW · 吸收 20 永久壳帆)</span>
             </div>
           ) : building.id === 'water_pump' ? (
-            <div className="inline-flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5 text-[11.5px] tabular-nums">
-              <GameIcon
-                kind="item"
-                id="water"
-                size={18}
-                alt="水"
-                fallbackCode="H2O"
-                fallbackTone="blue"
-              />
-              <span className="font-semibold text-fg-primary">水</span>
-              <span className="font-bold text-teal">
-                {(50 * miningBonus).toFixed(1)}/m
-              </span>
+            <div className="space-y-2 text-[11.5px] tabular-nums">
+              <div className="flex flex-wrap gap-2">
+                <div className="inline-flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
+                  <GameIcon
+                    kind="item"
+                    id="water"
+                    size={18}
+                    alt="水"
+                    fallbackCode="H2O"
+                    fallbackTone="blue"
+                  />
+                  <span className="font-semibold text-fg-primary">水（海岸水源）</span>
+                  <span className="font-bold text-teal">
+                    {(50 * miningBonus).toFixed(1)}/m
+                  </span>
+                </div>
+                <div className="inline-flex items-center gap-1.5 rounded-[3px] border border-amber/40 bg-panel px-2.5 py-1.5">
+                  <GameIcon
+                    kind="item"
+                    id="sulfuric_acid"
+                    size={18}
+                    alt="硫酸"
+                    fallbackCode="ACD"
+                    fallbackTone="orange"
+                  />
+                  <span className="font-semibold text-fg-primary">硫酸（[05] 硫酸海直抽）</span>
+                  <span className="font-bold text-amber">
+                    {(50 * miningBonus).toFixed(1)}/m
+                  </span>
+                </div>
+              </div>
+              <div className="rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5 text-[11px] text-fg-secondary">
+                在 [01]/[03] 星球抽取水源；解锁 [05] 熔岩硫酸星后可直接接入天然硫酸海洋免化工抽取硫酸！
+              </div>
             </div>
           ) : building.id === 'oil_extractor' ? (
             <div className="inline-flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5 text-[11.5px] tabular-nums">

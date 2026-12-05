@@ -6,6 +6,8 @@ import {
   Check,
   FlaskConical,
   Globe,
+  Infinity as InfinityIcon,
+  Layers,
   ListOrdered,
   Plane,
   Play,
@@ -36,6 +38,13 @@ import {
   buildEnqueuedResearchQueue,
   canResearchTech,
   computeTechPrerequisiteChain,
+  getEffectiveMiningMultiplier,
+  getInfiniteTechLevel,
+  getLogisticsBonusMultiplier,
+  getLogisticsCarrierMultiplier,
+  getRayTransmissionEfficiency,
+  getRequiredTechMatrices,
+  getResearchSpeedMultiplier,
   isVictoryUnlocked,
   removeTechAndDependentsFromQueue,
   reorderResearchQueue,
@@ -75,32 +84,59 @@ const TIER_TITLES: Record<TechTier, string> = {
   10: 'TIER 10 // 宇宙矩阵无限增益科技',
 };
 
+const REGULAR_TECH_COUNT = TECH_TREE_LIST.filter((t) => !t.isInfinite).length;
+
 function computeTechProgressRatio(
   tech: TechDef,
   unlocked: boolean,
   progress?: TechProgressEntry,
+  infiniteTechLevels?: Partial<Record<TechId, number>>,
 ): number {
-  if (unlocked) return 1;
-  const emCost = tech.cost.em_matrix ?? 0;
-  const enCost = tech.cost.energy_matrix ?? 0;
-  const stCost = tech.cost.structure_matrix ?? 0;
-  const infCost = tech.cost.information_matrix ?? 0;
-  const grCost = tech.cost.gravity_matrix ?? 0;
-  const unCost = tech.cost.universe_matrix ?? 0;
-  const totalCost = emCost + enCost + stCost + infCost + grCost + unCost;
+  if (unlocked && !tech.isInfinite) return 1;
+  const reqs = getRequiredTechMatrices(tech, infiniteTechLevels);
+  const totalCost = reqs.reduce((sum, r) => sum + r.cost, 0);
   if (totalCost <= 0) return 1;
-  const done =
-    Math.min(emCost, progress?.em_matrix ?? 0) +
-    Math.min(enCost, progress?.energy_matrix ?? 0) +
-    Math.min(stCost, progress?.structure_matrix ?? 0) +
-    Math.min(infCost, progress?.information_matrix ?? 0) +
-    Math.min(grCost, progress?.gravity_matrix ?? 0) +
-    Math.min(unCost, progress?.universe_matrix ?? 0);
+  const done = reqs.reduce(
+    (sum, r) => sum + Math.min(r.cost, progress?.[r.itemId] ?? 0),
+    0,
+  );
   return Math.max(0, Math.min(1, done / totalCost));
+}
+
+function getInfiniteBonusSummary(
+  techId: TechId,
+  unlockedTechIds: readonly TechId[],
+  infiniteTechLevels: Partial<Record<TechId, number>>,
+): string | null {
+  switch (techId) {
+    case 'inf_vein_utilization': {
+      const mul = getEffectiveMiningMultiplier(unlockedTechIds, infiniteTechLevels);
+      return `实时全星系采集倍率 ×${mul.toFixed(2)}`;
+    }
+    case 'inf_ray_transmission': {
+      const eff = getRayTransmissionEfficiency(infiniteTechLevels);
+      return `实时射线传输效率 ${(eff * 100).toFixed(1)}%`;
+    }
+    case 'inf_logistics_carrier': {
+      const carrier = getLogisticsCarrierMultiplier(infiniteTechLevels);
+      const total = getLogisticsBonusMultiplier(unlockedTechIds) * carrier;
+      return `实时载具总运力 ×${total.toFixed(2)}（无限 ×${carrier.toFixed(2)}）`;
+    }
+    case 'inf_research_speed': {
+      const mul = getResearchSpeedMultiplier(infiniteTechLevels);
+      return `实时研究站上传倍率 ×${mul.toFixed(2)}`;
+    }
+    default:
+      return null;
+  }
 }
 
 export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
+  const infiniteTechLevels = useRuntimeStore((s) => s.global.infiniteTechLevels);
+  const totalUniverseMatrixUploaded = useRuntimeStore(
+    (s) => s.global.totalUniverseMatrixUploaded ?? 0,
+  );
   const activeTechId = useRuntimeStore((s) => s.global.activeTechId);
   const rawResearchQueue = useRuntimeStore((s) => s.global.researchQueue);
   const techProgress = useRuntimeStore((s) => s.global.techProgress);
@@ -119,6 +155,12 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
     queueIndexById.set(id, idx);
   });
   const victoryUnlocked = isVictoryUnlocked(unlockedTechIds);
+  const totalInfiniteLevels = Object.values(infiniteTechLevels ?? {}).reduce<number>(
+    (sum, lv) =>
+      sum + (typeof lv === 'number' && Number.isFinite(lv) && lv > 0 ? Math.floor(lv) : 0),
+    0,
+  );
+  const totalWhiteUploaded = Math.floor(totalUniverseMatrixUploaded);
 
   const buildRemoveTooltip = (techId: TechId, techName: string): string => {
     if (isVisitor) return '只读观摩模式不可修改科研队列';
@@ -142,7 +184,7 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
       open={open}
       onOpenChange={onOpenChange}
       title="TECH TREE"
-      subtitle={`星际科技树 (${unlockedTechIds.length}/${TECH_TREE_LIST.length})${victoryUnlocked ? ' · ★ MISSION COMPLETE' : ''}`}
+      subtitle={`星际科技树 (${unlockedTechIds.length}/${REGULAR_TECH_COUNT}${totalInfiniteLevels > 0 ? ` · ∞Lv.${totalInfiniteLevels}` : ''})${victoryUnlocked ? ' · ★ MISSION COMPLETE' : ''}`}
       description={`在画布中建造矩阵研究站 / 自演化研究站并切换至「科研模式」，通过传送带向左侧对应端口输入各色矩阵（按课题成本比例同步消耗），支持最多 ${MAX_RESEARCH_QUEUE} 项科研队列自动续研。`}
       size="xl"
       footer={
@@ -217,11 +259,30 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
     >
       <div className="space-y-4">
         {/* Top 6-Color Matrix Live Telemetry Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-subtle bg-header px-3 py-2 text-[11.5px] tabular-nums">
-          <span className="text-[10.5px] font-semibold tracking-wider text-fg-muted">
-            MATRIX TELEMETRY // 六色矩阵实时产速
-          </span>
-          <div className="flex flex-wrap items-center gap-2.5">
+        <div className="space-y-1.5 rounded-[4px] border border-subtle bg-header px-3 py-2 text-[11.5px] tabular-nums">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10.5px] font-semibold tracking-wider text-fg-muted">
+              MATRIX TELEMETRY // 六色矩阵实时产速与白糖汇总
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded-[2px] border border-sky/40 bg-sky-soft px-1.5 py-[1px] text-[10.5px] font-semibold text-sky">
+                <GameIcon
+                  kind="item"
+                  id="universe_matrix"
+                  size={12}
+                  fallbackCode="WHT"
+                  fallbackTone="blue"
+                />
+                <span>累计上传白糖: {totalWhiteUploaded.toLocaleString()}</span>
+              </span>
+              {totalInfiniteLevels > 0 ? (
+                <StateTag tone="purple">
+                  无限科技总级数 Lv.{totalInfiniteLevels}
+                </StateTag>
+              ) : null}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5 border-t border-subtle pt-1.5">
             <span className="inline-flex items-center gap-1 font-semibold text-sky">
               <GameIcon
                 kind="item"
@@ -322,9 +383,15 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
                   qTech,
                   false,
                   techProgress[techId],
+                  infiniteTechLevels,
                 );
                 const qPct = Math.round(qRatio * 100);
-                const removeTooltip = buildRemoveTooltip(techId, qTech.name);
+                const qNextLv = qTech.isInfinite
+                  ? getInfiniteTechLevel(infiniteTechLevels, techId) + 1
+                  : null;
+                const qDisplayName =
+                  qNextLv !== null ? `${qTech.name} Lv.${qNextLv}` : qTech.name;
+                const removeTooltip = buildRemoveTooltip(techId, qDisplayName);
 
                 if (isHead) {
                   return (
@@ -340,7 +407,7 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
                           {qTech.code}
                         </span>
                         <span className="truncate text-[11.5px] font-semibold text-fg-primary">
-                          {qTech.name}
+                          {qDisplayName}
                         </span>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
@@ -409,7 +476,7 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
                         {qTech.code}
                       </span>
                       <span className="truncate text-[11.5px] font-medium text-fg-primary">
-                        {qTech.name}
+                        {qDisplayName}
                       </span>
                       {qRatio > 0 ? (
                         <span className="shrink-0 text-[10px] font-semibold text-fg-secondary tabular-nums">
@@ -493,34 +560,57 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
               <div className="flex items-center justify-between border-b border-subtle pb-1 text-[10.5px] font-semibold tracking-wider text-fg-muted">
                 <span>{TIER_TITLES[tier]}</span>
                 <span className="tabular-nums">
-                  {techs.filter((t) => unlockedSet.has(t.id)).length}/
-                  {techs.length}
+                  {tier === 10
+                    ? `总计 Lv.${totalInfiniteLevels}`
+                    : `${techs.filter((t) => unlockedSet.has(t.id)).length}/${techs.length}`}
                 </span>
               </div>
 
               <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
                 {techs.map((tech) => {
-                  const isUnlocked = unlockedSet.has(tech.id);
+                  const isInfinite = tech.isInfinite === true;
+                  const infiniteLevel = isInfinite
+                    ? getInfiniteTechLevel(infiniteTechLevels, tech.id)
+                    : 0;
+                  const isUnlocked = !isInfinite && unlockedSet.has(tech.id);
                   const queueIndex = queueIndexById.get(tech.id) ?? -1;
                   const isActive =
                     queueIndex === 0 ||
                     (researchQueue.length === 0 && activeTechId === tech.id);
                   const canStart = canResearchTech(tech.id, unlockedTechIds);
                   const prog = techProgress[tech.id];
-                  const ratio = computeTechProgressRatio(tech, isUnlocked, prog);
+                  const ratio = computeTechProgressRatio(
+                    tech,
+                    isUnlocked,
+                    prog,
+                    infiniteTechLevels,
+                  );
                   const planetReward = tech.unlockPlanetSlot
                     ? getSolarSystemPlanetTemplate(tech.unlockPlanetSlot)
                     : null;
 
-                  const emCost = tech.cost.em_matrix ?? 0;
-                  const enCost = tech.cost.energy_matrix ?? 0;
-                  const stCost = tech.cost.structure_matrix ?? 0;
-                  const infCost = tech.cost.information_matrix ?? 0;
-                  const grCost = tech.cost.gravity_matrix ?? 0;
-                  const unCost = tech.cost.universe_matrix ?? 0;
-                  const isFree =
-                    emCost + enCost + stCost + infCost + grCost + unCost === 0;
+                  const requiredMatrices = getRequiredTechMatrices(
+                    tech,
+                    infiniteTechLevels,
+                  );
+                  const costByItem = new Map(
+                    requiredMatrices.map((m) => [m.itemId, m.cost]),
+                  );
+                  const emCost = costByItem.get('em_matrix') ?? 0;
+                  const enCost = costByItem.get('energy_matrix') ?? 0;
+                  const stCost = costByItem.get('structure_matrix') ?? 0;
+                  const infCost = costByItem.get('information_matrix') ?? 0;
+                  const grCost = costByItem.get('gravity_matrix') ?? 0;
+                  const unCost = costByItem.get('universe_matrix') ?? 0;
+                  const isFree = requiredMatrices.length === 0;
                   const isVictory = tech.isVictoryTech === true;
+                  const infiniteBonusLabel = isInfinite
+                    ? getInfiniteBonusSummary(
+                        tech.id,
+                        unlockedTechIds,
+                        infiniteTechLevels,
+                      )
+                    : null;
 
                   const chainPreview =
                     !isUnlocked && !isActive && queueIndex < 0 && !canStart
@@ -569,13 +659,17 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
                                   'rounded-[2px] border px-1 py-[1px] text-[9.5px] font-bold',
                                   isVictory
                                     ? 'border-teal/50 bg-teal-soft text-teal'
-                                    : 'border-subtle bg-base text-fg-muted',
+                                    : isInfinite
+                                      ? 'border-quantum/50 bg-quantum-soft text-quantum'
+                                      : 'border-subtle bg-base text-fg-muted',
                                 )}
                               >
                                 {tech.code}
                               </span>
                               {isVictory ? (
                                 <Trophy className="h-3.5 w-3.5 shrink-0 text-teal" />
+                              ) : isInfinite ? (
+                                <InfinityIcon className="h-3.5 w-3.5 shrink-0 text-quantum" />
                               ) : null}
                               <span className="truncate text-[12px] font-bold text-fg-primary">
                                 {tech.name}
@@ -584,6 +678,15 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
                                 <StateTag tone="teal" bordered>
                                   ★ 终局通关
                                 </StateTag>
+                              ) : isInfinite ? (
+                                <>
+                                  <StateTag tone="purple" bordered>
+                                    Lv.{infiniteLevel}
+                                  </StateTag>
+                                  <span className="text-[10px] font-semibold text-fg-muted tabular-nums">
+                                    → Lv.{infiniteLevel + 1}
+                                  </span>
+                                </>
                               ) : null}
                             </div>
                           </div>
@@ -592,13 +695,17 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
                               {isVictory ? '★ COMPLETE' : 'DONE'}
                             </StateTag>
                           ) : isActive ? (
-                            <StateTag tone="blue">ACTIVE #1</StateTag>
+                            <StateTag tone="blue">
+                              {isInfinite ? `LV.${infiniteLevel + 1} #1` : 'ACTIVE #1'}
+                            </StateTag>
                           ) : queueIndex > 0 ? (
                             <StateTag tone="purple">
                               QUEUE #{queueIndex + 1}
                             </StateTag>
                           ) : canStart ? (
-                            <StateTag tone="orange">READY</StateTag>
+                            <StateTag tone={isInfinite ? 'purple' : 'orange'}>
+                              {isInfinite ? 'REPEAT' : 'READY'}
+                            </StateTag>
                           ) : (
                             <StateTag tone="muted">LOCKED</StateTag>
                           )}
@@ -637,11 +744,26 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
 
                         {/* Unlocked rewards preview */}
                         <div className="flex flex-wrap gap-1 pt-0.5">
+                          {infiniteBonusLabel ? (
+                            <span className="inline-flex items-center gap-1 rounded-[2px] border border-quantum/50 bg-quantum-soft px-1.5 py-[1px] text-[10px] font-semibold text-quantum tabular-nums">
+                              <InfinityIcon className="h-3 w-3 shrink-0" />
+                              <span>{infiniteBonusLabel}</span>
+                            </span>
+                          ) : null}
                           {planetReward ? (
                             <span className="inline-flex items-center gap-1 rounded-[2px] border border-sky/50 bg-sky-soft px-1.5 py-[1px] text-[10px] font-semibold text-sky">
                               <Globe className="h-3 w-3 shrink-0" />
                               <span>
-                                解锁新行星航线：[{planetReward.code}] {planetReward.name}
+                                解锁 [{planetReward.code}] {planetReward.name}
+                                {planetReward.starSystem !== 'home' ? ' · ✦ 外星系' : ''}
+                              </span>
+                            </span>
+                          ) : null}
+                          {tech.beltStackCap && tech.beltStackCap > 1 ? (
+                            <span className="inline-flex items-center gap-1 rounded-[2px] border border-sky/50 bg-sky-soft px-1.5 py-[1px] text-[10px] font-semibold text-sky tabular-nums">
+                              <Layers className="h-3 w-3 shrink-0" />
+                              <span>
+                                集装上限 ×{tech.beltStackCap}（蓝带 {1800 * tech.beltStackCap}/m）
                               </span>
                             </span>
                           ) : null}
@@ -931,14 +1053,18 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
                               <AppButton
                                 size="xs"
                                 variant="primary"
-                                className="h-6 px-2 text-[11px]"
+                                className="h-6 px-2 text-[11px] tabular-nums"
                                 disabled={isVisitor}
                                 onClick={() =>
                                   enqueueResearchTech(tech.id, 'append')
                                 }
                               >
                                 <Play className="h-3 w-3" />
-                                <span>开始研究</span>
+                                <span>
+                                  {isInfinite
+                                    ? `排入升级 Lv.${infiniteLevel + 1}`
+                                    : '开始研究'}
+                                </span>
                               </AppButton>
                             ) : (
                               <div className="flex flex-wrap items-center gap-1">
@@ -952,19 +1078,23 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
                                   }
                                 >
                                   <Play className="h-3 w-3 text-teal" />
-                                  <span>插队研究</span>
+                                  <span>{isInfinite ? '置顶研究' : '插队研究'}</span>
                                 </AppButton>
                                 <AppButton
                                   size="xs"
                                   variant="primary"
-                                  className="h-6 px-1.5 text-[10.5px]"
+                                  className="h-6 px-1.5 text-[10.5px] tabular-nums"
                                   disabled={isVisitor}
                                   onClick={() =>
                                     enqueueResearchTech(tech.id, 'append')
                                   }
                                 >
                                   <Plus className="h-3 w-3" />
-                                  <span>排队</span>
+                                  <span>
+                                    {isInfinite
+                                      ? `排入升级 Lv.${infiniteLevel + 1}`
+                                      : '排队'}
+                                  </span>
                                 </AppButton>
                               </div>
                             )

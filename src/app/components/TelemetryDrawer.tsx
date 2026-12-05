@@ -5,6 +5,9 @@ import {
   BatteryCharging,
   FlaskConical,
   Globe,
+  Infinity as InfinityIcon,
+  Layers,
+  Orbit,
   Plane,
   Rocket,
   Sun,
@@ -29,6 +32,12 @@ import { ITEMS_BY_ID, ITEMS_LIST, type ItemId } from '@/data/items';
 import {
   TECH_BY_ID,
   TECH_TREE_LIST,
+  getEffectiveMiningMultiplier,
+  getInfiniteTechLevel,
+  getLogisticsBonusMultiplier,
+  getLogisticsCarrierMultiplier,
+  getRayTransmissionEfficiency,
+  getResearchSpeedMultiplier,
   isVictoryUnlocked,
 } from '@/data/techTree';
 import { cn } from '@/lib/cn';
@@ -386,13 +395,34 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
     dysonShellCapacity > 0
       ? Math.min(1, global.dysonCellSails / dysonShellCapacity)
       : 0;
-  const dysonStructPowerKw = global.dysonStructurePoints * 96;
-  const dysonCellPowerKw = global.dysonCellSails * 36;
-  const dysonSwarmPowerKw = global.dysonSolarSails * 36;
+  const dysonLuminosity = global.dysonLuminosityMultiplier ?? 1;
+  const dysonLayers = global.dysonLayers ?? [];
+  const enabledDysonLayers = dysonLayers.filter((l) => l.enabled);
+  const dysonAbsorbRate = global.dysonAbsorbRatePerMin ?? 15;
+  const dysonStructPowerKw = global.dysonStructurePoints * 96 * dysonLuminosity;
+  const dysonCellPowerKw = global.dysonCellSails * 36 * dysonLuminosity;
+  const dysonSwarmPowerKw = global.dysonSolarSails * 36 * dysonLuminosity;
   const victoryUnlocked = isVictoryUnlocked(global.unlockedTechIds);
   const activeTech = global.activeTechId
     ? TECH_BY_ID[global.activeTechId]
     : null;
+  const regularTechCount = TECH_TREE_LIST.filter((t) => !t.isInfinite).length;
+  const infiniteLevels = global.infiniteTechLevels ?? {};
+  const veinLv = getInfiniteTechLevel(infiniteLevels, 'inf_vein_utilization');
+  const rayLv = getInfiniteTechLevel(infiniteLevels, 'inf_ray_transmission');
+  const carrierLv = getInfiniteTechLevel(infiniteLevels, 'inf_logistics_carrier');
+  const researchLv = getInfiniteTechLevel(infiniteLevels, 'inf_research_speed');
+  const effectiveMining = getEffectiveMiningMultiplier(
+    global.unlockedTechIds,
+    infiniteLevels,
+  );
+  const rayTransmissionEff = getRayTransmissionEfficiency(infiniteLevels);
+  const totalLogisticsMul =
+    getLogisticsBonusMultiplier(global.unlockedTechIds) *
+    getLogisticsCarrierMultiplier(infiniteLevels);
+  const researchSpeedMul = getResearchSpeedMultiplier(infiniteLevels);
+  const totalWhiteUploaded = Math.floor(global.totalUniverseMatrixUploaded ?? 0);
+  const maxBeltStack = global.maxBeltStack ?? 1;
 
   return (
     <AppDrawer
@@ -517,7 +547,7 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
               <div className="text-[15px] font-bold text-sky">
                 {global.unlockedTechIds.length}
                 <span className="ml-1 text-[10.5px] font-normal text-fg-muted">
-                  / {TECH_TREE_LIST.length}
+                  / {regularTechCount}
                 </span>
               </div>
               {activeTech && !victoryUnlocked ? (
@@ -540,12 +570,24 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
                 <FlaskConical className="h-3 w-3 text-sky" />
                 <span>SIX-COLOR MATRIX // 六色矩阵实时产速 (/m)</span>
               </span>
-              {victoryUnlocked ? (
-                <span className="inline-flex items-center gap-1 rounded-[2px] border border-teal/50 bg-teal-soft px-1.5 py-[1px] text-[10px] font-bold text-teal">
-                  <Trophy className="h-3 w-3 shrink-0" />
-                  <span>★ MISSION COMPLETE</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 rounded-[2px] border border-sky/40 bg-sky-soft px-1.5 py-[1px] text-[10px] font-bold text-sky">
+                  <GameIcon
+                    kind="item"
+                    id="universe_matrix"
+                    size={11}
+                    fallbackCode="WHT"
+                    fallbackTone="blue"
+                  />
+                  <span>累计上传白糖 {totalWhiteUploaded.toLocaleString()}</span>
                 </span>
-              ) : null}
+                {victoryUnlocked ? (
+                  <span className="inline-flex items-center gap-1 rounded-[2px] border border-teal/50 bg-teal-soft px-1.5 py-[1px] text-[10px] font-bold text-teal">
+                    <Trophy className="h-3 w-3 shrink-0" />
+                    <span>★ MISSION COMPLETE</span>
+                  </span>
+                ) : null}
+              </div>
             </div>
             <div className="grid grid-cols-3 gap-1.5 text-[11px] font-semibold sm:grid-cols-6">
               <span className="inline-flex items-center gap-1 rounded-[2px] border border-subtle bg-panel px-1.5 py-1 text-sky">
@@ -611,10 +653,70 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
             </div>
           </div>
 
+          {/* Infinite Tech Multipliers & Belt Stacking Telemetry */}
+          <div className="space-y-1.5 rounded-[3px] border border-subtle bg-header px-2.5 py-2 tabular-nums">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10.5px]">
+              <span className="inline-flex items-center gap-1 font-semibold tracking-wider text-fg-muted">
+                <InfinityIcon className="h-3 w-3 text-quantum" />
+                <span>GLOBAL MULTIPLIERS // 集装带宽与无限科技倍率</span>
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-[2px] border border-sky/40 bg-sky-soft px-1.5 py-[1px] text-[10px] font-semibold text-sky">
+                <Layers className="h-2.5 w-2.5" />
+                <span>
+                  集装 ×{maxBeltStack} 层 (蓝带 {1800 * maxBeltStack}/m)
+                </span>
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+              <div className="rounded-[2px] border border-subtle bg-panel px-2 py-1">
+                <div className="text-[9.5px] text-fg-muted">
+                  采集倍率 {veinLv > 0 ? `(∞Lv.${veinLv})` : ''}
+                </div>
+                <div className="text-[12px] font-bold text-teal">
+                  ×{effectiveMining.toFixed(2)}
+                </div>
+              </div>
+              <div className="rounded-[2px] border border-subtle bg-panel px-2 py-1">
+                <div className="text-[9.5px] text-fg-muted">
+                  射线效率 {rayLv > 0 ? `(∞Lv.${rayLv})` : ''}
+                </div>
+                <div className="text-[12px] font-bold text-quantum">
+                  {(rayTransmissionEff * 100).toFixed(1)}%
+                </div>
+              </div>
+              <div className="rounded-[2px] border border-subtle bg-panel px-2 py-1">
+                <div className="text-[9.5px] text-fg-muted">
+                  物流运力 {carrierLv > 0 ? `(∞Lv.${carrierLv})` : ''}
+                </div>
+                <div className="text-[12px] font-bold text-sky">
+                  ×{totalLogisticsMul.toFixed(2)}
+                </div>
+              </div>
+              <div className="rounded-[2px] border border-subtle bg-panel px-2 py-1">
+                <div className="text-[9.5px] text-fg-muted">
+                  科研算力 {researchLv > 0 ? `(∞Lv.${researchLv})` : ''}
+                </div>
+                <div className="text-[12px] font-bold text-amber">
+                  ×{researchSpeedMul.toFixed(2)}
+                </div>
+              </div>
+            </div>
+          </div>
+
           {/* Search + Active / Deficit Filter */}
           <div className="flex flex-wrap items-center gap-2">
             <div className="min-w-[180px] flex-1">
-              <SearchFilterInput
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-subtle bg-header px-2.5 py-1.5 text-[11px] tabular-nums">
+            <span className="inline-flex items-center gap-1.5 text-fg-secondary">
+              <Layers className="h-3.5 w-3.5 text-sky" />
+              <span>物流塔出货集装等级</span>
+            </span>
+            <StateTag tone="blue">
+              ×{maxBeltStack} 层 · 蓝带上限 {1800 * maxBeltStack}/m
+            </StateTag>
+          </div>
+
+          <SearchFilterInput
                 value={prodQuery}
                 onChange={(e) => setProdQuery(e.target.value)}
                 onClear={() => setProdQuery('')}
@@ -783,6 +885,16 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
                 {global.logisticsFlights.length}
               </div>
             </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-subtle bg-header px-2.5 py-1.5 text-[11px] tabular-nums">
+            <span className="inline-flex items-center gap-1.5 text-fg-secondary">
+              <Layers className="h-3.5 w-3.5 text-sky" />
+              <span>物流塔出货集装等级</span>
+            </span>
+            <StateTag tone="blue">
+              ×{maxBeltStack} 层 · 蓝带上限 {1800 * maxBeltStack}/m
+            </StateTag>
           </div>
 
           <SearchFilterInput
@@ -1059,6 +1171,11 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
                             光照 {board.solarMultiplier.toFixed(2)}x
                           </StateTag>
                         ) : null}
+                        {board.starSystem === 'volcanic' ? (
+                          <StateTag tone="orange">✦ 熔岩系</StateTag>
+                        ) : board.starSystem === 'blue_giant' ? (
+                          <StateTag tone="blue">✦ 蓝巨星系</StateTag>
+                        ) : null}
                         {isActive ? <StateTag tone="teal">当前</StateTag> : null}
                       </div>
 
@@ -1134,31 +1251,36 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
             </div>
           </ModuleBox>
 
-          {/* Dyson Sphere & Permanent Shell Diagnostics */}
+          {/* Dyson Sphere & Multi-Layer Permanent Shell Diagnostics */}
           <ModuleBox
-            title="DYSON SPHERE // 永久戴森壳与轨道能量"
+            title="DYSON SPHERE // 多层戴森球壳与轨道能量"
             status={
-              <StateTag
-                tone={
-                  global.dysonStructurePoints > 0
-                    ? 'purple'
-                    : global.dysonSolarSails > 0
-                      ? 'orange'
-                      : 'muted'
-                }
-              >
-                {formatMw(global.dysonOrbitPowerKw)}
-              </StateTag>
+              <div className="flex items-center gap-1">
+                <StateTag tone={dysonLuminosity > 1.01 ? 'blue' : 'teal'}>
+                  ×{dysonLuminosity.toFixed(2)} 光度
+                </StateTag>
+                <StateTag
+                  tone={
+                    global.dysonStructurePoints > 0
+                      ? 'purple'
+                      : global.dysonSolarSails > 0
+                        ? 'orange'
+                        : 'muted'
+                  }
+                >
+                  {formatMw(global.dysonOrbitPowerKw)}
+                </StateTag>
+              </div>
             }
           >
             <div className="grid grid-cols-2 gap-2 pb-1 tabular-nums">
               <div className="rounded-[3px] border border-subtle bg-panel p-2">
                 <div className="flex items-center gap-1 text-[10.5px] text-fg-muted">
                   <Sun className="h-3 w-3 text-quantum" />
-                  <span>永久结构点</span>
+                  <span>永久结构点 ({enabledDysonLayers.length}/4 层启用)</span>
                 </div>
                 <div className="mt-0.5 text-[15px] font-bold text-quantum">
-                  {global.dysonStructurePoints.toLocaleString()}
+                  {Math.floor(global.dysonStructurePoints).toLocaleString()}
                 </div>
                 <div className="text-[10px] text-fg-muted">
                   永久 +{formatMw(dysonStructPowerKw)}
@@ -1173,7 +1295,7 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
                 <div className="mt-0.5 text-[15px] font-bold text-teal">
                   {Math.floor(global.dysonCellSails).toLocaleString()}
                   <span className="ml-1 text-[10.5px] font-normal text-fg-muted">
-                    / {dysonShellCapacity.toLocaleString()}
+                    / {Math.floor(dysonShellCapacity).toLocaleString()}
                   </span>
                 </div>
                 <div className="text-[10px] text-fg-muted">
@@ -1195,6 +1317,11 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
             ) : null}
 
             <KvRow
+              label="动态吸帆上限"
+              value={`${dysonAbsorbRate.toFixed(1)} /m`}
+              tone="orange"
+            />
+            <KvRow
               label="衰减在轨太阳帆"
               value={`${Math.floor(global.dysonSolarSails).toLocaleString()} 帆 (+${formatMw(dysonSwarmPowerKw)})`}
               tone="orange"
@@ -1205,10 +1332,60 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
               tone="teal"
             />
             <KvRow
-              label="射线接收站并网"
+              label={`射线接收站并网 (${(rayTransmissionEff * 100).toFixed(1)}%效)`}
               value={formatMw(global.rayReceivedKw)}
               tone="purple"
             />
+
+            {dysonLayers.length > 0 ? (
+              <div className="mt-1.5 space-y-1 border-t border-subtle pt-1.5">
+                <div className="flex items-center gap-1 text-[10px] font-semibold text-fg-muted">
+                  <Orbit className="h-3 w-3 text-quantum" />
+                  <span>多层壳面明细 (SHELL 01 ~ 04)</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 tabular-nums">
+                  {dysonLayers.map((layer) => {
+                    const pct =
+                      layer.targetStructurePoints > 0
+                        ? Math.min(
+                            100,
+                            Math.round(
+                              (layer.structurePoints / layer.targetStructurePoints) * 100,
+                            ),
+                          )
+                        : 0;
+                    return (
+                      <div
+                        key={layer.layerIndex}
+                        className={cn(
+                          'rounded-[2px] border bg-panel px-2 py-1 text-[10px]',
+                          layer.enabled
+                            ? 'border-subtle border-l-2 border-l-quantum'
+                            : 'border-subtle opacity-55',
+                        )}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-bold text-fg-primary">
+                            L0{layer.layerIndex} · {layer.orbitRadiusAu.toFixed(2)}AU
+                          </span>
+                          <span className="text-fg-muted">
+                            {layer.inclinationDeg}°
+                          </span>
+                        </div>
+                        <div className="mt-0.5 flex items-center justify-between text-fg-secondary">
+                          <span>
+                            {Math.floor(layer.structurePoints)}/{layer.targetStructurePoints}
+                          </span>
+                          <span className={layer.enabled ? 'font-semibold text-teal' : 'text-fg-muted'}>
+                            {layer.enabled ? `${pct}% · ${Math.floor(layer.cellPoints)}帆` : 'OFF'}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
           </ModuleBox>
 
           {/* Engine Telemetry */}

@@ -8,7 +8,9 @@ import {
   BatteryCharging,
   Copy,
   Flame,
+  Layers,
   Lock,
+  Orbit,
   PackageOpen,
   Pickaxe,
   Plane,
@@ -26,6 +28,7 @@ import {
   stepNodeRotation,
 } from '@/canvas';
 import { RecipePickerPopover } from '@/components/RecipePickerPopover';
+import { DysonSphereDialog } from './DysonSphereDialog';
 import { StorageTransferDialog } from './StorageTransferDialog';
 import {
   AppButton,
@@ -55,21 +58,25 @@ import {
   type BuildingId,
 } from '@/data/buildings';
 import {
+  BACKPACK_SLOT_LIMIT,
   BUILDING_MATERIAL_IDS,
   FLUID_TANK_SLOTS_PER_STACK,
   ITEMS_BY_ID,
   ITEMS_LIST,
+  PROLIFERATOR_SPECS,
   SOLID_ORE_IDS,
   STORAGE_MK2_SLOTS_PER_STACK,
   STORAGE_SLOTS_PER_STACK,
   calcSlotHeadroom,
   getStorageSlotsPerStack,
+  isMinableSolidVein,
   type ItemId,
 } from '@/data/items';
 import { getNodePorts } from '@/data/ports';
 import { RECIPES_BY_ID, getRecipesForBuilding } from '@/data/recipes';
 import {
   TECH_BY_ID,
+  getInfiniteTechLevel,
   getMaxBeltTier,
   getMaxStackCount,
   getRequiredTechForBuilding,
@@ -81,9 +88,13 @@ import {
 import { cn } from '@/lib/cn';
 import { engineClient } from '@/services/engineClient';
 import {
+  adjustLogisticsWarpers,
+  applyMaterialDelta,
   demolishEdgeWithRefund,
   demolishNodeWithRefund,
   handMineResource,
+  setNodeProliferatorMode,
+  setSplitterInputPriority,
   tryChangeNodeStackCount,
   tryConvertEdgeToTunnel,
   tryDuplicateNode,
@@ -96,10 +107,8 @@ import {
   useEdgeRuntime,
   useGraphStore,
   useNodeRuntime,
-  usePreferencesStore,
   useRuntimeStore,
 } from '@/stores';
-import { getCanvasPalette } from '@/styles/canvasPalette';
 import type {
   EngineeringEdgeData,
   ExchangerMode,
@@ -107,8 +116,10 @@ import type {
   LogisticsMode,
   LogisticsSlotConfig,
   NodeRotation,
+  ProliferatorMode,
   ReceiverMode,
   SemanticTone,
+  SplitterInputPriority,
   SplitterMode,
 } from '@/types';
 
@@ -117,6 +128,52 @@ const SPLITTER_MODE_OPTIONS: AppSelectOption[] = [
   { value: 'top_priority', label: '上口优先，溢出走下口', code: 'TOP' },
   { value: 'bottom_priority', label: '下口优先，溢出走上口', code: 'BOT' },
 ];
+
+const SPLITTER_INPUT_PRIORITY_OPTIONS: AppSelectOption[] = [
+  { value: 'balanced', label: '均衡轮询吸取', code: 'BAL' },
+  { value: 'top_priority', label: '上入口 in-0 优先 (副产物回流)', code: 'IN0' },
+  { value: 'bottom_priority', label: '下入口 in-1 优先', code: 'IN1' },
+];
+
+const PROLIFERATOR_ROMAN: Record<1 | 2 | 3, string> = {
+  1: 'I',
+  2: 'II',
+  3: 'III',
+};
+
+const MAX_STATION_WARPERS = 200;
+
+interface CssCanvasPalette {
+  borderSubtle: string;
+  borderStrong: string;
+  teal: string;
+  tealSoft: string;
+  blue: string;
+  blueSoft: string;
+  orange: string;
+  orangeSoft: string;
+  red: string;
+  purple: string;
+  purpleSoft: string;
+}
+
+function readCssCanvasPalette(): CssCanvasPalette {
+  const styles = getComputedStyle(document.documentElement);
+  const read = (token: string) => styles.getPropertyValue(token).trim();
+  return {
+    borderSubtle: read('--border-subtle'),
+    borderStrong: read('--border-strong'),
+    teal: read('--accent-teal'),
+    tealSoft: read('--accent-teal-soft'),
+    blue: read('--accent-blue'),
+    blueSoft: read('--accent-blue-soft'),
+    orange: read('--accent-orange'),
+    orangeSoft: read('--accent-orange-soft'),
+    red: read('--accent-red'),
+    purple: read('--accent-purple'),
+    purpleSoft: read('--accent-purple-soft'),
+  };
+}
 
 const STORAGE_LIMIT_PRESETS: Array<{ ratio: number; label: string }> = [
   { ratio: 0.25, label: '25%' },
@@ -208,37 +265,39 @@ function formatPower(kw: number): string {
   return `${sign}${Math.round(kw)} kW`;
 }
 
-function projectShellPoint(
-  lat: number,
-  lon: number,
+function projectLayerRingPoint(
+  theta: number,
   radius: number,
+  inclinationRad: number,
   rotY: number,
   tiltX: number,
   cx: number,
   cy: number,
 ): { x: number; y: number; z: number } {
-  const cosLat = Math.cos(lat);
-  const sinLat = Math.sin(lat);
-  const cosLon = Math.cos(lon + rotY);
-  const sinLon = Math.sin(lon + rotY);
+  const x0 = radius * Math.cos(theta);
+  const z0 = radius * Math.sin(theta);
 
-  const x0 = radius * cosLat * cosLon;
-  const y0 = radius * sinLat;
-  const z0 = radius * cosLat * sinLon;
+  const yInc = x0 * Math.sin(inclinationRad);
+  const xInc = x0 * Math.cos(inclinationRad);
 
-  const cosTilt = Math.cos(tiltX);
-  const sinTilt = Math.sin(tiltX);
-  const y1 = y0 * cosTilt - z0 * sinTilt;
-  const z1 = y0 * sinTilt + z0 * cosTilt;
+  const cosY = Math.cos(rotY);
+  const sinY = Math.sin(rotY);
+  const x1 = xInc * cosY + z0 * sinY;
+  const z1 = -xInc * sinY + z0 * cosY;
 
-  return { x: cx + x0, y: cy + y1, z: z1 };
+  const cosT = Math.cos(tiltX);
+  const sinT = Math.sin(tiltX);
+  const y2 = yInc * cosT - z1 * sinT;
+  const z2 = yInc * sinT + z1 * cosT;
+
+  return { x: cx + x1, y: cy + y2, z: z2 };
 }
 
 /**
- * CAD Wireframe Dyson Shell & Swarm Telemetry Canvas:
- * Renders central star wireframe, permanent polyhedral/honeycomb Dyson Shell mesh
- * with translucent cyan-violet energy panels when dysonStructurePoints > 0,
- * plus outer orbiting orange solar sail particle rings.
+ * CAD Wireframe Multi-Layer Dyson Shell & Swarm Telemetry Canvas:
+ * Renders central star wireframe (or high-luminosity O-type Blue Giant cross starflare),
+ * 1~4 enabled Dyson Shell tilted 3D orbital rings by orbitRadiusAu & inclinationDeg,
+ * permanent shell node markers, plus outer orbiting orange solar sail particle rings.
  */
 function DysonSphereCanvas() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -256,26 +315,6 @@ function DysonSphereCanvas() {
     canvas.style.width = `${size}px`;
     canvas.style.height = `${size}px`;
 
-    // Precompute equatorial-first panel build order (5 lat bands × 10 lon sectors = 50 panels)
-    const latBands = 5;
-    const lonBands = 10;
-    const panelSpecs: Array<{
-      latIdx: number;
-      lonIdx: number;
-      orderRank: number;
-    }> = [];
-    for (let li = 0; li < latBands; li++) {
-      const distFromEquator = Math.abs(li - (latBands - 1) / 2);
-      for (let lj = 0; lj < lonBands; lj++) {
-        panelSpecs.push({
-          latIdx: li,
-          lonIdx: lj,
-          orderRank: distFromEquator * 100 + ((lj * 3 + li * 2) % lonBands),
-        });
-      }
-    }
-    panelSpecs.sort((a, b) => a.orderRank - b.orderRank);
-
     let rafId = 0;
     let angle = 0;
     let last = performance.now();
@@ -289,11 +328,12 @@ function DysonSphereCanvas() {
         angle += dt * 0.65 * Math.min(runtime.speed, 4);
       }
 
-      const theme = usePreferencesStore.getState().resolvedTheme;
-      const palette = getCanvasPalette(theme);
+      const palette = readCssCanvasPalette();
       const sails = runtime.global.dysonSolarSails;
       const structurePoints = runtime.global.dysonStructurePoints ?? 0;
-      const cellSails = runtime.global.dysonCellSails ?? 0;
+      const dysonLayers = runtime.global.dysonLayers ?? [];
+      const enabledLayers = dysonLayers.filter((l) => l.enabled);
+      const isBlueGiant = (runtime.global.dysonLuminosityMultiplier ?? 1) > 1.01;
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, size, size);
@@ -301,125 +341,140 @@ function DysonSphereCanvas() {
       const cx = size / 2;
       const cy = size / 2;
       const hasShell = structurePoints > 0;
-      const starR = hasShell ? 24 : 35;
+      const starR = 14;
 
-      // CAD Crosshair & inner star boundary
-      ctx.strokeStyle = palette.tealSoft;
+      // CAD Crosshair
+      ctx.strokeStyle = palette.borderSubtle;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.arc(cx, cy, starR, 0, Math.PI * 2);
-      ctx.moveTo(6, cy);
-      ctx.lineTo(size - 6, cy);
-      ctx.moveTo(cx, 6);
-      ctx.lineTo(cx, size - 6);
+      ctx.moveTo(5, cy);
+      ctx.lineTo(size - 5, cy);
+      ctx.moveTo(cx, 5);
+      ctx.lineTo(cx, size - 5);
       ctx.stroke();
 
-      // Rotating wireframe star meridians
-      for (let i = 0; i < 4; i++) {
-        const rx = Math.abs(Math.cos(angle + i * 0.78)) * starR;
+      // Central Star Core: Blue Giant (--accent-blue cross starflare) vs G-type Yellow Dwarf
+      const starColor = isBlueGiant ? palette.blue : palette.teal;
+      const starSoft = isBlueGiant ? palette.blueSoft : palette.tealSoft;
+      ctx.fillStyle = starSoft;
+      ctx.beginPath();
+      ctx.arc(cx, cy, isBlueGiant ? starR * 1.45 : starR * 1.15, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = starColor;
+      ctx.lineWidth = isBlueGiant ? 1.2 : 1;
+      ctx.beginPath();
+      ctx.arc(cx, cy, starR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      for (let i = 0; i < 3; i++) {
+        const rx = Math.abs(Math.cos(angle + i * 1.05)) * starR;
         ctx.beginPath();
         ctx.ellipse(cx, cy, Math.max(2, rx), starR, 0, 0, Math.PI * 2);
         ctx.stroke();
       }
 
-      // Permanent Polyhedral / Honeycomb Dyson Shell Mesh when dysonStructurePoints > 0
-      if (hasShell) {
-        const shellR = 39;
-        const rotY = angle * 0.72;
-        const tiltX = 0.34;
-        const latMin = -Math.PI * 0.42;
-        const latMax = Math.PI * 0.42;
-        const latStep = (latMax - latMin) / latBands;
-        const lonStep = (Math.PI * 2) / lonBands;
-
-        const totalPanels = panelSpecs.length;
-        const frameCoverage = Math.min(
-          1,
-          Math.max(0.24, Math.sqrt(structurePoints) / 12),
-        );
-        const builtCount = Math.max(8, Math.round(totalPanels * frameCoverage));
-        const shellCap = Math.max(1, structurePoints * 20);
-        const cellFillRatio = Math.min(1, cellSails / shellCap);
-        const filledCount =
-          cellSails > 0
-            ? Math.max(2, Math.round(builtCount * cellFillRatio))
-            : 0;
-
-        // Subtle outer shell silhouette ring
-        ctx.strokeStyle = palette.purpleSoft;
-        ctx.lineWidth = 0.9;
+      if (isBlueGiant) {
+        const flareLen = starR * 2.1;
+        const diagLen = starR * 1.1;
+        ctx.strokeStyle = palette.blue;
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.arc(cx, cy, shellR, 0, Math.PI * 2);
+        ctx.moveTo(cx - flareLen, cy);
+        ctx.lineTo(cx + flareLen, cy);
+        ctx.moveTo(cx, cy - flareLen);
+        ctx.lineTo(cx, cy + flareLen);
         ctx.stroke();
 
-        for (let idx = 0; idx < builtCount; idx++) {
-          const spec = panelSpecs[idx];
-          const lat0 = latMin + spec.latIdx * latStep;
-          const lat1 = lat0 + latStep;
-          const lonOffset = (spec.latIdx % 2) * (lonStep * 0.5);
-          const lon0 = spec.lonIdx * lonStep + lonOffset;
-          const lon1 = lon0 + lonStep;
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.moveTo(cx - diagLen, cy - diagLen);
+        ctx.lineTo(cx + diagLen, cy + diagLen);
+        ctx.moveTo(cx - diagLen, cy + diagLen);
+        ctx.lineTo(cx + diagLen, cy - diagLen);
+        ctx.stroke();
+      }
 
-          const p00 = projectShellPoint(lat0, lon0, shellR, rotY, tiltX, cx, cy);
-          const p10 = projectShellPoint(lat0, lon1, shellR, rotY, tiltX, cx, cy);
-          const p11 = projectShellPoint(lat1, lon1, shellR, rotY, tiltX, cx, cy);
-          const p01 = projectShellPoint(lat1, lon0, shellR, rotY, tiltX, cx, cy);
+      // Render 1~4 enabled Dyson Shell layers by orbitRadiusAu & inclinationDeg
+      const ringColors = [
+        palette.purple,
+        palette.teal,
+        palette.blue,
+        palette.orange,
+      ];
+      const minR = 24;
+      const maxR = 46;
+      const tiltX = 0.42;
+      const segs = 32;
 
-          const avgZ = (p00.z + p10.z + p11.z + p01.z) * 0.25;
-          const isFront = avgZ >= -4;
+      for (const layer of enabledLayers) {
+        const normAu = Math.max(0, Math.min(1, (layer.orbitRadiusAu - 0.5) / 1.9));
+        const r = minR + normAu * (maxR - minR);
+        const incRad = (layer.inclinationDeg * Math.PI) / 180;
+        const dir = layer.layerIndex % 2 === 1 ? 1 : -1;
+        const rotY = angle * (0.5 + (5 - layer.layerIndex) * 0.14) * dir;
+        const ringColor = ringColors[(layer.layerIndex - 1) % ringColors.length];
+
+        for (let s = 0; s < segs; s++) {
+          const t0 = (s / segs) * Math.PI * 2;
+          const t1 = ((s + 1) / segs) * Math.PI * 2;
+          const p0 = projectLayerRingPoint(t0, r, incRad, rotY, tiltX, cx, cy);
+          const p1 = projectLayerRingPoint(t1, r, incRad, rotY, tiltX, cx, cy);
+          const isFront = (p0.z + p1.z) * 0.5 >= 0;
 
           ctx.beginPath();
-          ctx.moveTo(p00.x, p00.y);
-          ctx.lineTo(p10.x, p10.y);
-          ctx.lineTo(p11.x, p11.y);
-          ctx.lineTo(p01.x, p01.y);
-          ctx.closePath();
-
-          if (isFront && idx < filledCount) {
-            const depthFactor = Math.max(0.25, Math.min(1, (avgZ + shellR * 0.25) / shellR));
-            ctx.globalAlpha = (0.28 + cellFillRatio * 0.42) * depthFactor;
-            ctx.fillStyle =
-              (spec.latIdx + spec.lonIdx) % 2 === 0
-                ? palette.purpleSoft
-                : palette.tealSoft;
-            ctx.fill();
-          }
-
-          ctx.globalAlpha = isFront ? 0.88 : 0.2;
-          ctx.strokeStyle =
-            spec.latIdx === Math.floor(latBands / 2)
-              ? palette.teal
-              : palette.purple;
-          ctx.lineWidth = isFront ? 0.95 : 0.6;
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+          ctx.globalAlpha = isFront ? 0.92 : 0.28;
+          ctx.strokeStyle = ringColor;
+          ctx.lineWidth = isFront ? 1.25 : 0.75;
           ctx.stroke();
+        }
 
-          if (isFront) {
-            ctx.globalAlpha = 0.92;
-            ctx.fillStyle = idx < filledCount ? palette.teal : palette.purple;
-            ctx.fillRect(p00.x - 1, p00.y - 1, 2, 2);
+        // Built structure node markers along this orbital layer
+        if (layer.structurePoints > 0) {
+          const ratio = Math.max(
+            0.2,
+            Math.min(
+              1,
+              layer.targetStructurePoints > 0
+                ? layer.structurePoints / layer.targetStructurePoints
+                : 0.3,
+            ),
+          );
+          const markers = Math.max(2, Math.round(10 * ratio));
+          const cellCap = Math.max(1, layer.structurePoints * 20);
+          const filledMarkers = Math.round(
+            markers * Math.min(1, layer.cellPoints / cellCap),
+          );
+          for (let m = 0; m < markers; m++) {
+            const t = (m / 10) * Math.PI * 2;
+            const pt = projectLayerRingPoint(t, r, incRad, rotY, tiltX, cx, cy);
+            if (pt.z < -r * 0.3) continue;
+            ctx.globalAlpha = pt.z >= 0 ? 0.95 : 0.4;
+            ctx.fillStyle = m < filledMarkers ? palette.teal : ringColor;
+            ctx.fillRect(pt.x - 1.5, pt.y - 1.5, 3, 3);
           }
         }
-        ctx.globalAlpha = 1;
       }
+      ctx.globalAlpha = 1;
 
       // Dynamic Dyson Swarm solar sail particle rings proportional to real sail count
       if (sails > 0) {
-        const visualDots = Math.min(60, Math.max(4, Math.ceil(Math.sqrt(sails) * 1.4)));
-        const orbitRx = hasShell ? 49 : 46;
-        const orbitRy = hasShell ? 15 : 14;
+        const visualDots = Math.min(48, Math.max(4, Math.ceil(Math.sqrt(sails) * 1.3)));
+        const swarmR = 49;
         ctx.fillStyle = palette.orange;
         for (let i = 0; i < visualDots; i++) {
           const ring = i % 2;
           const a =
             angle * (ring === 0 ? 1.5 : -1.1) + (i * Math.PI * 2) / visualDots;
-          const tilt = ring === 0 ? 0.25 : -0.35;
-          const ox = Math.cos(a) * orbitRx;
-          const oy = Math.sin(a) * orbitRy;
-          const px = cx + ox * Math.cos(tilt) - oy * Math.sin(tilt);
-          const py = cy + ox * Math.sin(tilt) + oy * Math.cos(tilt);
-          ctx.fillRect(px - 1.3, py - 1.3, 2.6, 2.6);
+          const inc = ring === 0 ? 0.25 : -0.35;
+          const pt = projectLayerRingPoint(a, swarmR, inc, angle * 0.25, tiltX, cx, cy);
+          ctx.globalAlpha = pt.z >= 0 ? 0.92 : 0.35;
+          ctx.fillRect(pt.x - 1.2, pt.y - 1.2, 2.4, 2.4);
         }
-      } else if (!hasShell) {
+        ctx.globalAlpha = 1;
+      } else if (!hasShell && enabledLayers.length === 0) {
         // Subtle idle orbit ring indicator
         ctx.strokeStyle = palette.borderStrong;
         ctx.setLineDash([2, 3]);
@@ -439,7 +494,7 @@ function DysonSphereCanvas() {
   return (
     <canvas
       ref={canvasRef}
-      aria-label="戴森球壳与戴森云实时轨道遥测图"
+      aria-label="多层戴森球壳与戴森云实时轨道遥测图"
       className="h-[112px] w-[112px] shrink-0"
     />
   );
@@ -478,8 +533,7 @@ function PowerWaveformCanvas() {
       const runtime = useRuntimeStore.getState();
       const history = runtime.waveformHistory;
       const sat = runtime.global.powerSatisfaction;
-      const theme = usePreferencesStore.getState().resolvedTheme;
-      const palette = getCanvasPalette(theme);
+      const palette = readCssCanvasPalette();
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
@@ -551,11 +605,16 @@ function SelectedNodeInspector({
 }) {
   const runtime = useNodeRuntime(nodeId);
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
+  const infiniteTechLevels = useRuntimeStore((s) => s.global.infiniteTechLevels);
   const activeTechId = useRuntimeStore((s) => s.global.activeTechId);
   const techProgress = useRuntimeStore((s) => s.global.techProgress);
   const researchQueue = useRuntimeStore((s) => s.global.researchQueue);
   const warehouse = useRuntimeStore((s) => s.global.warehouse);
   const backpackSlotLimit = useRuntimeStore((s) => s.global.backpackSlotLimit);
+  const maxBeltStack = useRuntimeStore((s) => s.global.maxBeltStack ?? 1);
+  const rayTransmissionEfficiency = useRuntimeStore(
+    (s) => s.global.rayTransmissionEfficiency ?? 0.8,
+  );
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
   const unpackBlueprintNode = useGraphStore((s) => s.unpackBlueprintNode);
   const confirm = useConfirm();
@@ -725,8 +784,29 @@ function SelectedNodeInspector({
 
   const currentDrones = runtime?.droneCount ?? data.droneCount ?? 0;
   const currentVessels = runtime?.vesselCount ?? data.vesselCount ?? 0;
+  const currentWarpers = runtime?.warperCount ?? data.warperCount ?? 0;
   const backpackDrones = Math.floor(warehouse.logistics_drone ?? 0);
   const backpackVessels = Math.floor(warehouse.logistics_vessel ?? 0);
+  const backpackWarpers = Math.floor(warehouse.space_warper ?? 0);
+
+  const handleMineSolidVein = (itemId: ItemId) => {
+    if (isVisitor) return;
+    if (SOLID_ORE_IDS.includes(itemId)) {
+      handMineResource(itemId, 5);
+      return;
+    }
+    const slotLimit = backpackSlotLimit || BACKPACK_SLOT_LIMIT;
+    const headroom = Math.floor(calcSlotHeadroom(warehouse, itemId, slotLimit));
+    const gain = Math.min(5, headroom);
+    if (gain <= 0) {
+      toast.warning('背包格位已满', {
+        description: `背包上限 ${slotLimit} 格，请先将多余材料存入储物仓或消耗库存。`,
+      });
+      return;
+    }
+    applyMaterialDelta({ [itemId]: gain });
+    toast.success(`已手动采集 ${ITEMS_BY_ID[itemId].name} +${gain}`);
+  };
 
   const handleAdjustVehicles = (kind: 'drone' | 'vessel', requestedDelta: number) => {
     if (isVisitor || requestedDelta === 0) return;
@@ -884,8 +964,13 @@ function SelectedNodeInspector({
           <div className="truncate text-[13.5px] font-bold text-fg-primary">
             {buildingDef.name}
           </div>
-          <div className="text-[11.5px] text-fg-muted">
-            {formatPower(runtime?.powerKw ?? buildingDef.powerKw * data.stackCount)}
+          <div className="flex items-center gap-1.5 text-[11.5px] text-fg-muted tabular-nums">
+            <span>
+              {formatPower(runtime?.powerKw ?? buildingDef.powerKw * data.stackCount)}
+            </span>
+            {runtime?.standby ? (
+              <StateTag tone="blue">5% 待机</StateTag>
+            ) : null}
           </div>
         </div>
         <StateTag
@@ -1059,22 +1144,22 @@ function SelectedNodeInspector({
         </div>
       ) : null}
 
-      {/* Ore Vein Hand-Mining Action */}
+      {/* Ore Vein Hand-Mining Action (all 12 solid ores + natural organic_crystal) */}
       {data.buildingId === 'ore_vein' &&
       data.veinResource &&
-      SOLID_ORE_IDS.includes(data.veinResource) ? (
+      isMinableSolidVein(data.veinResource) ? (
         <div className="space-y-1.5 rounded-[3px] border border-teal/40 bg-teal-soft p-2">
           <div className="text-[12px] font-semibold text-teal">
             矿脉手动采集
           </div>
           <p className="text-[11.5px] leading-relaxed text-fg-secondary">
-            前期可直接手动采集 {ITEMS_BY_ID[data.veinResource].name} 进入背包，用于背包内手搓基础建材。
+            可直接手动采集天然 {ITEMS_BY_ID[data.veinResource].name} 进入背包，用于背包内手搓或应急补料。
           </p>
           <AppButton
             size="sm"
             variant="primary"
             disabled={isVisitor}
-            onClick={() => handMineResource(data.veinResource!, 5)}
+            onClick={() => handleMineSolidVein(data.veinResource!)}
             className="w-full"
           >
             <Pickaxe className="h-3.5 w-3.5" />
@@ -1179,32 +1264,222 @@ function SelectedNodeInspector({
         </div>
       ) : null}
 
+      {/* Proliferator Mode Controls (all processors except fractionator + matrix labs) */}
+      {(buildingDef.stackKind === 'processor' &&
+        data.buildingId !== 'fractionator') ||
+      isMatrixLab ? (() => {
+        const isLabResearch = isMatrixLab && data.labMode === 'research';
+        const activeRecipe =
+          !isLabResearch && data.recipeId ? RECIPES_BY_ID[data.recipeId] : undefined;
+        const isSpeedupOnly = Boolean(activeRecipe?.speedupOnly);
+        const currentMode: ProliferatorMode = isSpeedupOnly
+          ? 'speedup'
+          : (data.proliferatorMode ?? 'extra');
+        const sprayLevel = runtime?.sprayLevel ?? 0;
+        const activeSpec =
+          sprayLevel === 1 || sprayLevel === 2 || sprayLevel === 3
+            ? PROLIFERATOR_SPECS[sprayLevel]
+            : null;
+        return (
+          <div className="space-y-1.5 rounded-[3px] border border-subtle bg-panel p-2">
+            <div className="flex items-center justify-between gap-1 text-[10.5px]">
+              <span className="font-semibold tracking-wider text-fg-muted">
+                PROLIFERATOR // 增产剂模式
+              </span>
+              {activeSpec ? (
+                <StateTag tone="blue">
+                  Mk.{PROLIFERATOR_ROMAN[activeSpec.tier]} · 功耗{' '}
+                  {activeSpec.powerMultiplier.toFixed(1)}×
+                </StateTag>
+              ) : (
+                <StateTag tone="muted">未喷涂</StateTag>
+              )}
+            </div>
+
+            {isSpeedupOnly ? (
+              <div className="space-y-1 rounded-[2px] border border-amber/40 bg-amber-soft px-2 py-1.5 text-[10.5px]">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-semibold text-amber">
+                    当前配方强制生产加速
+                  </span>
+                  <StateTag tone="orange">仅限加速</StateTag>
+                </div>
+                <p className="leading-snug text-fg-secondary">
+                  原版规则：该配方（如反物质裂解、绿糖制翘曲器等）不可触发额外产出，仅生效生产加速 (+25%~100%)。
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-1.5">
+                <AppButton
+                  size="xs"
+                  active={currentMode === 'extra'}
+                  disabled={isVisitor}
+                  onClick={() => setNodeProliferatorMode(nodeId, 'extra')}
+                  className="h-auto flex-col gap-0 py-1 text-[10.5px] tabular-nums"
+                >
+                  <span className="font-bold">额外产出</span>
+                  <span className="text-[9.5px] text-fg-muted">+12.5%~25%</span>
+                </AppButton>
+                <AppButton
+                  size="xs"
+                  active={currentMode === 'speedup'}
+                  disabled={isVisitor}
+                  onClick={() => setNodeProliferatorMode(nodeId, 'speedup')}
+                  className="h-auto flex-col gap-0 py-1 text-[10.5px] tabular-nums"
+                >
+                  <span className="font-bold">生产加速</span>
+                  <span className="text-[9.5px] text-fg-muted">+25%~100%</span>
+                </AppButton>
+              </div>
+            )}
+
+            <KvRow
+              label="当前输入喷涂档位"
+              value={
+                activeSpec
+                  ? currentMode === 'extra'
+                    ? `Mk.${PROLIFERATOR_ROMAN[activeSpec.tier]} · 额外 +${(activeSpec.extraBonus * 100).toFixed(1).replace(/\.0$/, '')}%`
+                    : `Mk.${PROLIFERATOR_ROMAN[activeSpec.tier]} · 加速 +${Math.round(activeSpec.speedBonus * 100)}%`
+                  : '0 档（接入喷涂货物后生效）'
+              }
+              tone={activeSpec ? 'blue' : 'muted'}
+            />
+            <KvRow
+              label="增产功耗倍率"
+              value={
+                activeSpec
+                  ? `${activeSpec.powerMultiplier.toFixed(2)}× (+${Math.round((activeSpec.powerMultiplier - 1) * 100)}%)`
+                  : '1.00×（Mk.I~III 为 1.3~2.5×）'
+              }
+              tone={activeSpec ? 'orange' : 'muted'}
+            />
+          </div>
+        );
+      })() : null}
+
+      {/* Spray Coater Dedicated Inspector */}
+      {data.buildingId === 'spray_coater' ? (() => {
+        const tier = runtime?.proliferatorTier ?? 0;
+        const charges = runtime?.proliferatorCharges ?? 0;
+        const spec =
+          tier === 1 || tier === 2 || tier === 3 ? PROLIFERATOR_SPECS[tier] : null;
+        const reagentBuf = runtime?.inputBuffers.find((b) => b.handleId === 'in-1');
+        return (
+          <div className="space-y-1.5 rounded-[3px] border border-amber/40 bg-panel p-2">
+            <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-amber">
+              <span className="inline-flex items-center gap-1">
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>增产喷涂机状态</span>
+              </span>
+              <StateTag tone={spec ? 'orange' : 'muted'}>
+                {spec ? `Mk.${PROLIFERATOR_ROMAN[spec.tier]}` : '待装药'}
+              </StateTag>
+            </div>
+            <KvRow
+              label="当前药剂余量"
+              value={`${charges.toFixed(1)} 次`}
+              tone={charges > 0 ? 'teal' : 'orange'}
+            />
+            <KvRow
+              label="[in-1] 药剂进料槽"
+              value={
+                reagentBuf?.itemId
+                  ? `${ITEMS_BY_ID[reagentBuf.itemId].name} ${reagentBuf.amount}/${reagentBuf.capacity}`
+                  : `0/${reagentBuf?.capacity ?? 16}`
+              }
+              tone={reagentBuf && reagentBuf.amount > 0 ? 'blue' : 'muted'}
+            />
+            {spec ? (
+              <KvRow
+                label="单瓶基准 / 功耗"
+                value={`${spec.baseCharges} 次 · 功耗 ${spec.powerMultiplier.toFixed(1)}×`}
+                tone="blue"
+              />
+            ) : null}
+            <p className="rounded-[2px] border border-subtle bg-header px-2 py-1 text-[10px] leading-snug text-fg-secondary">
+              自喷涂提示：已喷涂的增产剂送入 [in-1] 可获最多{' '}
+              <strong className="text-teal">+25%</strong> 额外喷涂次数（如 Mk.III 60→75 次）。缺药或停电时主路货物原样直通，绝不卡带。
+            </p>
+          </div>
+        );
+      })() : null}
+
+      {/* Automatic Piler Dedicated Inspector */}
+      {data.buildingId === 'automatic_piler' ? (
+        <div className="space-y-1.5 rounded-[3px] border border-sky/40 bg-panel p-2">
+          <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-sky">
+            <span className="inline-flex items-center gap-1">
+              <Layers className="h-3.5 w-3.5" />
+              <span>自动集装叠层状态</span>
+            </span>
+            <StateTag tone="blue">×{maxBeltStack} 层上限</StateTag>
+          </div>
+          <KvRow
+            label="当前解锁集装层数"
+            value={`${maxBeltStack} 层（蓝带最高 ${1800 * maxBeltStack}/m）`}
+            tone="teal"
+          />
+          <KvRow
+            label="实时输出叠层"
+            value={`×${runtime?.piledLayers ?? maxBeltStack} 层`}
+            tone="blue"
+          />
+          <p className="rounded-[2px] border border-subtle bg-header px-2 py-1 text-[10px] leading-snug text-fg-secondary">
+            支持双口汇流或单带自动叠层；解锁「增产剂 Mk.III 与集装物流整合」后最高支持 4 层集装（7200/m）。
+          </p>
+        </div>
+      ) : null}
+
       {/* Stack / Parallel Count Stepper */}
       {buildingDef.stackKind !== 'none' ? (
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="text-[11px] text-fg-secondary">
-              {buildingDef.stackKind === 'vertical' ? '垂直堆叠层数' : '紧凑阵列台数'}
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[11px] text-fg-secondary">
+                {buildingDef.stackKind === 'vertical'
+                  ? '垂直堆叠层数'
+                  : buildingDef.stackKind === 'generator'
+                    ? '发电 / 发射阵列台数'
+                    : '紧凑阵列台数'}
+              </div>
+              <div className="text-[9.5px] text-fg-muted tabular-nums">
+                当前科技上限: ×{maxStack}
+                {buildingDef.powerKw < 0 ? ' · 停工 5% 待机' : ''}
+              </div>
             </div>
-            <div className="text-[9.5px] text-fg-muted">
-              当前科技上限: ×{maxStack}
-            </div>
+            <NumberStepper
+              value={data.stackCount}
+              min={1}
+              max={maxStack}
+              disabled={isVisitor}
+              onChange={(next) => {
+                tryChangeNodeStackCount(nodeId, next);
+              }}
+            />
           </div>
-          <NumberStepper
-            value={data.stackCount}
-            min={1}
-            max={maxStack}
-            disabled={isVisitor}
-            onChange={(next) => {
-              tryChangeNodeStackCount(nodeId, next);
-            }}
-          />
+          {buildingDef.powerKw < 0 ? (
+            <div className="text-[9.5px] text-fg-muted">
+              节能机制：停工（IDLE / STARVED / BLOCKED）时自动降至额定功耗 5% 待机。
+            </div>
+          ) : null}
         </div>
       ) : null}
 
       {/* Splitter Controls */}
       {data.buildingId === 'splitter' ? (
         <div className="space-y-2">
+          <div className="space-y-1">
+            <span className="text-[10.5px] text-fg-muted">输入口优先级</span>
+            <AppSelect
+              value={data.splitterInputPriority ?? 'balanced'}
+              options={SPLITTER_INPUT_PRIORITY_OPTIONS}
+              disabled={isVisitor}
+              onValueChange={(val) =>
+                setSplitterInputPriority(nodeId, val as SplitterInputPriority)
+              }
+              ariaLabel="分流器输入口优先级"
+            />
+          </div>
           <div className="space-y-1">
             <span className="text-[10.5px] text-fg-muted">输出优先策略</span>
             <AppSelect
@@ -1669,6 +1944,94 @@ function SelectedNodeInspector({
                 </div>
               </div>
             ) : null}
+
+            {/* Space Warpers Hangar (ILS only) */}
+            {isIls ? (
+              <div
+                className={cn(
+                  'space-y-1.5 rounded-[2px] border bg-header p-1.5 tabular-nums',
+                  runtime?.warpStarved ? 'border-danger/70' : 'border-subtle',
+                )}
+              >
+                <div className="flex items-center justify-between gap-1 text-[11px]">
+                  <span className="inline-flex items-center gap-1 font-semibold text-fg-primary">
+                    <GameIcon
+                      kind="item"
+                      id="space_warper"
+                      size={14}
+                      fallbackCode="WRP"
+                      fallbackTone="purple"
+                    />
+                    <span>空间翘曲器</span>
+                    <span className="text-quantum">
+                      {currentWarpers}/{MAX_STATION_WARPERS}
+                    </span>
+                  </span>
+                  {runtime?.warpStarved ? (
+                    <StateTag tone="red">缺翘曲器</StateTag>
+                  ) : (
+                    <span className="text-[10px] text-fg-muted">
+                      背包 {backpackWarpers}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[10px] text-fg-muted">机库装载</span>
+                  <NumberStepper
+                    value={currentWarpers}
+                    min={0}
+                    max={MAX_STATION_WARPERS}
+                    step={2}
+                    prefix=""
+                    suffix="枚"
+                    disabled={isVisitor}
+                    onChange={(next) => adjustLogisticsWarpers(nodeId, next)}
+                  />
+                </div>
+
+                <div className="grid grid-cols-3 gap-1">
+                  <AppButton
+                    size="xs"
+                    disabled={
+                      isVisitor ||
+                      currentWarpers >= MAX_STATION_WARPERS ||
+                      backpackWarpers <= 0
+                    }
+                    onClick={() =>
+                      adjustLogisticsWarpers(nodeId, currentWarpers + 10)
+                    }
+                  >
+                    +10
+                  </AppButton>
+                  <AppButton
+                    size="xs"
+                    variant="primary"
+                    disabled={
+                      isVisitor ||
+                      currentWarpers >= MAX_STATION_WARPERS ||
+                      backpackWarpers <= 0
+                    }
+                    onClick={() =>
+                      adjustLogisticsWarpers(nodeId, currentWarpers + 50)
+                    }
+                  >
+                    +50
+                  </AppButton>
+                  <AppButton
+                    size="xs"
+                    disabled={isVisitor || currentWarpers <= 0}
+                    onClick={() => adjustLogisticsWarpers(nodeId, 0)}
+                  >
+                    全部取回
+                  </AppButton>
+                </div>
+
+                <p className="text-[9.5px] leading-snug text-fg-muted">
+                  同星系免消耗；跨外星系（[05]/[06]）每船派发消耗 2 枚翘曲器（物流槽或传送带送入可自动补至 50 枚）。
+                </p>
+              </div>
+            ) : null}
           </div>
 
           {/* 2. Supply / Demand Slots */}
@@ -2025,7 +2388,7 @@ function SelectedNodeInspector({
           />
           <KvRow
             label="燃料消耗上限"
-            value="2.0 /m 氘核燃料棒"
+            value={`${(2 * data.stackCount).toFixed(1)} /m 氘核燃料棒 (×${data.stackCount})`}
             tone="blue"
           />
         </div>
@@ -2145,7 +2508,11 @@ function SelectedNodeInspector({
                   />
                   <KvRow
                     label="轨道功率需求"
-                    value={hasLens ? '120.00 MW (2.0x)' : '60.00 MW (1.0x)'}
+                    value={
+                      hasLens
+                        ? `${(120 * data.stackCount).toFixed(2)} MW (2.0x · ×${data.stackCount})`
+                        : `${(60 * data.stackCount).toFixed(2)} MW (1.0x · ×${data.stackCount})`
+                    }
                     tone="purple"
                   />
                 </>
@@ -2157,8 +2524,12 @@ function SelectedNodeInspector({
                     tone={(runtime?.powerKw ?? 0) > 1 ? 'teal' : 'orange'}
                   />
                   <KvRow
-                    label="发电上限 (80%效)"
-                    value={hasLens ? '+30.00 MW (2.0x)' : '+15.00 MW (1.0x)'}
+                    label={`发电上限 (${(rayTransmissionEfficiency * 100).toFixed(1)}%效)`}
+                    value={
+                      hasLens
+                        ? `+${(30 * data.stackCount).toFixed(2)} MW (2.0x · ×${data.stackCount})`
+                        : `+${(15 * data.stackCount).toFixed(2)} MW (1.0x · ×${data.stackCount})`
+                    }
                     tone="purple"
                   />
                 </>
@@ -2223,7 +2594,9 @@ function SelectedNodeInspector({
                 <Flame className="h-3.5 w-3.5 text-danger" />
                 <span>人造恒星湮灭反应堆</span>
               </span>
-              <StateTag tone="orange">+72.00 MW</StateTag>
+              <StateTag tone="orange">
+                +{(72 * data.stackCount).toFixed(2)} MW
+              </StateTag>
             </div>
             <KvRow
               label="实时并网出力"
@@ -2232,7 +2605,7 @@ function SelectedNodeInspector({
             />
             <KvRow
               label="满载燃料消耗"
-              value="1.0 /min 反物质燃料棒"
+              value={`${(1 * data.stackCount).toFixed(1)} /min 反物质燃料棒 (×${data.stackCount})`}
               tone="red"
             />
             <div className="space-y-1 border-t border-subtle pt-1">
@@ -2269,7 +2642,9 @@ function SelectedNodeInspector({
               <Rocket className="h-3 w-3" />
               <span>戴森壳火箭发射井</span>
             </span>
-            <StateTag tone="orange">5 枚/m</StateTag>
+            <StateTag tone="orange">
+              {5 * data.stackCount} 枚/m
+            </StateTag>
           </div>
           <KvRow
             label="实时发射速率"
@@ -2278,7 +2653,7 @@ function SelectedNodeInspector({
           />
           <KvRow
             label="单箭壳体收益"
-            value="+96 kW · +20 壳帆容量"
+            value="+10 结构点 · +96 kW"
             tone="purple"
           />
         </div>
@@ -2288,8 +2663,11 @@ function SelectedNodeInspector({
       {isMatrixLab && data.labMode === 'research' ? (() => {
         const activeTech = activeTechId ? TECH_BY_ID[activeTechId] : null;
         const requiredSpecs = activeTech
-          ? getRequiredTechMatrices(activeTech)
+          ? getRequiredTechMatrices(activeTech, infiniteTechLevels)
           : [];
+        const activeTechNextLv = activeTech?.isInfinite
+          ? getInfiniteTechLevel(infiniteTechLevels, activeTech.id) + 1
+          : null;
         const progressEntry = activeTech ? techProgress[activeTech.id] : undefined;
         const missingSet = new Set<ItemId>(
           runtime?.missingResearchMatrices ?? [],
@@ -2337,7 +2715,11 @@ function SelectedNodeInspector({
 
             <KvRow
               label="当前课题"
-              value={activeTech ? `[${activeTech.code}] ${activeTech.name}` : '未选定课题'}
+              value={
+                activeTech
+                  ? `[${activeTech.code}] ${activeTech.name}${activeTechNextLv !== null ? ` Lv.${activeTechNextLv}` : ''}`
+                  : '未选定课题'
+              }
               tone={activeTech ? 'blue' : 'muted'}
             />
 
@@ -2661,10 +3043,26 @@ function SelectedEdgeInspector({
           value={
             isVeinCoupling
               ? `${(runtime?.flowRatePerMin ?? 0).toFixed(1)} /m`
-              : `${(runtime?.flowRatePerMin ?? 0).toFixed(1)} / ${currentSpec.ratePerMin} /m`
+              : `${(runtime?.flowRatePerMin ?? 0).toFixed(1)} / ${runtime?.capacityPerMin ?? currentSpec.ratePerMin} /m`
           }
           tone={runtime?.blocked ? 'red' : 'teal'}
         />
+        {!isVeinCoupling && ((runtime?.stackLayers ?? 1) > 1 || (runtime?.sprayLevel ?? 0) > 0) ? (
+          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+            {(runtime?.stackLayers ?? 1) > 1 ? (
+              <StateTag tone="blue">
+                集装 ×{runtime?.stackLayers} 层
+              </StateTag>
+            ) : null}
+            {runtime?.sprayLevel === 1 ||
+            runtime?.sprayLevel === 2 ||
+            runtime?.sprayLevel === 3 ? (
+              <StateTag tone="orange">
+                增产喷涂 Mk.{PROLIFERATOR_ROMAN[runtime.sprayLevel]}
+              </StateTag>
+            ) : null}
+          </div>
+        ) : null}
         {!isVeinCoupling ? (
           <SegmentedBar
             value={runtime?.utilization ?? 0}
@@ -2786,6 +3184,8 @@ function SelectedEdgeInspector({
 }
 
 export function RightTelemetrySidebar() {
+  const [dysonDialogOpen, setDysonDialogOpen] = useState(false);
+
   const workerConnected = useRuntimeStore((s) => s.workerConnected);
   const global = useRuntimeStore((s) => s.global);
   const nodesById = useRuntimeStore((s) => s.nodesById);
@@ -2822,37 +3222,52 @@ export function RightTelemetrySidebar() {
   const dysonStructurePoints = Math.floor(global.dysonStructurePoints ?? 0);
   const dysonCellSails = Math.floor(global.dysonCellSails ?? 0);
   const dysonSolarSails = Math.floor(global.dysonSolarSails ?? 0);
+  const dysonAbsorbRate = global.dysonAbsorbRatePerMin ?? 15;
+  const dysonLuminosity = global.dysonLuminosityMultiplier ?? 1;
+  const enabledDysonLayers = (global.dysonLayers ?? []).filter((l) => l.enabled).length;
 
   return (
+    <>
     <aside className="flex h-full w-[306px] shrink-0 flex-col gap-3 overflow-y-auto border-l border-subtle bg-panel p-3">
       {/* Module 1: Dyson Shell & Swarm Telemetry */}
       <ModuleBox
         title="DYSON SHELL // 戴森球遥测"
         status={
-          <StateTag
-            tone={
-              dysonStructurePoints > 0
-                ? 'purple'
+          <div className="flex items-center gap-1">
+            <AppButton
+              size="xs"
+              variant="default"
+              onClick={() => setDysonDialogOpen(true)}
+              className="h-5 px-1.5 text-[10px]"
+            >
+              <Orbit className="h-2.5 w-2.5 text-quantum" />
+              <span>[轨道规划]</span>
+            </AppButton>
+            <StateTag
+              tone={
+                dysonStructurePoints > 0
+                  ? 'purple'
+                  : dysonSolarSails > 0
+                    ? 'orange'
+                    : workerConnected
+                      ? 'teal'
+                      : 'red'
+              }
+            >
+              {dysonStructurePoints > 0
+                ? `${enabledDysonLayers}L`
                 : dysonSolarSails > 0
-                  ? 'orange'
+                  ? 'SWARM'
                   : workerConnected
-                    ? 'teal'
-                    : 'red'
-            }
-          >
-            {dysonStructurePoints > 0
-              ? 'SHELL'
-              : dysonSolarSails > 0
-                ? 'SWARM'
-                : workerConnected
-                  ? 'ONLINE'
-                  : 'INIT'}
-          </StateTag>
+                    ? 'ONLINE'
+                    : 'INIT'}
+            </StateTag>
+          </div>
         }
       >
         <div className="flex items-center gap-2.5">
           <DysonSphereCanvas />
-          <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="min-w-0 flex-1 space-y-1">
             <KvRow
               label="永久结构/壳帆"
               value={`${dysonStructurePoints} / ${dysonCellSails}`}
@@ -2862,6 +3277,16 @@ export function RightTelemetrySidebar() {
               label="在轨太阳帆"
               value={dysonSolarSails.toLocaleString()}
               tone="orange"
+            />
+            <KvRow
+              label="吸帆上限"
+              value={`${dysonAbsorbRate.toFixed(0)} /m`}
+              tone="orange"
+            />
+            <KvRow
+              label="恒星光度"
+              value={`×${dysonLuminosity.toFixed(2)}`}
+              tone={dysonLuminosity > 1.01 ? 'blue' : 'teal'}
             />
             <KvRow
               label="戴森总功率"
@@ -3055,5 +3480,11 @@ export function RightTelemetrySidebar() {
         )}
       </ModuleBox>
     </aside>
+
+    <DysonSphereDialog
+      open={dysonDialogOpen}
+      onOpenChange={setDysonDialogOpen}
+    />
+    </>
   );
 }
