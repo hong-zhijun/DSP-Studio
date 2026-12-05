@@ -39,12 +39,16 @@ import {
   MAX_RESEARCH_QUEUE,
   TECH_BY_ID,
   TECH_TREE_LIST,
+  getEffectiveMiningMultiplier,
+  getInfiniteTechLevel,
   getLogisticsBonusMultiplier,
+  getLogisticsCarrierMultiplier,
   getMaxUnlockedPlanetSlot,
-  getMiningBonusMultiplier,
+  getRequiredTechMatrices,
   isVictoryUnlocked,
   type TechId,
 } from '@/data/techTree';
+import type { PlanetKind, StarSystemId } from '@/types';
 import { cn } from '@/lib/cn';
 import {
   clearBoardWithRefund,
@@ -68,13 +72,56 @@ export interface TopbarProps {
   onOpenNeighbors: () => void;
 }
 
+const REGULAR_TECH_COUNT = TECH_TREE_LIST.filter((t) => !t.isInfinite).length;
+
 const PLANET_UNLOCK_TECH_BY_SLOT: Partial<
   Record<SolarSystemPlanetTemplate['slot'], { techId: TechId; shortLabel: string }>
 > = {
-  2: { techId: 'planetary_exploration_1', shortLabel: 'T15 行星探索 I' },
-  3: { techId: 'interstellar_logistics', shortLabel: 'T19 星际物流与极寒探索' },
-  4: { techId: 'gas_giant_harvest', shortLabel: 'T22 气态巨星轨道开发' },
+  2: { techId: 'planetary_exploration_1', shortLabel: 'T16 行星际探索 I · 荒漠星' },
+  3: { techId: 'interstellar_logistics', shortLabel: 'T22 星际物流与极寒珍奇星' },
+  4: { techId: 'gas_giant_harvest', shortLabel: 'T26 气态巨星轨道采集' },
+  5: { techId: 'space_warper_systems', shortLabel: 'T33 空间翘曲与熔岩硫酸星系' },
+  6: { techId: 'deep_space_expedition', shortLabel: 'T36 蓝巨星深空远征与单极磁学' },
 };
+
+function getStarSystemBadge(starSystem?: StarSystemId): {
+  short: string;
+  detail: string;
+  toneClass: string;
+} | null {
+  if (starSystem === 'volcanic') {
+    return {
+      short: '✦ 熔岩系',
+      detail: '✦ 熔岩系 · 需翘曲器远航',
+      toneClass: 'text-amber',
+    };
+  }
+  if (starSystem === 'blue_giant') {
+    return {
+      short: '✦ 蓝巨星系',
+      detail: '✦ 蓝巨星系 · 需翘曲器远航 · 2.4× 戴森球光度锚点',
+      toneClass: 'text-sky',
+    };
+  }
+  return null;
+}
+
+function getPlanetKindLabel(kind?: PlanetKind): string {
+  switch (kind) {
+    case 'lava_acid':
+      return '熔岩硫酸星';
+    case 'blue_giant_moon':
+      return '蓝巨星极磁伴星';
+    case 'gas_giant':
+      return '气态巨星';
+    case 'desert':
+      return '荒漠行星';
+    case 'ice_giant_moon':
+      return '极寒伴星';
+    default:
+      return '类地行星';
+  }
+}
 
 function formatMw(kw: number): string {
   return (kw / 1000).toFixed(2);
@@ -127,32 +174,39 @@ export function Topbar({
         : 'teal';
 
   const researchQueue = global.researchQueue ?? [];
+  const infiniteTechLevels = global.infiniteTechLevels ?? {};
+  const totalInfiniteLevels = Object.values(infiniteTechLevels).reduce<number>(
+    (sum, lv) => sum + (typeof lv === 'number' && Number.isFinite(lv) && lv > 0 ? Math.floor(lv) : 0),
+    0,
+  );
+  const totalWhiteUploaded = Math.floor(global.totalUniverseMatrixUploaded ?? 0);
   const activeTech = global.activeTechId ? TECH_BY_ID[global.activeTechId] : null;
   const victoryUnlocked = isVictoryUnlocked(global.unlockedTechIds);
-  const miningBonus = getMiningBonusMultiplier(global.unlockedTechIds);
-  const logisticsBonus = getLogisticsBonusMultiplier(global.unlockedTechIds);
+  const miningBonus = getEffectiveMiningMultiplier(
+    global.unlockedTechIds,
+    infiniteTechLevels,
+  );
+  const logisticsBonus =
+    getLogisticsBonusMultiplier(global.unlockedTechIds) *
+    getLogisticsCarrierMultiplier(infiniteTechLevels);
   const getTechProgressPct = (techId: TechId): number => {
     const tech = TECH_BY_ID[techId];
     if (!tech) return 0;
-    const emCost = tech.cost.em_matrix ?? 0;
-    const enCost = tech.cost.energy_matrix ?? 0;
-    const stCost = tech.cost.structure_matrix ?? 0;
-    const infCost = tech.cost.information_matrix ?? 0;
-    const grCost = tech.cost.gravity_matrix ?? 0;
-    const unCost = tech.cost.universe_matrix ?? 0;
-    const total = emCost + enCost + stCost + infCost + grCost + unCost;
+    const reqs = getRequiredTechMatrices(tech, infiniteTechLevels);
+    const total = reqs.reduce((sum, r) => sum + r.cost, 0);
     if (total <= 0) return 100;
     const prog = global.techProgress[tech.id];
-    const done =
-      Math.min(emCost, prog?.em_matrix ?? 0) +
-      Math.min(enCost, prog?.energy_matrix ?? 0) +
-      Math.min(stCost, prog?.structure_matrix ?? 0) +
-      Math.min(infCost, prog?.information_matrix ?? 0) +
-      Math.min(grCost, prog?.gravity_matrix ?? 0) +
-      Math.min(unCost, prog?.universe_matrix ?? 0);
+    const done = reqs.reduce(
+      (sum, r) => sum + Math.min(r.cost, prog?.[r.itemId] ?? 0),
+      0,
+    );
     return Math.round((done / total) * 100);
   };
   const activeTechPct = activeTech ? getTechProgressPct(activeTech.id) : 0;
+  const activeTechLevelSuffix =
+    activeTech?.isInfinite
+      ? ` Lv.${getInfiniteTechLevel(infiniteTechLevels, activeTech.id) + 1}`
+      : '';
   const queuedFollowupCount = Math.max(0, researchQueue.length - 1);
   const displayQueueIds: TechId[] =
     researchQueue.length > 0
@@ -174,6 +228,9 @@ export function Topbar({
           if (!item) return null;
           const pct = getTechProgressPct(techId);
           const isHead = idx === 0;
+          const nextLv = item.isInfinite
+            ? getInfiniteTechLevel(infiniteTechLevels, techId) + 1
+            : null;
           return (
             <div
               key={techId}
@@ -197,6 +254,7 @@ export function Topbar({
                   )}
                 >
                   {item.name}
+                  {nextLv !== null ? ` Lv.${nextLv}` : ''}
                 </span>
               </span>
               {isHead || pct > 0 ? (
@@ -216,8 +274,9 @@ export function Topbar({
     </div>
   ) : (
     <div className="text-[11px] tabular-nums">
-      科研队列为空 · 已解锁 {global.unlockedTechIds.length}/
-      {TECH_TREE_LIST.length} 项科技（点击打开星际科技树）
+      科研队列为空 · 已解锁 {global.unlockedTechIds.length}/{REGULAR_TECH_COUNT} 项常规科技
+      {totalInfiniteLevels > 0 ? ` · 无限科技 Lv.${totalInfiniteLevels}` : ''}
+      （点击打开星际科技树）
     </div>
   );
 
@@ -428,28 +487,51 @@ export function Topbar({
           </IconButton>
         </div>
 
-        {/* Center Zone: 4-Planet Solar System Switcher */}
+        {/* Center Zone: 6-Planet Cross-Star-System Switcher */}
         <nav
-          aria-label="恒星系行星切换栏"
-          className="flex min-w-0 max-w-[36%] items-center gap-1 overflow-x-auto rounded-[4px] border border-subtle bg-base p-[3px]"
+          aria-label="跨恒星系行星切换栏"
+          className="flex min-w-0 max-w-[42%] items-center gap-1 overflow-x-auto rounded-[4px] border border-subtle bg-base p-[3px]"
         >
           {isVisitor ? (
             boards.map((board) => {
               const isActive = board.id === activeBoardId;
+              const starBadge = getStarSystemBadge(board.starSystem);
+              const solarPct = Math.round((board.solarMultiplier ?? 1) * 100);
+              const visitorTip = (
+                <div className="space-y-0.5 text-[11px] tabular-nums">
+                  <div className="font-semibold text-fg-primary">
+                    [{board.code}] {board.name} · {getPlanetKindLabel(board.planetKind)}
+                  </div>
+                  <div className="text-fg-secondary">光照系数 {solarPct}%</div>
+                  {starBadge ? (
+                    <div className={cn('font-semibold', starBadge.toneClass)}>
+                      {starBadge.detail}
+                    </div>
+                  ) : null}
+                </div>
+              );
               return (
-                <button
-                  key={board.id}
-                  type="button"
-                  onClick={() => setActiveBoard(board.id)}
-                  className={cn(
-                    'shrink-0 max-w-[148px] cursor-pointer truncate rounded-[3px] border px-2 py-[2px] text-[12px] transition-colors',
-                    isActive
-                      ? 'border-strong bg-cell font-semibold text-teal'
-                      : 'border-transparent text-fg-secondary hover:bg-hover hover:text-fg-primary',
-                  )}
-                >
-                  [{board.code}] {board.name}
-                </button>
+                <AppTooltip key={board.id} content={visitorTip} side="bottom">
+                  <button
+                    type="button"
+                    onClick={() => setActiveBoard(board.id)}
+                    className={cn(
+                      'inline-flex shrink-0 max-w-[164px] cursor-pointer items-center gap-1 truncate rounded-[3px] border px-2 py-[2px] text-[12px] transition-colors',
+                      isActive
+                        ? 'border-strong bg-cell font-semibold text-teal'
+                        : 'border-transparent text-fg-secondary hover:bg-hover hover:text-fg-primary',
+                    )}
+                  >
+                    {starBadge ? (
+                      <span className={cn('shrink-0 text-[10px] font-bold', starBadge.toneClass)}>
+                        ✦
+                      </span>
+                    ) : null}
+                    <span className="truncate">
+                      [{board.code}] {board.name}
+                    </span>
+                  </button>
+                </AppTooltip>
               );
             })
           ) : (
@@ -463,18 +545,37 @@ export function Topbar({
                   isUnlocked &&
                   (activeBoardId === planet.id ||
                     (matchedBoard !== undefined && activeBoardId === matchedBoard.id));
+                const starBadge = getStarSystemBadge(
+                  matchedBoard?.starSystem ?? planet.starSystem,
+                );
 
                 if (!isUnlocked) {
                   const unlockInfo = PLANET_UNLOCK_TECH_BY_SLOT[planet.slot];
                   const unlockTech = unlockInfo
                     ? TECH_BY_ID[unlockInfo.techId]
                     : undefined;
-                  const tooltipText = unlockInfo
-                    ? `未解锁 · 需研究 ${unlockInfo.shortLabel}${unlockTech ? `（${unlockTech.name}）` : ''}`
-                    : '未解锁行星航线';
+                  const tooltipBody = (
+                    <div className="space-y-0.5 text-[11px] tabular-nums">
+                      <div className="font-semibold text-fg-primary">
+                        未解锁 · [{planet.code}] {planet.name} ({getPlanetKindLabel(planet.planetKind)})
+                      </div>
+                      <div className="text-amber">
+                        需研究 {unlockInfo ? unlockInfo.shortLabel : '对应行星探索科技'}
+                        {unlockTech ? `（${unlockTech.name}）` : ''}
+                      </div>
+                      {starBadge ? (
+                        <div className={cn('font-semibold', starBadge.toneClass)}>
+                          {starBadge.detail}
+                        </div>
+                      ) : null}
+                      <div className="text-fg-muted">
+                        光照 {Math.round(planet.solarMultiplier * 100)}%
+                      </div>
+                    </div>
+                  );
 
                   return (
-                    <AppTooltip key={planet.id} content={tooltipText} side="bottom">
+                    <AppTooltip key={planet.id} content={tooltipBody} side="bottom">
                       <button
                         type="button"
                         aria-disabled="true"
@@ -482,6 +583,11 @@ export function Topbar({
                         className="inline-flex shrink-0 cursor-not-allowed items-center gap-1 rounded-[3px] border border-transparent px-2 py-[2px] text-[12px] text-fg-muted opacity-60 transition-colors hover:bg-hover/50"
                       >
                         <Lock className="h-3 w-3 shrink-0 text-fg-muted" />
+                        {starBadge ? (
+                          <span className={cn('shrink-0 text-[10px]', starBadge.toneClass)}>
+                            ✦
+                          </span>
+                        ) : null}
                         <span className="max-w-[116px] truncate">
                           [{planet.code}] {planet.name}
                         </span>
@@ -490,23 +596,61 @@ export function Topbar({
                   );
                 }
 
+                const unlockedTooltip = (
+                  <div className="space-y-0.5 text-[11px] tabular-nums">
+                    <div className="flex items-center justify-between gap-2 font-semibold text-fg-primary">
+                      <span>
+                        [{planet.code}] {planet.name}
+                      </span>
+                      <span className="text-amber">
+                        光照 {Math.round(planet.solarMultiplier * 100)}%
+                      </span>
+                    </div>
+                    <div className="text-fg-secondary">{planet.description}</div>
+                    {starBadge ? (
+                      <div className={cn('font-semibold', starBadge.toneClass)}>
+                        {starBadge.detail}
+                      </div>
+                    ) : (
+                      <div className="text-fg-muted">
+                        母星系内航线 · 星际运输船免消耗翘曲器
+                      </div>
+                    )}
+                  </div>
+                );
+
                 return (
                   <AppTooltip
                     key={planet.id}
-                    content={`${planet.description} · 光照 ${Math.round(planet.solarMultiplier * 100)}%`}
+                    content={unlockedTooltip}
                     side="bottom"
                   >
                     <button
                       type="button"
                       onClick={() => handleSelectSolarPlanet(planet)}
                       className={cn(
-                        'shrink-0 max-w-[144px] cursor-pointer truncate rounded-[3px] border px-2 py-[2px] text-[12px] transition-colors',
+                        'inline-flex shrink-0 max-w-[168px] cursor-pointer items-center gap-1 truncate rounded-[3px] border px-2 py-[2px] text-[12px] transition-colors',
                         isActive
                           ? 'border-strong bg-cell font-semibold text-teal'
                           : 'border-transparent text-fg-secondary hover:bg-hover hover:text-fg-primary',
                       )}
                     >
-                      [{planet.code}] {planet.name}
+                      {starBadge ? (
+                        <span
+                          className={cn(
+                            'shrink-0 rounded-[2px] px-1 text-[9.5px] font-bold',
+                            starBadge.toneClass,
+                            planet.starSystem === 'blue_giant'
+                              ? 'bg-sky-soft'
+                              : 'bg-amber-soft',
+                          )}
+                        >
+                          {starBadge.short}
+                        </span>
+                      ) : null}
+                      <span className="truncate">
+                        [{planet.code}] {planet.name}
+                      </span>
                     </button>
                   </AppTooltip>
                 );
@@ -584,7 +728,29 @@ export function Topbar({
           {/* 6-Color Matrix Production Pill */}
           <AppTooltip
             side="bottom"
-            content={`六色矩阵实时产速：蓝 ${global.blueRatePerMin.toFixed(1)}/m · 红 ${global.redRatePerMin.toFixed(1)}/m · 黄 ${(global.yellowRatePerMin ?? 0).toFixed(1)}/m · 紫 ${(global.purpleRatePerMin ?? 0).toFixed(1)}/m · 绿 ${(global.greenRatePerMin ?? 0).toFixed(1)}/m · 白 ${(global.whiteRatePerMin ?? 0).toFixed(1)}/m`}
+            content={
+              <div className="space-y-1 text-[11px] tabular-nums">
+                <div className="font-semibold text-fg-primary">
+                  六色矩阵实时产速 (/m)
+                </div>
+                <div className="text-fg-secondary">
+                  蓝 {global.blueRatePerMin.toFixed(1)} · 红{' '}
+                  {global.redRatePerMin.toFixed(1)} · 黄{' '}
+                  {(global.yellowRatePerMin ?? 0).toFixed(1)} · 紫{' '}
+                  {(global.purpleRatePerMin ?? 0).toFixed(1)} · 绿{' '}
+                  {(global.greenRatePerMin ?? 0).toFixed(1)} · 白{' '}
+                  {(global.whiteRatePerMin ?? 0).toFixed(1)}
+                </div>
+                <div className="flex items-center justify-between gap-3 border-t border-subtle pt-1 text-[10.5px]">
+                  <span className="text-sky font-semibold">
+                    累计上传宇宙矩阵: {totalWhiteUploaded.toLocaleString()}
+                  </span>
+                  <span className="text-quantum font-semibold">
+                    无限科技: Lv.{totalInfiniteLevels}
+                  </span>
+                </div>
+              </div>
+            }
           >
             <button
               type="button"
@@ -651,7 +817,13 @@ export function Topbar({
                 />
                 {(global.whiteRatePerMin ?? 0).toFixed(0)}
               </span>
-              <span className="text-[10px] text-fg-muted">/m</span>
+              {totalWhiteUploaded > 0 ? (
+                <span className="rounded-[2px] border border-quantum/40 bg-quantum-soft px-1 py-[0.5px] text-[9.5px] font-bold text-quantum">
+                  Σ{totalWhiteUploaded.toLocaleString()}
+                </span>
+              ) : (
+                <span className="text-[10px] text-fg-muted">/m</span>
+              )}
             </button>
           </AppTooltip>
 
@@ -659,7 +831,7 @@ export function Topbar({
           {victoryUnlocked ? (
             <AppTooltip
               side="bottom"
-              content={`★ 宇宙探索任务达成！祝贺工程师点亮全部星际科技终局。当前全局终极加成：全设施采集效率 ×${miningBonus.toFixed(1)} · 物流机/星际船运力 ×${logisticsBonus.toFixed(1)} · 已解锁 ${global.unlockedTechIds.length}/${TECH_TREE_LIST.length} 项科技。`}
+              content={`★ 宇宙探索任务达成！当前全局终极加成：全设施采集效率 ×${miningBonus.toFixed(2)} · 物流机/星际船运力 ×${logisticsBonus.toFixed(2)} · 累计上传宇宙矩阵 ${totalWhiteUploaded.toLocaleString()} · 无限科技总级数 Lv.${totalInfiniteLevels}。`}
             >
               <button
                 type="button"
@@ -667,8 +839,13 @@ export function Topbar({
                 className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[3px] border border-teal bg-teal-soft px-2 py-[3px] text-[11px] font-bold tracking-wider text-teal transition-colors hover:bg-cell tabular-nums"
               >
                 <Trophy className="h-3 w-3 shrink-0" />
-                <span className="hidden 2xl:inline">★ MISSION COMPLETE</span>
-                <span className="2xl:hidden">[★ 通关]</span>
+                <span className="hidden 2xl:inline">
+                  ★ MISSION COMPLETE
+                  {totalInfiniteLevels > 0 ? ` · ∞Lv.${totalInfiniteLevels}` : ''}
+                </span>
+                <span className="2xl:hidden">
+                  [★{totalInfiniteLevels > 0 ? ` Lv.${totalInfiniteLevels}` : ' 通关'}]
+                </span>
               </button>
             </AppTooltip>
           ) : null}
@@ -679,14 +856,14 @@ export function Topbar({
               size="xs"
               variant={activeTech ? 'primary' : 'default'}
               onClick={onOpenTechTree}
-              className="max-w-[196px] gap-1 tabular-nums"
+              className="max-w-[206px] gap-1 tabular-nums"
               aria-label="打开星际科技树"
             >
               <FlaskConical className="h-3 w-3 shrink-0" />
               <span className="min-w-0 truncate">
                 {activeTech
-                  ? `${activeTech.name} ${activeTechPct}%`
-                  : `科技 ${global.unlockedTechIds.length}/${TECH_TREE_LIST.length}`}
+                  ? `${activeTech.name}${activeTechLevelSuffix} ${activeTechPct}%`
+                  : `科技 ${global.unlockedTechIds.length}/${REGULAR_TECH_COUNT}`}
               </span>
               {activeTech && queuedFollowupCount > 0 ? (
                 <span className="shrink-0 rounded-[2px] border border-quantum/40 bg-quantum-soft px-1 py-[0.5px] text-[10px] font-bold leading-none text-quantum tabular-nums">

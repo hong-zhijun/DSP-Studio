@@ -1,17 +1,26 @@
-import { Backpack, Box, ChevronRight, Hammer, Pickaxe } from 'lucide-react';
+import {
+  Backpack,
+  Box,
+  ChevronRight,
+  Hammer,
+  Pickaxe,
+  SlidersHorizontal,
+} from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
   AppButton,
   AppDialog,
+  AppPopover,
   GameIcon,
   SearchFilterInput,
   StateTag,
 } from '@/components/ui';
 import {
   ITEMS_LIST,
-  SOLID_ORE_IDS,
   STARTER_MATERIALS,
   calcItemSlots,
+  isConstructionMaterial,
+  isMinableSolidVein,
   type BuildingMaterialId,
   type ItemCategory,
   type ItemDef,
@@ -20,8 +29,21 @@ import {
 import { RECIPES_LIST, getHandCraftRecipeForItem } from '@/data/recipes';
 import { getUnlockedRecipes } from '@/data/techTree';
 import { cn } from '@/lib/cn';
-import { useRuntimeStore } from '@/stores';
+import { setBackpackItemQuota } from '@/services/factoryActions';
+import { useAuthStore, useRuntimeStore } from '@/stores';
 import { ItemDetailDialog } from './ItemDetailDialog';
+
+const BACKPACK_QUOTA_PRESETS: ReadonlyArray<{
+  label: string;
+  value: number | null;
+}> = [
+  { label: '不限 (默认)', value: null },
+  { label: '禁补 (0)', value: 0 },
+  { label: '100', value: 100 },
+  { label: '200', value: 200 },
+  { label: '400', value: 400 },
+  { label: '800', value: 800 },
+];
 
 export interface WarehouseDialogProps {
   open: boolean;
@@ -79,7 +101,7 @@ function matchesFilter(
     case 'in_backpack':
       return backpackQty > 0;
     case 'building_material':
-      return Boolean(item.isBuildingMaterial);
+      return isConstructionMaterial(item.id);
     case 'craftable':
       return Boolean(getHandCraftRecipeForItem(item.id));
     case 'raw':
@@ -103,11 +125,13 @@ export function WarehouseDialog({
   const [selectedItemId, setSelectedItemId] = useState<ItemId | null>(null);
 
   const warehouse = useRuntimeStore((s) => s.global.warehouse);
+  const backpackQuotas = useRuntimeStore((s) => s.global.backpackQuotas);
   const backpackUsedSlots = useRuntimeStore((s) => s.global.backpackUsedSlots);
   const backpackSlotLimit = useRuntimeStore((s) => s.global.backpackSlotLimit);
   const craftQueue = useRuntimeStore((s) => s.global.craftQueue);
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
   const nodesById = useRuntimeStore((s) => s.nodesById);
+  const isVisitor = useAuthStore((s) => s.visitorMode.active);
 
   const unlockedRecipes = useMemo(
     () => getUnlockedRecipes(unlockedTechIds),
@@ -343,9 +367,13 @@ export function WarehouseDialog({
                       const backpackQty = Math.floor(warehouse[item.id] ?? 0);
                       const usedSlots = calcItemSlots(item.id, backpackQty);
                       const inStorage = storageByItem[item.id] ?? 0;
-                      const isMat = Boolean(item.isBuildingMaterial);
+                      const isMat = isConstructionMaterial(item.id);
+                      const quotaValue =
+                        typeof backpackQuotas?.[item.id] === 'number'
+                          ? backpackQuotas[item.id]!
+                          : null;
                       const isMatRelevantNow =
-                        isMat &&
+                        Boolean(item.isBuildingMaterial) &&
                         ((STARTER_MATERIALS[item.id as BuildingMaterialId] ?? 0) > 0 ||
                           RECIPES_LIST.some(
                             (r) =>
@@ -357,15 +385,13 @@ export function WarehouseDialog({
                       const canHandCraftNow =
                         Boolean(handRecipe) &&
                         unlockedRecipes.has(handRecipe!.id);
-                      const isSolidOre = SOLID_ORE_IDS.includes(item.id);
+                      const isSolidVein = isMinableSolidVein(item.id);
 
                       return (
-                        <button
+                        <div
                           key={item.id}
-                          type="button"
-                          onClick={() => setSelectedItemId(item.id)}
                           className={cn(
-                            'group flex w-full cursor-pointer flex-col gap-2 rounded-[3px] border border-l-2 bg-header px-3 py-2.5 text-left transition-colors hover:border-teal hover:bg-cell',
+                            'group flex w-full flex-col gap-2 rounded-[3px] border border-l-2 bg-header px-3 py-2.5 text-left transition-colors hover:border-teal hover:bg-cell',
                             isLowMat
                               ? 'border-amber/60 border-l-amber'
                               : isMat
@@ -375,7 +401,11 @@ export function WarehouseDialog({
                                   : 'border-subtle border-l-strong',
                           )}
                         >
-                          <div className="flex w-full items-center justify-between gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedItemId(item.id)}
+                            className="flex w-full cursor-pointer items-center justify-between gap-2.5 text-left"
+                          >
                             <div className="flex min-w-0 items-center gap-2.5">
                               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[3px] border border-subtle bg-base">
                                 <GameIcon
@@ -399,6 +429,16 @@ export function WarehouseDialog({
                                 <div className="mt-0.5 flex flex-wrap items-center gap-1">
                                   {isMat ? (
                                     <StateTag tone="teal">建材</StateTag>
+                                  ) : null}
+                                  {quotaValue === 0 ? (
+                                    <StateTag tone="red">禁补</StateTag>
+                                  ) : quotaValue !== null ? (
+                                    <StateTag tone="orange">
+                                      限 {quotaValue}
+                                    </StateTag>
+                                  ) : null}
+                                  {item.proliferatorTier ? (
+                                    <StateTag tone="purple">增产剂</StateTag>
                                   ) : null}
                                   {item.state === 'fluid' ? (
                                     <StateTag tone="blue">流体</StateTag>
@@ -442,34 +482,101 @@ export function WarehouseDialog({
                                 </div>
                               )}
                             </div>
-                          </div>
+                          </button>
 
-                          <div className="flex w-full items-center justify-between border-t border-subtle pt-1.5 text-[11px] text-fg-muted">
-                            <span className="inline-flex items-center gap-1 truncate">
+                          <div className="flex w-full items-center justify-between gap-2 border-t border-subtle pt-1.5 text-[11px] text-fg-muted">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedItemId(item.id)}
+                              className="inline-flex min-w-0 flex-1 cursor-pointer items-center gap-1 truncate text-left hover:text-fg-primary"
+                            >
                               {canHandCraftNow ? (
                                 <>
                                   <Hammer className="h-3 w-3 shrink-0 text-teal" />
-                                  <span className="text-fg-secondary">
+                                  <span className="truncate text-fg-secondary">
                                     支持手动合成 / 产线生产
                                   </span>
                                 </>
                               ) : handRecipe ? (
-                                <span>待解锁配方后可手搓</span>
-                              ) : isSolidOre ? (
+                                <span className="truncate">待解锁配方后可手搓</span>
+                              ) : isSolidVein ? (
                                 <>
                                   <Pickaxe className="h-3 w-3 shrink-0 text-teal" />
-                                  <span>矿脉手采 / 采矿机采集</span>
+                                  <span className="truncate">矿脉手采 / 采矿机采集</span>
                                 </>
                               ) : (
-                                <span>需自动化产线获取</span>
+                                <span className="truncate">需自动化产线获取</span>
                               )}
-                            </span>
-                            <span className="inline-flex shrink-0 items-center gap-0.5 text-fg-secondary group-hover:text-teal">
-                              <span>详情</span>
-                              <ChevronRight className="h-3 w-3" />
-                            </span>
+                            </button>
+
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {!isVisitor ? (
+                                <AppPopover
+                                  side="top"
+                                  align="end"
+                                  title={`AUTO QUOTA // ${item.name}`}
+                                  className="w-[236px]"
+                                  trigger={
+                                    <button
+                                      type="button"
+                                      onClick={(e) => e.stopPropagation()}
+                                      className={cn(
+                                        'inline-flex cursor-pointer items-center gap-1 rounded-[2px] border px-1.5 py-[1px] text-[10px] font-semibold tabular-nums transition-colors',
+                                        quotaValue === 0
+                                          ? 'border-danger/60 bg-danger-soft text-danger'
+                                          : quotaValue !== null
+                                            ? 'border-amber/60 bg-amber-soft text-amber'
+                                            : 'border-subtle bg-panel text-fg-secondary hover:border-teal hover:text-teal',
+                                      )}
+                                    >
+                                      <SlidersHorizontal className="h-2.5 w-2.5" />
+                                      <span>
+                                        {quotaValue === 0
+                                          ? '禁补'
+                                          : quotaValue !== null
+                                            ? `限 ${quotaValue}`
+                                            : '补给配额'}
+                                      </span>
+                                    </button>
+                                  }
+                                >
+                                  <div className="space-y-2">
+                                    <p className="text-[10.5px] leading-snug text-fg-secondary">
+                                      限制同步储物仓自动往背包补给「{item.name}」的库存上限，防止低阶物料塞满背包。
+                                    </p>
+                                    <div className="grid grid-cols-3 gap-1">
+                                      {BACKPACK_QUOTA_PRESETS.map((preset) => (
+                                        <AppButton
+                                          key={preset.label}
+                                          size="xs"
+                                          active={quotaValue === preset.value}
+                                          onClick={() =>
+                                            setBackpackItemQuota(
+                                              item.id,
+                                              preset.value,
+                                            )
+                                          }
+                                          className="px-1 text-[10px] tabular-nums"
+                                        >
+                                          {preset.label}
+                                        </AppButton>
+                                      ))}
+                                    </div>
+                                  </div>
+                                </AppPopover>
+                              ) : null}
+
+                              <button
+                                type="button"
+                                onClick={() => setSelectedItemId(item.id)}
+                                className="inline-flex cursor-pointer items-center gap-0.5 text-fg-secondary hover:text-teal"
+                              >
+                                <span>详情</span>
+                                <ChevronRight className="h-3 w-3" />
+                              </button>
+                            </div>
                           </div>
-                        </button>
+                        </div>
                       );
                     })}
                   </div>

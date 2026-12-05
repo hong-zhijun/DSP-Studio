@@ -126,7 +126,9 @@ function PaletteUnitItem({
       </div>
 
       <div className="flex items-center justify-between border-t border-subtle pt-1.5 text-[12px] tabular-nums">
-        <span className="text-fg-muted">电力</span>
+        <span className="text-fg-muted">
+          电力{building.powerKw < 0 ? '（停工 5% 待机）' : ''}
+        </span>
         <span
           className={cn(
             'font-semibold',
@@ -140,6 +142,18 @@ function PaletteUnitItem({
           {formatPowerHint(building.powerKw)}
         </span>
       </div>
+      {building.stackKind !== 'none' ? (
+        <div className="flex items-center justify-between text-[11px] text-fg-muted">
+          <span>阵列扩建</span>
+          <span className="font-semibold text-sky">
+            {building.stackKind === 'vertical'
+              ? '支持垂直堆叠'
+              : building.stackKind === 'generator'
+                ? '支持发电/发射并联'
+                : '支持加工阵列并联'}
+          </span>
+        </div>
+      ) : null}
 
       <div className="space-y-1.5 border-t border-subtle pt-1.5">
         <div className="text-[12px] font-semibold text-fg-secondary">

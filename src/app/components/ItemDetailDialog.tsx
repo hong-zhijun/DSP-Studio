@@ -6,6 +6,8 @@ import {
   Layers,
   Lock,
   Pickaxe,
+  SlidersHorizontal,
+  Sparkles,
   Trash2,
   Zap,
 } from 'lucide-react';
@@ -14,6 +16,7 @@ import {
   AppButton,
   AppDialog,
   GameIcon,
+  KvRow,
   ModuleBox,
   StateTag,
   toast,
@@ -26,8 +29,13 @@ import {
   type BuildingId,
 } from '@/data/buildings';
 import {
+  BACKPACK_SLOT_LIMIT,
   ITEMS_BY_ID,
+  PROLIFERATOR_SPECS,
   SOLID_ORE_IDS,
+  calcSlotHeadroom,
+  isConstructionMaterial,
+  isMinableSolidVein,
   type ItemId,
 } from '@/data/items';
 import {
@@ -37,14 +45,37 @@ import {
   type RecipeFacility,
 } from '@/data/recipes';
 import {
-  getMiningBonusMultiplier,
+  getEffectiveMiningMultiplier,
   getRequiredTechForRecipe,
   getUnlockedRecipes,
 } from '@/data/techTree';
 import { cn } from '@/lib/cn';
 import { engineClient } from '@/services/engineClient';
-import { enqueueManualCraft } from '@/services/factoryActions';
-import { useAuthStore, useRuntimeStore } from '@/stores';
+import {
+  applyMaterialDelta,
+  enqueueManualCraft,
+  handMineResource,
+  setBackpackItemQuota,
+} from '@/services/factoryActions';
+import { useAuthStore, useGraphStore, useRuntimeStore } from '@/stores';
+
+const BACKPACK_QUOTA_PRESETS: ReadonlyArray<{
+  label: string;
+  value: number | null;
+}> = [
+  { label: '不限 (默认)', value: null },
+  { label: '禁补 (0)', value: 0 },
+  { label: '100', value: 100 },
+  { label: '200', value: 200 },
+  { label: '400', value: 400 },
+  { label: '800', value: 800 },
+];
+
+const PROLIFERATOR_ROMAN: Record<1 | 2 | 3, string> = {
+  1: 'I',
+  2: 'II',
+  3: 'III',
+};
 
 export interface ItemDetailDialogProps {
   itemId: ItemId | null;
@@ -77,9 +108,13 @@ export function ItemDetailDialog({
   onOpenCraftQueue,
 }: ItemDetailDialogProps) {
   const warehouse = useRuntimeStore((s) => s.global.warehouse);
+  const backpackQuotas = useRuntimeStore((s) => s.global.backpackQuotas);
+  const backpackSlotLimit = useRuntimeStore((s) => s.global.backpackSlotLimit);
   const craftQueue = useRuntimeStore((s) => s.global.craftQueue);
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
+  const infiniteTechLevels = useRuntimeStore((s) => s.global.infiniteTechLevels);
   const nodesById = useRuntimeStore((s) => s.nodesById);
+  const graphs = useGraphStore((s) => s.graphs);
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
   const confirm = useConfirm();
 
@@ -90,9 +125,23 @@ export function ItemDetailDialog({
     [unlockedTechIds],
   );
   const miningBonus = useMemo(
-    () => getMiningBonusMultiplier(unlockedTechIds),
-    [unlockedTechIds],
+    () => getEffectiveMiningMultiplier(unlockedTechIds, infiniteTechLevels),
+    [infiniteTechLevels, unlockedTechIds],
   );
+  const hasUnlockedSolidVein = useMemo(() => {
+    if (!itemId || !isMinableSolidVein(itemId)) return false;
+    for (const graph of Object.values(graphs)) {
+      if (
+        graph.nodes.some(
+          (n) =>
+            n.data.buildingId === 'ore_vein' && n.data.veinResource === itemId,
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }, [graphs, itemId]);
 
   const producedByRecipes = useMemo(() => {
     if (!itemId) return [];
@@ -153,8 +202,34 @@ export function ItemDetailDialog({
   if (!item || !itemId) return null;
 
   const totalStock = Math.floor(warehouse[item.id] ?? 0);
-  const isSolidOre = SOLID_ORE_IDS.includes(item.id);
+  const quotaValue =
+    typeof backpackQuotas?.[item.id] === 'number'
+      ? backpackQuotas[item.id]!
+      : null;
+  const isSolidVein = isMinableSolidVein(item.id);
+  const proliferatorSpec = item.proliferatorTier
+    ? PROLIFERATOR_SPECS[item.proliferatorTier]
+    : null;
   const handRecipe = getHandCraftRecipeForItem(item.id);
+
+  const handleHandMine = () => {
+    if (isVisitor || !hasUnlockedSolidVein) return;
+    if (SOLID_ORE_IDS.includes(item.id)) {
+      handMineResource(item.id, 5);
+      return;
+    }
+    const slotLimit = backpackSlotLimit || BACKPACK_SLOT_LIMIT;
+    const headroom = Math.floor(calcSlotHeadroom(warehouse, item.id, slotLimit));
+    const gain = Math.min(5, headroom);
+    if (gain <= 0) {
+      toast.warning('背包格位已满', {
+        description: `背包上限 ${slotLimit} 格，请先将多余材料存入储物仓或消耗库存。`,
+      });
+      return;
+    }
+    applyMaterialDelta({ [item.id]: gain });
+    toast.success(`已手动采集天然 ${item.name} +${gain}`);
+  };
   const handRecipeUnlocked = handRecipe
     ? unlockedRecipes.has(handRecipe.id)
     : false;
@@ -274,8 +349,18 @@ export function ItemDetailDialog({
                 <span className="rounded-[2px] border border-subtle bg-base px-1.5 py-[1px] text-[10.5px] font-semibold text-fg-secondary">
                   {item.shortCode}
                 </span>
-                {item.isBuildingMaterial ? (
+                {isConstructionMaterial(item.id) ? (
                   <StateTag tone="teal">工程建材</StateTag>
+                ) : null}
+                {proliferatorSpec ? (
+                  <StateTag tone="purple">
+                    增产剂 Mk.{PROLIFERATOR_ROMAN[proliferatorSpec.tier]}
+                  </StateTag>
+                ) : null}
+                {quotaValue === 0 ? (
+                  <StateTag tone="red">禁补</StateTag>
+                ) : quotaValue !== null ? (
+                  <StateTag tone="orange">配额 {quotaValue}</StateTag>
                 ) : null}
                 <StateTag tone={item.state === 'fluid' ? 'blue' : 'muted'}>
                   {item.state === 'fluid' ? '流体' : '固体'}
@@ -298,7 +383,7 @@ export function ItemDetailDialog({
                 <div className="inline-flex items-center gap-1 text-[12px] text-amber tabular-nums">
                   <Flame className="h-3.5 w-3.5" />
                   <span>
-                    火力发电厂燃料：消耗 {item.fuelBurnRatePerMin}/m → 输出 +2.16 MW
+                    火力发电厂燃料：燃烧速率 {item.fuelBurnRatePerMin}/m → 输出 +2.16 MW（接入增产喷涂最高 +25% 发电效能）
                   </span>
                 </div>
               ) : item.id === 'deuteron_fuel_rod' ? (
@@ -336,6 +421,105 @@ export function ItemDetailDialog({
             </div>
           </div>
         </div>
+
+        {/* Per-Item Auto-Resupply Quota Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-subtle border-l-2 border-l-sky bg-header px-3 py-2">
+          <div className="flex items-center gap-2 text-[12px]">
+            <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-sky" />
+            <span className="font-semibold text-fg-primary">
+              RESUPPLY QUOTA // 自动补给配额
+            </span>
+            <StateTag
+              tone={
+                quotaValue === 0
+                  ? 'red'
+                  : quotaValue !== null
+                    ? 'orange'
+                    : 'muted'
+              }
+            >
+              {quotaValue === 0
+                ? '禁补 (0)'
+                : quotaValue !== null
+                  ? `上限 ${quotaValue}`
+                  : '不限 (默认)'}
+            </StateTag>
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            {BACKPACK_QUOTA_PRESETS.map((preset) => (
+              <AppButton
+                key={preset.label}
+                size="xs"
+                active={quotaValue === preset.value}
+                disabled={isVisitor}
+                onClick={() => setBackpackItemQuota(item.id, preset.value)}
+                className="tabular-nums"
+              >
+                {preset.label}
+              </AppButton>
+            ))}
+          </div>
+        </div>
+
+        {/* Proliferator Specification Card */}
+        {proliferatorSpec ? (
+          <ModuleBox
+            title={`PROLIFERATOR // 增产剂 Mk.${PROLIFERATOR_ROMAN[proliferatorSpec.tier]} 规格`}
+            status={<Sparkles className="h-3.5 w-3.5 text-quantum" />}
+          >
+            <div className="grid grid-cols-2 gap-x-4 gap-y-1">
+              <KvRow
+                label="基础喷涂次数"
+                value={`${proliferatorSpec.baseCharges} 次/瓶（自喷涂最高 ${Math.round(proliferatorSpec.baseCharges * 1.25)} 次）`}
+                tone="blue"
+              />
+              <KvRow
+                label="额外产出加成"
+                value={`+${(proliferatorSpec.extraBonus * 100).toFixed(1).replace(/\.0$/, '')}%`}
+                tone="teal"
+              />
+              <KvRow
+                label="生产加速加成"
+                value={`+${Math.round(proliferatorSpec.speedBonus * 100)}%`}
+                tone="orange"
+              />
+              <KvRow
+                label="功耗增幅"
+                value={`+${Math.round((proliferatorSpec.powerMultiplier - 1) * 100)}% (${proliferatorSpec.powerMultiplier.toFixed(2)}×)`}
+                tone="red"
+              />
+            </div>
+            <p className="mt-1.5 rounded-[2px] border border-subtle bg-panel px-2 py-1 text-[11px] text-fg-secondary">
+              接入 [SPR] 喷涂机 [in-1] 药口即可为经过主路的货物喷涂增产点数；将增产剂自身先经过喷涂机可获得最高 +25% 喷涂次数扩容。
+            </p>
+          </ModuleBox>
+        ) : null}
+
+        {/* Natural Solid Vein Direct Hand-Mining Card (unlocked planets) */}
+        {hasUnlockedSolidVein ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-teal/50 border-l-2 border-l-teal bg-teal-soft px-3 py-2">
+            <div className="flex items-center gap-2 text-[12px]">
+              <Pickaxe className="h-4 w-4 shrink-0 text-teal" />
+              <div>
+                <div className="font-semibold text-teal">
+                  已解锁星球存在天然「{item.name}」矿脉
+                </div>
+                <div className="text-[11px] text-fg-secondary">
+                  可直接手动采集进入背包，或在画布矿脉处部署采矿机自动化开采。
+                </div>
+              </div>
+            </div>
+            <AppButton
+              size="sm"
+              variant="primary"
+              disabled={isVisitor}
+              onClick={handleHandMine}
+            >
+              <Pickaxe className="h-3.5 w-3.5" />
+              <span>手动采集 +5</span>
+            </AppButton>
+          </div>
+        ) : null}
 
         {/* Backpack Discard / Destroy Action Bar */}
         {totalStock > 0 && !isVisitor ? (
@@ -505,11 +689,11 @@ export function ItemDetailDialog({
                 </div>
               )}
             </div>
-          ) : isSolidOre ? (
+          ) : isSolidVein ? (
             <div className="flex items-center gap-2 rounded-[3px] border border-subtle bg-panel px-2.5 py-2 text-[12.5px] text-fg-secondary">
               <Pickaxe className="h-4 w-4 shrink-0 text-teal" />
               <span>
-                天然原矿无需合成：可在画布对应矿脉节点上直接点击{' '}
+                天然原矿无需合成：可在画布对应矿脉节点（或上方按钮）点击{' '}
                 <strong className="text-teal">[手采 +5]</strong>，或连接采矿机自动化采集。
               </span>
             </div>
@@ -526,8 +710,8 @@ export function ItemDetailDialog({
           status={<Cpu className="h-3.5 w-3.5 text-sky" />}
         >
           <div className="space-y-2">
-            {item.category === 'raw' ? (
-              isSolidOre ? (
+            {item.category === 'raw' || item.id === 'organic_crystal' ? (
+              isSolidVein ? (
                 <>
                   <div className="flex items-center gap-2.5 rounded-[3px] border border-subtle bg-panel px-3 py-2 text-[12.5px]">
                     <GameIcon
@@ -540,14 +724,15 @@ export function ItemDetailDialog({
                     />
                     <div className="min-w-0 flex-1">
                       <div className="font-bold text-fg-primary">
-                        [MIN] 采矿机 Mk.I · 自动开采
+                        [MIN] 采矿机 Mk.I · 天然矿脉开采
+                        {item.id === 'organic_crystal' ? ' ([05] 熔岩硫酸星)' : ''}
                       </div>
                       <div className="text-[12px] text-fg-secondary tabular-nums">
                         连接画布上的「{item.name}」矿脉，产出{' '}
                         <strong className="text-teal">
                           {(180 * miningBonus).toFixed(0)}/m
                         </strong>
-                        ；也可直接在矿脉节点上点击 [手采 +5]。
+                        ；也可直接手动采集 [手采 +5]。
                       </div>
                     </div>
                   </div>
@@ -621,6 +806,31 @@ export function ItemDetailDialog({
                   </div>
                 </div>
               )
+            ) : null}
+
+            {item.id === 'sulfuric_acid' ? (
+              <div className="flex items-center gap-2.5 rounded-[3px] border border-amber/50 border-l-2 border-l-amber bg-panel px-3 py-2 text-[12.5px]">
+                <GameIcon
+                  kind="building"
+                  id="water_pump"
+                  size={26}
+                  alt="抽水站"
+                  fallbackCode="PMP"
+                  fallbackTone="blue"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="font-bold text-fg-primary">
+                    [PMP] 抽水站 · [05] 熔岩硫酸星直抽硫酸海洋
+                  </div>
+                  <div className="text-[12px] text-fg-secondary tabular-nums">
+                    解锁 [05] 熔岩硫酸星后，将抽水站接入天然硫酸海洋点即可免化工直接抽取{' '}
+                    <strong className="text-amber">
+                      硫酸 {(50 * miningBonus).toFixed(1)}/m
+                    </strong>
+                    。
+                  </div>
+                </div>
+              </div>
             ) : null}
 
             {/* Special V2 Acquisition Cards: Deuterium, Hydrogen (Orbital Collector), Accumulator Full */}
@@ -879,6 +1089,8 @@ export function ItemDetailDialog({
         {usedInRecipes.length > 0 ||
         usedInBuildings.length > 0 ||
         usedInBelts.length > 0 ||
+        Boolean(proliferatorSpec) ||
+        item.id === 'space_warper' ||
         item.id === 'antimatter_fuel_rod' ||
         item.id === 'graviton_lens' ? (
           <ModuleBox
@@ -886,6 +1098,54 @@ export function ItemDetailDialog({
             status={<Layers className="h-3.5 w-3.5 text-teal" />}
           >
             <div className="space-y-2.5">
+              {proliferatorSpec ? (
+                <div className="flex items-center gap-2.5 rounded-[3px] border border-amber/50 border-l-2 border-l-amber bg-panel px-3 py-2 text-[12.5px] tabular-nums">
+                  <GameIcon
+                    kind="building"
+                    id="spray_coater"
+                    size={26}
+                    alt="喷涂机"
+                    fallbackCode="SPR"
+                    fallbackTone="orange"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-bold text-fg-primary">
+                      喷涂增产用途：[SPR] 喷涂机（基准 {proliferatorSpec.baseCharges} 次/瓶）
+                    </div>
+                    <div className="text-[12px] text-fg-secondary">
+                      送入喷涂机 [in-1] 为主路物料喷涂增产点数：提供{' '}
+                      <strong className="text-teal">
+                        +{(proliferatorSpec.extraBonus * 100).toFixed(1).replace(/\.0$/, '')}% 额外产出
+                      </strong>{' '}
+                      或{' '}
+                      <strong className="text-amber">
+                        +{Math.round(proliferatorSpec.speedBonus * 100)}% 生产加速
+                      </strong>
+                      （功耗 {proliferatorSpec.powerMultiplier.toFixed(2)}×）。
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+              {item.id === 'space_warper' ? (
+                <div className="flex items-center gap-2.5 rounded-[3px] border border-quantum/50 border-l-2 border-l-quantum bg-panel px-3 py-2 text-[12.5px] tabular-nums">
+                  <GameIcon
+                    kind="building"
+                    id="interstellar_logistics_station"
+                    size={26}
+                    alt="星际物流站"
+                    fallbackCode="ILS"
+                    fallbackTone="purple"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-bold text-fg-primary">
+                      跨恒星系远航消耗：[ILS] 星际物流站（2 枚/航次）
+                    </div>
+                    <div className="text-[12px] text-fg-secondary">
+                      装填入星际物流站翘曲器机库（上限 200 枚）：往返外星系 [05] 熔岩硫酸星 / [06] 蓝巨星极磁伴星每船消耗 2 枚；母星系内免消耗。
+                    </div>
+                  </div>
+                </div>
+              ) : null}
               {item.id === 'antimatter_fuel_rod' ? (
                 <div className="flex items-center gap-2.5 rounded-[3px] border border-danger/50 border-l-2 border-l-danger bg-panel px-3 py-2 text-[12.5px] tabular-nums">
                   <GameIcon
