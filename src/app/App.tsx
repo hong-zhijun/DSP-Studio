@@ -13,6 +13,7 @@ import { AuthPage } from './components/AuthPage';
 import { CanvasStage } from './components/CanvasStage';
 import { LeftPaletteSidebar } from './components/LeftPaletteSidebar';
 import { NeighborsDrawer } from './components/NeighborsDrawer';
+import { PlanetSelectorDialog } from './components/PlanetSelectorDialog';
 import { RightTelemetrySidebar } from './components/RightTelemetrySidebar';
 import { StorageDialog } from './components/StorageDialog';
 import { TechTreeDialog } from './components/TechTreeDialog';
@@ -26,6 +27,7 @@ function WorkbenchShell() {
   const leftSidebarOpen = usePreferencesStore((s) => s.leftSidebarOpen);
   const rightSidebarOpen = usePreferencesStore((s) => s.rightSidebarOpen);
 
+  const [planetSelectorOpen, setPlanetSelectorOpen] = useState(false);
   const [storageOpen, setStorageOpen] = useState(false);
   const [telemetryOpen, setTelemetryOpen] = useState(false);
   const [techTreeOpen, setTechTreeOpen] = useState(false);
@@ -79,6 +81,7 @@ function WorkbenchShell() {
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden select-none bg-base text-fg-primary">
       <Topbar
+        onOpenPlanetSelector={() => setPlanetSelectorOpen(true)}
         onOpenStorage={() => setStorageOpen(true)}
         onOpenTelemetry={() => setTelemetryOpen(true)}
         onOpenTechTree={() => setTechTreeOpen(true)}
@@ -93,6 +96,11 @@ function WorkbenchShell() {
         {rightSidebarOpen ? <RightTelemetrySidebar /> : null}
       </main>
 
+      <PlanetSelectorDialog
+        open={planetSelectorOpen}
+        onOpenChange={setPlanetSelectorOpen}
+        onOpenTechTree={() => setTechTreeOpen(true)}
+      />
       <StorageDialog open={storageOpen} onOpenChange={setStorageOpen} />
       <TelemetryDrawer open={telemetryOpen} onOpenChange={setTelemetryOpen} />
       <TechTreeDialog open={techTreeOpen} onOpenChange={setTechTreeOpen} />

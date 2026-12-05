@@ -1,11 +1,12 @@
 import {
   Activity,
+  ChevronDown,
   Cloud,
   Database,
+  Eraser,
   Eye,
   FlaskConical,
   Globe,
-  Lock,
   LogOut,
   Moon,
   MoreHorizontal,
@@ -17,7 +18,6 @@ import {
   Trophy,
   Undo2,
   User,
-  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -33,7 +33,7 @@ import {
 } from '@/components/ui';
 import {
   SOLAR_SYSTEM_PLANETS,
-  type SolarSystemPlanetTemplate,
+  getPlanetIconId,
 } from '@/data/starterPlanet';
 import {
   MAX_RESEARCH_QUEUE,
@@ -48,12 +48,11 @@ import {
   isVictoryUnlocked,
   type TechId,
 } from '@/data/techTree';
-import type { PlanetKind, StarSystemId } from '@/types';
 import { cn } from '@/lib/cn';
 import {
   clearBoardWithRefund,
-  demolishBoardWithRefund,
   flushCloudSaveBeforeLogout,
+  forceClearLocalCacheAndReload,
   resetWorkspaceToStarterPlanet,
   returnToOwnPlanet,
   syncSaveToCloudNow,
@@ -64,8 +63,10 @@ import {
   usePreferencesStore,
   useRuntimeStore,
 } from '@/stores';
+import { getPlanetKindLabel, getStarSystemMeta } from './PlanetSelectorDialog';
 
 export interface TopbarProps {
+  onOpenPlanetSelector: () => void;
   onOpenStorage: () => void;
   onOpenTelemetry: () => void;
   onOpenTechTree: () => void;
@@ -74,60 +75,12 @@ export interface TopbarProps {
 
 const REGULAR_TECH_COUNT = TECH_TREE_LIST.filter((t) => !t.isInfinite).length;
 
-const PLANET_UNLOCK_TECH_BY_SLOT: Partial<
-  Record<SolarSystemPlanetTemplate['slot'], { techId: TechId; shortLabel: string }>
-> = {
-  2: { techId: 'planetary_exploration_1', shortLabel: 'T16 行星际探索 I · 荒漠星' },
-  3: { techId: 'interstellar_logistics', shortLabel: 'T22 星际物流与极寒珍奇星' },
-  4: { techId: 'gas_giant_harvest', shortLabel: 'T26 气态巨星轨道采集' },
-  5: { techId: 'space_warper_systems', shortLabel: 'T33 空间翘曲与熔岩硫酸星系' },
-  6: { techId: 'deep_space_expedition', shortLabel: 'T36 蓝巨星深空远征与单极磁学' },
-};
-
-function getStarSystemBadge(starSystem?: StarSystemId): {
-  short: string;
-  detail: string;
-  toneClass: string;
-} | null {
-  if (starSystem === 'volcanic') {
-    return {
-      short: '✦ 熔岩系',
-      detail: '✦ 熔岩系 · 需翘曲器远航',
-      toneClass: 'text-amber',
-    };
-  }
-  if (starSystem === 'blue_giant') {
-    return {
-      short: '✦ 蓝巨星系',
-      detail: '✦ 蓝巨星系 · 需翘曲器远航 · 2.4× 戴森球光度锚点',
-      toneClass: 'text-sky',
-    };
-  }
-  return null;
-}
-
-function getPlanetKindLabel(kind?: PlanetKind): string {
-  switch (kind) {
-    case 'lava_acid':
-      return '熔岩硫酸星';
-    case 'blue_giant_moon':
-      return '蓝巨星极磁伴星';
-    case 'gas_giant':
-      return '气态巨星';
-    case 'desert':
-      return '荒漠行星';
-    case 'ice_giant_moon':
-      return '极寒伴星';
-    default:
-      return '类地行星';
-  }
-}
-
 function formatMw(kw: number): string {
   return (kw / 1000).toFixed(2);
 }
 
 export function Topbar({
+  onOpenPlanetSelector,
   onOpenStorage,
   onOpenTelemetry,
   onOpenTechTree,
@@ -149,7 +102,6 @@ export function Topbar({
 
   const boards = useGraphStore((s) => s.boards);
   const activeBoardId = useGraphStore((s) => s.activeBoardId);
-  const setActiveBoard = useGraphStore((s) => s.setActiveBoard);
 
   const workerConnected = useRuntimeStore((s) => s.workerConnected);
   const tickRateHz = useRuntimeStore((s) => s.tickRateHz);
@@ -157,12 +109,31 @@ export function Topbar({
 
   const isVisitor = visitorMode.active;
   const maxUnlockedSlot = getMaxUnlockedPlanetSlot(global.unlockedTechIds);
+  const unlockedPlanetCount = SOLAR_SYSTEM_PLANETS.filter(
+    (p) => p.slot <= maxUnlockedSlot,
+  ).length;
 
-  const legacyCustomBoards = boards.filter(
-    (b) =>
-      !SOLAR_SYSTEM_PLANETS.some(
-        (p) => p.id === b.id || b.planetSlot === p.slot,
-      ),
+  const activeBoard =
+    boards.find((b) => b.id === activeBoardId) ?? boards[0] ?? null;
+  const activeTemplate = activeBoard
+    ? SOLAR_SYSTEM_PLANETS.find(
+        (p) => p.id === activeBoard.id || p.slot === activeBoard.planetSlot,
+      )
+    : SOLAR_SYSTEM_PLANETS[0];
+  const activePlanetIconId = getPlanetIconId(activeBoard ?? activeTemplate);
+  const activePlanetCode = activeBoard?.code ?? activeTemplate?.code ?? '01';
+  const activePlanetName =
+    activeBoard?.name ?? activeTemplate?.name ?? '地中海母星';
+  const activePlanetSolarPct = Math.round(
+    (activeBoard?.solarMultiplier ?? activeTemplate?.solarMultiplier ?? 1) *
+      100,
+  );
+  const activePlanetKindLabel = getPlanetKindLabel(
+    activeBoard?.planetKind ?? activeTemplate?.planetKind,
+    activeBoard?.planetSlot ?? activeTemplate?.slot ?? activeBoard?.id,
+  );
+  const activeStarMeta = getStarSystemMeta(
+    activeBoard?.starSystem ?? activeTemplate?.starSystem,
   );
 
   const powerSatPct = Math.round(global.powerSatisfaction * 100);
@@ -280,51 +251,17 @@ export function Topbar({
     </div>
   );
 
-  const handleSelectSolarPlanet = (planet: SolarSystemPlanetTemplate) => {
-    if (planet.slot > maxUnlockedSlot) {
-      const hint = PLANET_UNLOCK_TECH_BY_SLOT[planet.slot];
-      toast.info(`尚未解锁 [${planet.code}] ${planet.name}`, {
-        description: hint
-          ? `请先在科技树中完成研究：${hint.shortLabel}`
-          : '请先完成对应行星探索科技。',
-      });
-      return;
-    }
-
-    const graphState = useGraphStore.getState();
-    const existing = graphState.boards.find(
-      (b) => b.id === planet.id || b.planetSlot === planet.slot,
-    );
-
-    if (existing && graphState.graphs[existing.id]) {
-      setActiveBoard(existing.id);
-      return;
-    }
-
-    useGraphStore.getState().syncUnlockedPlanets(global.unlockedTechIds);
-    const refreshed = useGraphStore.getState();
-    const targetBoard =
-      refreshed.boards.find(
-        (b) => b.id === planet.id || b.planetSlot === planet.slot,
-      ) ?? existing;
-
-    if (targetBoard) {
-      setActiveBoard(targetBoard.id);
-    }
-  };
-
-  const handleCloseLegacyBoard = async (boardId: string, boardName: string) => {
-    if (isVisitor) return;
+  const handleForceClearCache = async () => {
     const ok = await confirm({
-      title: 'CLOSE BOARD',
-      subtitle: '删除旧版扩展画布',
+      title: 'PURGE LOCAL CACHE',
+      subtitle: '强制清空本机全部缓存并刷新',
       tone: 'danger',
-      confirmText: '确认删除',
-      message: `确定移除历史扩展画布 "${boardName}" 及其内部所有节点和连线吗？`,
+      confirmText: '立即清空并刷新',
+      message:
+        '将彻底清除本机 IndexedDB（全账号及旧版本快照）、localStorage、sessionStorage 与浏览器缓存，并禁止退出自动回写旧状态，随后强制刷新页面以拉取服务端最新数据。',
     });
-    if (ok && demolishBoardWithRefund(boardId)) {
-      toast.warning('已移除扩展画布', { description: boardName });
-    }
+    if (!ok) return;
+    await forceClearLocalCacheAndReload();
   };
 
   const moreMenuItems: AppMenuEntry[] = [
@@ -355,6 +292,15 @@ export function Topbar({
       icon: <Database className="h-3.5 w-3.5" />,
       shortcut: 'Ctrl+S',
       onSelect: onOpenStorage,
+    },
+    {
+      id: 'm-purge-cache',
+      label: '强制清空本地缓存并刷新',
+      icon: <Eraser className="h-3.5 w-3.5 text-danger" />,
+      danger: true,
+      onSelect: () => {
+        void handleForceClearCache();
+      },
     },
     ...(!isVisitor
       ? ([
@@ -487,210 +433,69 @@ export function Topbar({
           </IconButton>
         </div>
 
-        {/* Center Zone: 6-Planet Cross-Star-System Switcher */}
-        <nav
-          aria-label="跨恒星系行星切换栏"
-          className="flex min-w-0 max-w-[42%] items-center gap-1 overflow-x-auto rounded-[4px] border border-subtle bg-base p-[3px]"
-        >
-          {isVisitor ? (
-            boards.map((board) => {
-              const isActive = board.id === activeBoardId;
-              const starBadge = getStarSystemBadge(board.starSystem);
-              const solarPct = Math.round((board.solarMultiplier ?? 1) * 100);
-              const visitorTip = (
-                <div className="space-y-0.5 text-[11px] tabular-nums">
-                  <div className="font-semibold text-fg-primary">
-                    [{board.code}] {board.name} · {getPlanetKindLabel(board.planetKind)}
-                  </div>
-                  <div className="text-fg-secondary">光照系数 {solarPct}%</div>
-                  {starBadge ? (
-                    <div className={cn('font-semibold', starBadge.toneClass)}>
-                      {starBadge.detail}
-                    </div>
-                  ) : null}
+        {/* Center Zone: Single Planet Selector Trigger Button */}
+        <nav aria-label="当前行星与切换入口" className="flex min-w-0 items-center">
+          <AppTooltip
+            side="bottom"
+            content={
+              <div className="space-y-0.5 text-[11px] tabular-nums">
+                <div className="flex items-center justify-between gap-3 font-semibold text-fg-primary">
+                  <span>
+                    [{activePlanetCode}] {activePlanetName} · {activePlanetKindLabel}
+                  </span>
+                  <span className="text-amber">光照 {activePlanetSolarPct}%</span>
                 </div>
-              );
-              return (
-                <AppTooltip key={board.id} content={visitorTip} side="bottom">
-                  <button
-                    type="button"
-                    onClick={() => setActiveBoard(board.id)}
-                    className={cn(
-                      'inline-flex shrink-0 max-w-[164px] cursor-pointer items-center gap-1 truncate rounded-[3px] border px-2 py-[2px] text-[12px] transition-colors',
-                      isActive
-                        ? 'border-strong bg-cell font-semibold text-teal'
-                        : 'border-transparent text-fg-secondary hover:bg-hover hover:text-fg-primary',
-                    )}
-                  >
-                    {starBadge ? (
-                      <span className={cn('shrink-0 text-[10px] font-bold', starBadge.toneClass)}>
-                        ✦
-                      </span>
-                    ) : null}
-                    <span className="truncate">
-                      [{board.code}] {board.name}
-                    </span>
-                  </button>
-                </AppTooltip>
-              );
-            })
-          ) : (
-            <>
-              {SOLAR_SYSTEM_PLANETS.map((planet) => {
-                const matchedBoard = boards.find(
-                  (b) => b.id === planet.id || b.planetSlot === planet.slot,
-                );
-                const isUnlocked = planet.slot <= maxUnlockedSlot;
-                const isActive =
-                  isUnlocked &&
-                  (activeBoardId === planet.id ||
-                    (matchedBoard !== undefined && activeBoardId === matchedBoard.id));
-                const starBadge = getStarSystemBadge(
-                  matchedBoard?.starSystem ?? planet.starSystem,
-                );
-
-                if (!isUnlocked) {
-                  const unlockInfo = PLANET_UNLOCK_TECH_BY_SLOT[planet.slot];
-                  const unlockTech = unlockInfo
-                    ? TECH_BY_ID[unlockInfo.techId]
-                    : undefined;
-                  const tooltipBody = (
-                    <div className="space-y-0.5 text-[11px] tabular-nums">
-                      <div className="font-semibold text-fg-primary">
-                        未解锁 · [{planet.code}] {planet.name} ({getPlanetKindLabel(planet.planetKind)})
-                      </div>
-                      <div className="text-amber">
-                        需研究 {unlockInfo ? unlockInfo.shortLabel : '对应行星探索科技'}
-                        {unlockTech ? `（${unlockTech.name}）` : ''}
-                      </div>
-                      {starBadge ? (
-                        <div className={cn('font-semibold', starBadge.toneClass)}>
-                          {starBadge.detail}
-                        </div>
-                      ) : null}
-                      <div className="text-fg-muted">
-                        光照 {Math.round(planet.solarMultiplier * 100)}%
-                      </div>
-                    </div>
-                  );
-
-                  return (
-                    <AppTooltip key={planet.id} content={tooltipBody} side="bottom">
-                      <button
-                        type="button"
-                        aria-disabled="true"
-                        onClick={() => handleSelectSolarPlanet(planet)}
-                        className="inline-flex shrink-0 cursor-not-allowed items-center gap-1 rounded-[3px] border border-transparent px-2 py-[2px] text-[12px] text-fg-muted opacity-60 transition-colors hover:bg-hover/50"
-                      >
-                        <Lock className="h-3 w-3 shrink-0 text-fg-muted" />
-                        {starBadge ? (
-                          <span className={cn('shrink-0 text-[10px]', starBadge.toneClass)}>
-                            ✦
-                          </span>
-                        ) : null}
-                        <span className="max-w-[116px] truncate">
-                          [{planet.code}] {planet.name}
-                        </span>
-                      </button>
-                    </AppTooltip>
-                  );
+                <div className={cn('font-medium', activeStarMeta.toneClass)}>
+                  {activeStarMeta.short} · {activeStarMeta.detail}
+                </div>
+                <div className="text-fg-muted">
+                  {isVisitor
+                    ? `点击打开星图切换观摩行星 (${boards.length} 颗)`
+                    : `点击打开星图选择行星（已解锁 ${unlockedPlanetCount}/${SOLAR_SYSTEM_PLANETS.length}）`}
+                </div>
+              </div>
+            }
+          >
+            <button
+              type="button"
+              onClick={onOpenPlanetSelector}
+              aria-label="打开星图切换行星"
+              className="group inline-flex max-w-[300px] cursor-pointer items-center gap-2 rounded-[3px] border border-strong bg-cell px-2 py-[3px] text-[12px] text-fg-primary transition-colors hover:border-teal hover:bg-hover"
+            >
+              <GameIcon
+                kind="planet"
+                id={activePlanetIconId}
+                size={20}
+                alt={activePlanetName}
+                fallbackCode={activePlanetCode}
+                fallbackTone={
+                  activeStarMeta.isCrossSystem ? activeStarMeta.tone : 'teal'
                 }
-
-                const unlockedTooltip = (
-                  <div className="space-y-0.5 text-[11px] tabular-nums">
-                    <div className="flex items-center justify-between gap-2 font-semibold text-fg-primary">
-                      <span>
-                        [{planet.code}] {planet.name}
-                      </span>
-                      <span className="text-amber">
-                        光照 {Math.round(planet.solarMultiplier * 100)}%
-                      </span>
-                    </div>
-                    <div className="text-fg-secondary">{planet.description}</div>
-                    {starBadge ? (
-                      <div className={cn('font-semibold', starBadge.toneClass)}>
-                        {starBadge.detail}
-                      </div>
-                    ) : (
-                      <div className="text-fg-muted">
-                        母星系内航线 · 星际运输船免消耗翘曲器
-                      </div>
-                    )}
-                  </div>
-                );
-
-                return (
-                  <AppTooltip
-                    key={planet.id}
-                    content={unlockedTooltip}
-                    side="bottom"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => handleSelectSolarPlanet(planet)}
-                      className={cn(
-                        'inline-flex shrink-0 max-w-[168px] cursor-pointer items-center gap-1 truncate rounded-[3px] border px-2 py-[2px] text-[12px] transition-colors',
-                        isActive
-                          ? 'border-strong bg-cell font-semibold text-teal'
-                          : 'border-transparent text-fg-secondary hover:bg-hover hover:text-fg-primary',
-                      )}
-                    >
-                      {starBadge ? (
-                        <span
-                          className={cn(
-                            'shrink-0 rounded-[2px] px-1 text-[9.5px] font-bold',
-                            starBadge.toneClass,
-                            planet.starSystem === 'blue_giant'
-                              ? 'bg-sky-soft'
-                              : 'bg-amber-soft',
-                          )}
-                        >
-                          {starBadge.short}
-                        </span>
-                      ) : null}
-                      <span className="truncate">
-                        [{planet.code}] {planet.name}
-                      </span>
-                    </button>
-                  </AppTooltip>
-                );
-              })}
-
-              {legacyCustomBoards.map((board) => {
-                const isActive = board.id === activeBoardId;
-                return (
-                  <div
-                    key={board.id}
-                    className={cn(
-                      'group flex shrink-0 items-center gap-1 rounded-[3px] border px-2 py-[2px] text-[12px] transition-colors',
-                      isActive
-                        ? 'border-strong bg-cell font-semibold text-teal'
-                        : 'border-transparent text-fg-secondary hover:bg-hover hover:text-fg-primary',
-                    )}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setActiveBoard(board.id)}
-                      className="max-w-[128px] cursor-pointer truncate"
-                    >
-                      [{board.code}] {board.name}
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`移除旧版扩展画布 ${board.name}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleCloseLegacyBoard(board.id, board.name);
-                      }}
-                      className="cursor-pointer rounded-[2px] p-0.5 text-fg-muted opacity-60 hover:bg-danger-soft hover:text-danger hover:opacity-100"
-                    >
-                      <X className="h-2.5 w-2.5" />
-                    </button>
-                  </div>
-                );
-              })}
-            </>
-          )}
+              />
+              {activeStarMeta.isCrossSystem ? (
+                <span
+                  className={cn(
+                    'hidden shrink-0 rounded-[2px] px-1 text-[9.5px] font-bold sm:inline-flex',
+                    activeStarMeta.toneClass,
+                    activeStarMeta.tone === 'blue'
+                      ? 'bg-sky-soft'
+                      : 'bg-amber-soft',
+                  )}
+                >
+                  {activeStarMeta.short}
+                </span>
+              ) : null}
+              <span className="min-w-0 truncate font-semibold text-teal">
+                [{activePlanetCode}] {activePlanetName}
+              </span>
+              <span className="shrink-0 rounded-[2px] border border-subtle bg-base px-1 py-[0.5px] text-[10px] font-semibold text-fg-secondary tabular-nums">
+                {isVisitor
+                  ? `${boards.length} 星`
+                  : `${unlockedPlanetCount}/${SOLAR_SYSTEM_PLANETS.length}`}
+              </span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-fg-muted transition-colors group-hover:text-teal" />
+            </button>
+          </AppTooltip>
         </nav>
 
         {/* Right Zone: Power Grid + 6-Color Matrix Rates + Victory Badge + Tech Tree + Neighbors + Cloud + Theme */}
@@ -918,6 +723,15 @@ export function Topbar({
             aria-label="打开存档管理"
           >
             <Database className="h-3.5 w-3.5" />
+          </IconButton>
+
+          <IconButton
+            size="xs"
+            tooltip="强制清空本地缓存并刷新（清除 IndexedDB / localStorage，不回写旧状态）"
+            onClick={() => void handleForceClearCache()}
+            aria-label="强制清空本地缓存"
+          >
+            <Eraser className="h-3.5 w-3.5 text-danger" />
           </IconButton>
 
           <AppDropdownMenu

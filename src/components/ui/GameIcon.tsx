@@ -3,7 +3,7 @@ import { cn } from '@/lib/cn';
 import type { SemanticTone } from '@/types';
 
 export interface GameIconProps {
-  kind: 'item' | 'building';
+  kind: 'item' | 'building' | 'planet';
   id: string;
   size?: number;
   alt?: string;
@@ -44,7 +44,9 @@ export function GameIcon({
   const src =
     kind === 'item'
       ? `/icons/items/${id}.png`
-      : `/icons/buildings/${id}.png`;
+      : kind === 'building'
+        ? `/icons/buildings/${id}.png`
+        : `/icons/planets/${id}.png`;
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {

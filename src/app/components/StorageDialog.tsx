@@ -1,4 +1,4 @@
-import { Cloud, Download, HardDrive, RotateCcw, Upload } from 'lucide-react';
+import { Cloud, Download, Eraser, HardDrive, RotateCcw, Upload } from 'lucide-react';
 import { useRef, useState, type ChangeEvent } from 'react';
 import {
   AppButton,
@@ -12,6 +12,7 @@ import {
 import { TECH_TREE_LIST } from '@/data/techTree';
 import {
   exportWorkspaceJsonNow,
+  forceClearLocalCacheAndReload,
   rehydrateWorkspaceFromSave,
   resetWorkspaceToStarterPlanet,
   saveWorkspaceLocallyNow,
@@ -161,6 +162,21 @@ export function StorageDialog({ open, onOpenChange }: StorageDialogProps) {
     onOpenChange(false);
   };
 
+  const handleForceClearCache = async () => {
+    const ok = await confirm({
+      title: 'PURGE LOCAL CACHE',
+      subtitle: '强制清空本机全部缓存并刷新',
+      tone: 'danger',
+      confirmText: '立即清空并刷新',
+      message:
+        '将彻底清除本机 IndexedDB（全账号及旧版本快照）、localStorage、sessionStorage 与浏览器缓存，并禁止退出自动回写旧状态，随后强制刷新页面以拉取服务端最新数据。',
+    });
+    if (!ok) return;
+
+    setBusy(true);
+    await forceClearLocalCacheAndReload();
+  };
+
   return (
     <AppDialog
       open={open}
@@ -233,7 +249,17 @@ export function StorageDialog({ open, onOpenChange }: StorageDialogProps) {
               <span>导入 JSON 存档</span>
             </AppButton>
           </div>
-          <div className="mt-2 border-t border-subtle pt-2">
+          <div className="mt-2 grid grid-cols-2 gap-2 border-t border-subtle pt-2">
+            <AppButton
+              variant="danger"
+              size="xs"
+              disabled={busy}
+              onClick={() => void handleForceClearCache()}
+              className="w-full"
+            >
+              <Eraser className="h-3.5 w-3.5" />
+              <span>强制清空本地缓存</span>
+            </AppButton>
             <AppButton
               variant="danger"
               size="xs"

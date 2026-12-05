@@ -54,7 +54,9 @@ import {
   createSaveEnvelope,
   downloadSaveEnvelopeJson,
   migrateAndValidateEnvelope,
+  purgeAllLocalCaches,
   saveWorkspaceToIndexedDB,
+  setPersistenceFlushesSuppressed,
   type WorkspaceSavePayload,
 } from '@/services/persistence';
 import {
@@ -2548,6 +2550,24 @@ export async function resetWorkspaceToStarterPlanet(): Promise<void> {
     graphState.markSaved(envelope.updatedAt);
   }
   engineClient.markPersistenceDirty();
+}
+
+/**
+ * Forcefully wipes every local cache layer (IndexedDB, localStorage, sessionStorage,
+ * Cache Storage, Service Workers) without flushing stale in-memory state back to
+ * local storage or cloud DB, then triggers a clean page reload.
+ */
+export async function forceClearLocalCacheAndReload(): Promise<void> {
+  setPersistenceFlushesSuppressed(true);
+  graphClipboard = null;
+  engineClient.setLastKnownEngineState(null);
+  engineClient.dispose();
+
+  await purgeAllLocalCaches();
+
+  if (typeof window !== 'undefined' && window.location) {
+    window.location.reload();
+  }
 }
 
 export async function saveWorkspaceLocallyNow(): Promise<boolean> {

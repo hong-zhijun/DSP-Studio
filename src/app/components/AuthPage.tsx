@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import {
+  Eraser,
   Eye,
   EyeOff,
   LogIn,
@@ -18,8 +19,10 @@ import {
   ModuleBox,
   StateTag,
   toast,
+  useConfirm,
   type AppTabItem,
 } from '@/components/ui';
+import { forceClearLocalCacheAndReload } from '@/services/factoryActions';
 import { useAuthStore, usePreferencesStore } from '@/stores';
 
 type AuthMode = 'login' | 'register';
@@ -32,6 +35,7 @@ const AUTH_TAB_ITEMS: AppTabItem[] = [
 const USERNAME_PATTERN = /^[A-Za-z0-9_-]{3,24}$/;
 
 export function AuthPage() {
+  const confirm = useConfirm();
   const resolvedTheme = usePreferencesStore((s) => s.resolvedTheme);
   const toggleTheme = usePreferencesStore((s) => s.toggleTheme);
 
@@ -111,6 +115,19 @@ export function AuthPage() {
     }
   };
 
+  const handleForceClearCache = async () => {
+    const ok = await confirm({
+      title: 'PURGE LOCAL CACHE',
+      subtitle: '强制清空本机全部缓存并刷新',
+      tone: 'danger',
+      confirmText: '立即清空并刷新',
+      message:
+        '将彻底清除本机 IndexedDB、localStorage、sessionStorage 与浏览器缓存并刷新页面，避免残留旧存档影响重新登录。',
+    });
+    if (!ok) return;
+    await forceClearLocalCacheAndReload();
+  };
+
   const passwordToggle = (
     <IconButton
       size="xs"
@@ -161,6 +178,16 @@ export function AuthPage() {
 
         <div className="flex items-center gap-2">
           <StateTag tone="teal">OPEN ACCESS</StateTag>
+          <AppButton
+            size="xs"
+            variant="danger"
+            onClick={() => void handleForceClearCache()}
+            aria-label="强制清空本地缓存"
+            className="gap-1.5"
+          >
+            <Eraser className="h-3 w-3" />
+            <span>[清缓存]</span>
+          </AppButton>
           <AppButton
             size="xs"
             onClick={toggleTheme}

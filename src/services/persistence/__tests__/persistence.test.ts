@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  SOLAR_SYSTEM_PLANETS,
   createExpansionPlanetGraph,
   createStarterPlanetWorkspace,
+  getPlanetIconId,
   isFixedTerrainBuilding,
   normalizeTerrainBoardGraph,
 } from '@/data/starterPlanet';
@@ -17,9 +19,12 @@ import {
 } from '../schema';
 import {
   getActiveStorageKey,
+  isPersistenceFlushesSuppressed,
   parseImportedSaveJson,
+  purgeAllLocalCaches,
   serializeSaveEnvelope,
   setActiveStorageUserId,
+  setPersistenceFlushesSuppressed,
 } from '../storage';
 
 function samplePayload(): WorkspaceSavePayload {
@@ -552,5 +557,57 @@ describe('Keepalive payload guard & EngineWorkerClient sessionEpoch', () => {
     await expect(danglingPromise).resolves.toBeNull();
     expect(terminateSpy).toHaveBeenCalledTimes(1);
     expect(client.getLastKnownEngineState()).toBeNull();
+  });
+});
+
+describe('Force cache purge & planet icon mapping', () => {
+  afterEach(() => {
+    setPersistenceFlushesSuppressed(false);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('suppresses persistence flushes and wipes browser storage layers on purgeAllLocalCaches', async () => {
+    const lsClear = vi.fn();
+    const ssClear = vi.fn();
+    const deleteCache = vi.fn().mockResolvedValue(true);
+    const unregisterSw = vi.fn().mockResolvedValue(true);
+
+    vi.stubGlobal('window', {
+      localStorage: { clear: lsClear },
+      sessionStorage: { clear: ssClear },
+    });
+    vi.stubGlobal('caches', {
+      keys: vi.fn().mockResolvedValue(['dsp-static-v1']),
+      delete: deleteCache,
+    });
+    vi.stubGlobal('navigator', {
+      serviceWorker: {
+        getRegistrations: vi
+          .fn()
+          .mockResolvedValue([{ unregister: unregisterSw }]),
+      },
+    });
+
+    expect(isPersistenceFlushesSuppressed()).toBe(false);
+    await purgeAllLocalCaches();
+
+    expect(isPersistenceFlushesSuppressed()).toBe(true);
+    expect(lsClear).toHaveBeenCalledTimes(1);
+    expect(ssClear).toHaveBeenCalledTimes(1);
+    expect(deleteCache).toHaveBeenCalledWith('dsp-static-v1');
+    expect(unregisterSw).toHaveBeenCalledTimes(1);
+  });
+
+  it('assigns distinct icon ids to all 6 solar system planets', () => {
+    expect(SOLAR_SYSTEM_PLANETS).toHaveLength(6);
+    const iconIds = SOLAR_SYSTEM_PLANETS.map((p) => getPlanetIconId(p));
+    expect(new Set(iconIds).size).toBe(6);
+    expect(getPlanetIconId({ id: 'board-mediterranean' })).toBe('mediterranean');
+    expect(getPlanetIconId({ id: 'board-desert' })).toBe('desert');
+    expect(getPlanetIconId({ id: 'board-cryo' })).toBe('cryo');
+    expect(getPlanetIconId({ id: 'board-gas-giant' })).toBe('gas_giant');
+    expect(getPlanetIconId({ id: 'planet-5' })).toBe('lava_acid');
+    expect(getPlanetIconId({ id: 'planet-6' })).toBe('blue_giant_moon');
   });
 });

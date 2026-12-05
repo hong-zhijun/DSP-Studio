@@ -20,9 +20,18 @@ export const BLUE_GIANT_BOARD_ID = 'planet-6';
 
 export type PlanetSlot = 1 | 2 | 3 | 4 | 5 | 6;
 
+export type PlanetIconId =
+  | 'mediterranean'
+  | 'desert'
+  | 'cryo'
+  | 'gas_giant'
+  | 'lava_acid'
+  | 'blue_giant_moon';
+
 export interface SolarSystemPlanetTemplate {
   slot: PlanetSlot;
   id: string;
+  iconId: PlanetIconId;
   code: string;
   name: string;
   planetKind: PlanetKind;
@@ -35,6 +44,7 @@ export const SOLAR_SYSTEM_PLANETS: readonly SolarSystemPlanetTemplate[] = [
   {
     slot: 1,
     id: STARTER_BOARD_ID,
+    iconId: 'mediterranean',
     code: '01',
     name: '地中海母星',
     planetKind: 'terrestrial',
@@ -45,6 +55,7 @@ export const SOLAR_SYSTEM_PLANETS: readonly SolarSystemPlanetTemplate[] = [
   {
     slot: 2,
     id: DESERT_BOARD_ID,
+    iconId: 'desert',
     code: '02',
     name: '风蚀荒漠星',
     planetKind: 'terrestrial',
@@ -55,6 +66,7 @@ export const SOLAR_SYSTEM_PLANETS: readonly SolarSystemPlanetTemplate[] = [
   {
     slot: 3,
     id: CRYO_BOARD_ID,
+    iconId: 'cryo',
     code: '03',
     name: '极寒珍奇星',
     planetKind: 'terrestrial',
@@ -65,6 +77,7 @@ export const SOLAR_SYSTEM_PLANETS: readonly SolarSystemPlanetTemplate[] = [
   {
     slot: 4,
     id: GAS_GIANT_BOARD_ID,
+    iconId: 'gas_giant',
     code: '04',
     name: '环带气态巨星',
     planetKind: 'gas_giant',
@@ -75,6 +88,7 @@ export const SOLAR_SYSTEM_PLANETS: readonly SolarSystemPlanetTemplate[] = [
   {
     slot: 5,
     id: LAVA_ACID_BOARD_ID,
+    iconId: 'lava_acid',
     code: '05',
     name: '熔岩硫酸星',
     planetKind: 'lava_acid',
@@ -85,6 +99,7 @@ export const SOLAR_SYSTEM_PLANETS: readonly SolarSystemPlanetTemplate[] = [
   {
     slot: 6,
     id: BLUE_GIANT_BOARD_ID,
+    iconId: 'blue_giant_moon',
     code: '06',
     name: '蓝巨星极磁伴星',
     planetKind: 'blue_giant_moon',
@@ -93,6 +108,38 @@ export const SOLAR_SYSTEM_PLANETS: readonly SolarSystemPlanetTemplate[] = [
     description: 'O 型蓝巨星深空伴星 (1.8x 光照，解锁 2.4x 戴森球光度锚点)：单极磁石×2、分形硅石×2、金伯利、硅/钛/铁/铜矿。',
   },
 ] as const;
+
+export function getPlanetIconId(
+  target?: {
+    id?: string;
+    planetSlot?: number;
+    planetKind?: PlanetKind;
+    iconId?: PlanetIconId;
+  } | null,
+): PlanetIconId {
+  if (!target) return 'mediterranean';
+  if (target.iconId) return target.iconId;
+  const matched = SOLAR_SYSTEM_PLANETS.find(
+    (p) =>
+      (target.id !== undefined && p.id === target.id) ||
+      (target.planetSlot !== undefined && p.slot === target.planetSlot),
+  );
+  if (matched) return matched.iconId;
+  switch (target.planetKind) {
+    case 'desert':
+      return 'desert';
+    case 'ice_giant_moon':
+      return 'cryo';
+    case 'gas_giant':
+      return 'gas_giant';
+    case 'lava_acid':
+      return 'lava_acid';
+    case 'blue_giant_moon':
+      return 'blue_giant_moon';
+    default:
+      return 'mediterranean';
+  }
+}
 
 export function getSolarSystemPlanetTemplate(
   slot: PlanetSlot,

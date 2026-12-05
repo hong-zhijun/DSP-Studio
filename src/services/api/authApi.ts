@@ -27,6 +27,7 @@ async function requestJson<T>(
   try {
     response = await fetch(url, {
       credentials: 'same-origin',
+      cache: 'no-store',
       headers: {
         Accept: 'application/json',
         ...(init.body ? { 'Content-Type': 'application/json' } : {}),

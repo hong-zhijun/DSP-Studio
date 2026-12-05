@@ -12,7 +12,7 @@ import {
   type NodeTypes,
   type OnConnectEnd,
 } from '@xyflow/react';
-import { Maximize2, PlusCircle, Trash2 } from 'lucide-react';
+import { Maximize2, PlusCircle } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -67,7 +67,6 @@ import {
 import { getMaxBeltTier, getUnlockedBuildings } from '@/data/techTree';
 import { cn } from '@/lib/cn';
 import {
-  clearBoardWithRefund,
   demolishEdgeWithRefund,
   demolishEdgesWithRefund,
   demolishNodesWithRefund,
@@ -1040,32 +1039,10 @@ function CanvasStageInner() {
         shortcut: 'F',
         onSelect: () => void fitView({ padding: 0.16, duration: 200 }),
       },
-      {
-        id: 'ctx-clear',
-        label: '拆除所有自建设施',
-        icon: <Trash2 className="h-3.5 w-3.5" />,
-        danger: true,
-        onSelect: () => {
-          void confirm({
-            title: 'CLEAR BUILDINGS',
-            subtitle: '拆除当前画布自建设施',
-            tone: 'danger',
-            confirmText: '确认拆除并退还建材',
-            message:
-              '将拆除当前画布上的所有自建生产/物流节点与连线（保留天然矿脉与着陆舱），建造消耗的建材全额退还。',
-          }).then((ok) => {
-            if (ok) {
-              clearBoardWithRefund();
-              toast.warning('已拆除当前画布自建设施并退还建材');
-            }
-          });
-        },
-      },
     ];
   }, [
     activeBoard?.planetKind,
     activeBoardId,
-    confirm,
     fitView,
     isVisitor,
     screenToFlowPosition,

@@ -1,4 +1,4 @@
-import { del, get, set } from 'idb-keyval';
+import { clear, del, get, set } from 'idb-keyval';
 import {
   createSaveEnvelope,
   migrateAndValidateEnvelope,
@@ -9,8 +9,18 @@ import {
 
 const LEGACY_INDEXED_DB_STORAGE_KEY = 'dsp-studio:workspace:primary';
 const INDEXED_DB_STORAGE_KEY = 'dsp-studio:workspace:v3';
+const IDB_KEYVAL_DB_NAME = 'keyval-store';
 
 let activeStorageUserId: string | number | null = null;
+let persistenceFlushesSuppressed = false;
+
+export function isPersistenceFlushesSuppressed(): boolean {
+  return persistenceFlushesSuppressed;
+}
+
+export function setPersistenceFlushesSuppressed(suppressed: boolean): void {
+  persistenceFlushesSuppressed = suppressed;
+}
 
 export function setActiveStorageUserId(userId: string | number | null): void {
   activeStorageUserId = userId;
@@ -34,6 +44,9 @@ export async function saveWorkspaceToIndexedDB(
   createdAt?: number,
 ): Promise<SaveEnvelope<WorkspaceSavePayload>> {
   const envelope = createSaveEnvelope(payload, createdAt);
+  if (persistenceFlushesSuppressed) {
+    return envelope;
+  }
   await set(getActiveStorageKey(), envelope);
   return envelope;
 }
@@ -70,6 +83,127 @@ export async function clearWorkspaceFromIndexedDB(): Promise<void> {
     del(LEGACY_INDEXED_DB_STORAGE_KEY),
     ...(key === INDEXED_DB_STORAGE_KEY ? [] : [del(INDEXED_DB_STORAGE_KEY)]),
   ]);
+}
+
+function deleteIndexedDbDatabaseSafe(
+  name: string,
+  timeoutMs = 1200,
+): Promise<void> {
+  if (typeof indexedDB === 'undefined' || !name) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    try {
+      const req = indexedDB.deleteDatabase(name);
+      req.onsuccess = finish;
+      req.onerror = finish;
+      req.onblocked = finish;
+    } catch {
+      finish();
+    }
+  });
+}
+
+/**
+ * Forcefully wipes every local browser cache layer for this origin:
+ * - Suppresses any in-flight or unload persistence flushes so stale memory
+ *   state can never be written back during reload.
+ * - Clears all idb-keyval records and deletes IndexedDB databases.
+ * - Clears localStorage and sessionStorage.
+ * - Clears Cache Storage entries and unregisters Service Workers (if any).
+ */
+export async function purgeAllLocalCaches(): Promise<void> {
+  setPersistenceFlushesSuppressed(true);
+
+  const tasks: Promise<unknown>[] = [];
+
+  // 1. Wipe idb-keyval object store (all users & legacy keys)
+  if (typeof indexedDB !== 'undefined') {
+    tasks.push(
+      (async () => {
+        try {
+          await clear();
+        } catch {
+          await clearWorkspaceFromIndexedDB().catch(() => undefined);
+        }
+      })(),
+    );
+  }
+
+  // 2. Delete IndexedDB databases for this origin
+  if (typeof indexedDB !== 'undefined') {
+    tasks.push(
+      (async () => {
+        const dbNames = new Set<string>([IDB_KEYVAL_DB_NAME]);
+        const idbWithList = indexedDB as IDBFactory & {
+          databases?: () => Promise<Array<{ name?: string }>>;
+        };
+        if (typeof idbWithList.databases === 'function') {
+          try {
+            const list = await idbWithList.databases();
+            for (const info of list) {
+              if (info?.name) dbNames.add(info.name);
+            }
+          } catch {
+            // Ignore unsupported databases() implementations
+          }
+        }
+        await Promise.all(
+          Array.from(dbNames, (name) => deleteIndexedDbDatabaseSafe(name)),
+        );
+      })(),
+    );
+  }
+
+  // 3. Clear localStorage & sessionStorage
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.clear();
+    }
+  } catch {
+    // Ignore storage access error
+  }
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.clear();
+    }
+  } catch {
+    // Ignore storage access error
+  }
+
+  // 4. Clear Cache Storage (HTTP / PWA caches)
+  if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
+    tasks.push(
+      caches
+        .keys()
+        .then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
+        .catch(() => undefined),
+    );
+  }
+
+  // 5. Unregister any Service Workers if present
+  if (
+    typeof navigator !== 'undefined' &&
+    'serviceWorker' in navigator &&
+    typeof navigator.serviceWorker?.getRegistrations === 'function'
+  ) {
+    tasks.push(
+      navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => Promise.all(regs.map((reg) => reg.unregister())))
+        .catch(() => undefined),
+    );
+  }
+
+  await Promise.allSettled(tasks);
 }
 
 export function serializeSaveEnvelope(

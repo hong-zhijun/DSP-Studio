@@ -13,6 +13,7 @@ import {
   clearWorkspaceFromIndexedDB,
   createDebouncedSaver,
   createSaveEnvelope,
+  isPersistenceFlushesSuppressed,
   loadWorkspaceFromIndexedDB,
   migrateAndValidateEnvelope,
   saveWorkspaceToIndexedDB,
@@ -86,11 +87,24 @@ export function useEngineSync(): void {
     };
 
     const scheduleLocalSnapshotSave = () => {
+      if (isPersistenceFlushesSuppressed()) return;
       debouncedSaver.schedule(async () => {
-        if (disposed || useAuthStore.getState().visitorMode.active) return;
+        if (
+          disposed ||
+          isPersistenceFlushesSuppressed() ||
+          useAuthStore.getState().visitorMode.active
+        ) {
+          return;
+        }
         try {
           const engineState = await getFreshOrCachedEngineState(1000);
-          if (disposed || useAuthStore.getState().visitorMode.active) return;
+          if (
+            disposed ||
+            isPersistenceFlushesSuppressed() ||
+            useAuthStore.getState().visitorMode.active
+          ) {
+            return;
+          }
           if (!engineState) {
             if (!cloudOverwriteProtectedRef.current) {
               dirtyForCloudRef.current = true;
@@ -516,7 +530,8 @@ export function useEngineSync(): void {
       if (
         disposed ||
         !hydratedRef.current ||
-        cloudOverwriteProtectedRef.current
+        cloudOverwriteProtectedRef.current ||
+        isPersistenceFlushesSuppressed()
       ) {
         return;
       }
@@ -578,6 +593,7 @@ export function useEngineSync(): void {
       if (
         disposed ||
         !hydratedRef.current ||
+        isPersistenceFlushesSuppressed() ||
         useAuthStore.getState().visitorMode.active ||
         usePreferencesStore.getState().simulationSpeed <= 0
       ) {
@@ -588,6 +604,7 @@ export function useEngineSync(): void {
         if (
           disposed ||
           !engineState ||
+          isPersistenceFlushesSuppressed() ||
           useAuthStore.getState().visitorMode.active
         ) {
           return;
@@ -637,6 +654,11 @@ export function useEngineSync(): void {
       unloadHandled = true;
 
       engineClient.send({ type: 'SET_SPEED', speed: 0 });
+
+      if (isPersistenceFlushesSuppressed()) {
+        engineClient.dispose();
+        return;
+      }
 
       const auth = useAuthStore.getState();
       if (

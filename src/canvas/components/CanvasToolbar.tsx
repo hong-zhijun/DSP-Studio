@@ -1,18 +1,20 @@
 import { useReactFlow, useViewport } from '@xyflow/react';
 import {
   Grid3X3,
+  LocateFixed,
   Lock,
   Maximize2,
+  Minimize2,
   Minus,
-  Package,
+  // Package,
   Plane,
   Plus,
   Redo2,
   RotateCcw,
   Undo2,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
-import { PackBlueprintDialog } from '@/app/components/PackBlueprintDialog';
+import { useEffect, useMemo, useState } from 'react';
+// import { PackBlueprintDialog } from '@/app/components/PackBlueprintDialog';
 import {
   AppButton,
   AppTooltip,
@@ -80,10 +82,12 @@ export function CanvasToolbar() {
   const canRedo = useGraphStore(
     (s) => (s.historyByBoard[s.activeBoardId]?.future.length ?? 0) > 0,
   );
+  /* 暂时注释掉页面上封装子模块按钮相关状态
   const selectedNodeIds = useMemo(
     () => (activeGraph?.nodes ?? []).filter((n) => n.selected).map((n) => n.id),
     [activeGraph?.nodes],
   );
+  */
   const batchPreview = useMemo(
     () =>
       computeBatchUpgradePreview(
@@ -102,8 +106,37 @@ export function CanvasToolbar() {
     ],
   );
 
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(() =>
+    typeof document !== 'undefined' ? Boolean(document.fullscreenElement) : false,
+  );
+
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+    };
+  }, []);
+
+  /* 暂时注释掉页面上封装子模块按钮相关状态
   const [packOpen, setPackOpen] = useState(false);
   const [packInitialTab, setPackInitialTab] = useState<'pack' | 'share'>('pack');
+  */
+
+  const handleToggleFullscreen = async () => {
+    if (typeof document === 'undefined') return;
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await document.documentElement.requestFullscreen();
+      }
+    } catch {
+      toast.warning('当前浏览器环境不支持或已拒绝全屏切换');
+    }
+  };
 
   const handleResetZoom = () => {
     void setViewport({ x: 40, y: 20, zoom: 1 }, { duration: 180 });
@@ -120,10 +153,12 @@ export function CanvasToolbar() {
     setActiveBeltTier(tier);
   };
 
+  /* 暂时注释掉页面上封装子模块按钮触发方法
   const handleOpenPack = () => {
     setPackInitialTab(selectedNodeIds.length >= 2 ? 'pack' : 'share');
     setPackOpen(true);
   };
+  */
 
   return (
     <>
@@ -263,9 +298,24 @@ export function CanvasToolbar() {
           tooltipSide="top"
           shortcut="F"
           onClick={() => void fitView({ padding: 0.16, duration: 220 })}
-          aria-label="自适应视口"
+          aria-label="自适应居中全图"
         >
-          <Maximize2 className="h-3.5 w-3.5" />
+          <LocateFixed className="h-3.5 w-3.5" />
+        </IconButton>
+
+        <IconButton
+          size="xs"
+          active={isFullscreen}
+          tooltip={isFullscreen ? '退出全屏' : '进入全屏'}
+          tooltipSide="top"
+          onClick={() => void handleToggleFullscreen()}
+          aria-label={isFullscreen ? '退出全屏' : '进入全屏'}
+        >
+          {isFullscreen ? (
+            <Minimize2 className="h-3.5 w-3.5" />
+          ) : (
+            <Maximize2 className="h-3.5 w-3.5" />
+          )}
         </IconButton>
 
         <IconButton
@@ -341,6 +391,7 @@ export function CanvasToolbar() {
           </AppButton>
         </AppTooltip>
 
+        {/* 暂时注释掉页面上封装子模块的按钮
         <AppButton
           size="xs"
           variant={selectedNodeIds.length >= 2 ? 'primary' : 'default'}
@@ -358,6 +409,7 @@ export function CanvasToolbar() {
                 : '[封装 / 分享码]'}
           </span>
         </AppButton>
+        */}
 
         {!isVisitor &&
         (batchPreview.beltCount > 0 || batchPreview.buildingCount > 0) ? (
@@ -436,12 +488,14 @@ export function CanvasToolbar() {
         ) : null}
       </div>
 
+      {/* 暂时注释掉页面上封装子模块弹窗
       <PackBlueprintDialog
         open={packOpen}
         onOpenChange={setPackOpen}
         selectedNodeIds={selectedNodeIds}
         initialTab={packInitialTab}
       />
+      */}
     </>
   );
 }
