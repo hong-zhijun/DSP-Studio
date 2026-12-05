@@ -13,6 +13,7 @@ import type {
   GlobalTelemetryMetrics,
   NodeRuntimeMetrics,
 } from '@/engine/protocol';
+import type { DysonShellLayerConfig } from '@/types';
 
 const MAX_WAVEFORM_POINTS = 48;
 
@@ -44,6 +45,12 @@ export interface RuntimeState {
     deltas: Partial<Record<ItemId, number>>,
   ) => void;
   applyOptimisticResearchQueue: (nextQueue: TechId[]) => void;
+  applyOptimisticBackpackQuota: (itemId: ItemId, quota: number | null) => void;
+  applyOptimisticDysonConfig: (
+    layers: DysonShellLayerConfig[],
+    luminosityMultiplier?: number,
+  ) => void;
+  applyOptimisticNodeWarperCount: (nodeId: string, warperCount: number) => void;
   resetRuntime: (options?: { preserveWorkerConnected?: boolean }) => void;
   setEngineError: (message: string | null) => void;
 }
@@ -53,6 +60,47 @@ function createInitialWaveform(): PowerWavePoint[] {
     load: 0,
     gen: 1,
   }));
+}
+
+function createInitialDysonLayers(): DysonShellLayerConfig[] {
+  return [
+    {
+      layerIndex: 1,
+      enabled: true,
+      orbitRadiusAu: 1.0,
+      inclinationDeg: 12,
+      targetStructurePoints: 2000,
+      structurePoints: 0,
+      cellPoints: 0,
+    },
+    {
+      layerIndex: 2,
+      enabled: false,
+      orbitRadiusAu: 1.35,
+      inclinationDeg: -28,
+      targetStructurePoints: 4000,
+      structurePoints: 0,
+      cellPoints: 0,
+    },
+    {
+      layerIndex: 3,
+      enabled: false,
+      orbitRadiusAu: 1.75,
+      inclinationDeg: 45,
+      targetStructurePoints: 6000,
+      structurePoints: 0,
+      cellPoints: 0,
+    },
+    {
+      layerIndex: 4,
+      enabled: false,
+      orbitRadiusAu: 2.2,
+      inclinationDeg: -60,
+      targetStructurePoints: 10000,
+      structurePoints: 0,
+      cellPoints: 0,
+    },
+  ];
 }
 
 function createInitialGlobal(): GlobalTelemetryMetrics {
@@ -67,23 +115,31 @@ function createInitialGlobal(): GlobalTelemetryMetrics {
     dysonSolarSails: 0,
     dysonStructurePoints: 0,
     dysonCellSails: 0,
+    dysonLayers: createInitialDysonLayers(),
+    dysonLuminosityMultiplier: 1,
+    dysonAbsorbRatePerMin: 15,
     dysonOrbitPowerKw: 0,
     rayReceivedKw: 0,
+    rayTransmissionEfficiency: 0.8,
     blueRatePerMin: 0,
     redRatePerMin: 0,
     yellowRatePerMin: 0,
     purpleRatePerMin: 0,
     greenRatePerMin: 0,
     whiteRatePerMin: 0,
+    totalUniverseMatrixUploaded: 0,
     logisticsFlights: [],
     itemRates: {},
     boardItemRates: {},
     materials: { ...STARTER_MATERIALS },
     warehouse: { ...STARTER_MATERIALS },
+    backpackQuotas: {},
     backpackUsedSlots: calcInventoryUsedSlots(STARTER_MATERIALS),
     backpackSlotLimit: BACKPACK_SLOT_LIMIT,
+    maxBeltStack: 1,
     craftQueue: [],
     unlockedTechIds: [...INITIAL_UNLOCKED_TECHS],
+    infiniteTechLevels: {},
     activeTechId: 'thermal_power',
     researchQueue: ['thermal_power'],
     techProgress: {},
@@ -228,6 +284,54 @@ export const useRuntimeStore = create<RuntimeState>((set) => ({
           ...state.global,
           researchQueue: copied,
           activeTechId: copied[0] ?? null,
+        },
+      };
+    }),
+
+  applyOptimisticBackpackQuota: (itemId, quota) =>
+    set((state) => {
+      const nextQuotas = { ...state.global.backpackQuotas };
+      if (quota === null || !Number.isFinite(quota)) {
+        delete nextQuotas[itemId];
+      } else {
+        nextQuotas[itemId] = Math.max(0, Math.floor(quota));
+      }
+      return {
+        global: {
+          ...state.global,
+          backpackQuotas: nextQuotas,
+        },
+      };
+    }),
+
+  applyOptimisticDysonConfig: (layers, luminosityMultiplier) =>
+    set((state) => ({
+      global: {
+        ...state.global,
+        dysonLayers: layers.map((l) => ({ ...l })),
+        ...(typeof luminosityMultiplier === 'number' &&
+        Number.isFinite(luminosityMultiplier)
+          ? {
+              dysonLuminosityMultiplier: Math.max(
+                1,
+                Math.min(2.4, luminosityMultiplier),
+              ),
+            }
+          : {}),
+      },
+    })),
+
+  applyOptimisticNodeWarperCount: (nodeId, warperCount) =>
+    set((state) => {
+      const existing = state.nodesById[nodeId];
+      if (!existing) return state;
+      return {
+        nodesById: {
+          ...state.nodesById,
+          [nodeId]: {
+            ...existing,
+            warperCount: Math.max(0, Math.min(200, Math.floor(warperCount))),
+          },
         },
       };
     }),

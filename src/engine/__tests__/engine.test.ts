@@ -17,24 +17,33 @@ import {
 import {
   BACKPACK_SLOT_LIMIT,
   BUILDING_MATERIAL_IDS,
+  ITEMS_BY_ID,
   ITEMS_LIST,
+  MINABLE_SOLID_VEIN_IDS,
+  PROLIFERATOR_SPECS,
+  PUMPABLE_FLUID_VEIN_IDS,
   SOLID_ORE_IDS,
   STORAGE_MK2_SLOTS_PER_STACK,
   getStorageSlotsPerStack,
   isConstructionMaterial,
+  isMinableSolidVein,
+  isPumpableFluidVein,
   type ItemId,
 } from '@/data/items';
 import { getNodePorts, validateConnection } from '@/data/ports';
 import { RECIPES_BY_ID, RECIPES_LIST, getFacilityForBuilding } from '@/data/recipes';
 import {
+  BLUE_GIANT_BOARD_ID,
   CRYO_BOARD_ID,
   DESERT_BOARD_ID,
   GAS_GIANT_BOARD_ID,
+  LAVA_ACID_BOARD_ID,
   SOLAR_SYSTEM_PLANETS,
   STARTER_BOARD_ID,
   createPlanetBoardGraph,
   createStarterPlanetWorkspace,
   ensureUnlockedPlanetBoards,
+  type PlanetSlot,
 } from '@/data/starterPlanet';
 import {
   MATRIX_ITEM_IDS,
@@ -44,11 +53,17 @@ import {
   buildEnqueuedResearchQueue,
   computeTechPrerequisiteChain,
   getBackpackSlotLimit,
+  getEffectiveMiningMultiplier,
   getLogisticsBonusMultiplier,
+  getLogisticsCarrierMultiplier,
+  getMaxBeltStack,
   getMaxBeltTier,
   getMaxUnlockedPlanetSlot,
   getMiningBonusMultiplier,
+  getRayTransmissionEfficiency,
   getRequiredTechMatrices,
+  getResearchSpeedMultiplier,
+  getTechCostForLevel,
   getUnlockedBuildings,
   getUnlockedRecipes,
   isReceiverPhotonUnlocked,
@@ -1048,8 +1063,8 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
 describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () => {
   const allTechs: TechId[] = TECH_TREE_LIST.map((t) => t.id);
 
-  it('defines complete V2/V3 data tables (68 items, 38 buildings, 59 recipes, 32 techs, 4 planets)', () => {
-    expect(ITEMS_LIST.length).toBe(68);
+  it('defines complete V2/V3/V5 data tables (77 items, 40 buildings, 71 recipes, 42 techs, 6 planets)', () => {
+    expect(ITEMS_LIST.length).toBe(77);
     expect(BUILDING_MATERIAL_IDS.length).toBe(16);
     expect(SOLID_ORE_IDS).toEqual(
       expect.arrayContaining([
@@ -1057,11 +1072,17 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
         'titanium_ore',
         'fire_ice',
         'kimberlite_ore',
+        'fractal_silicon',
+        'optical_grating_crystal',
+        'spiniform_stalagmite_crystal',
+        'unipolar_magnet',
       ]),
     );
+    expect(MINABLE_SOLID_VEIN_IDS).toContain('organic_crystal');
+    expect(PUMPABLE_FLUID_VEIN_IDS).toEqual(['water', 'sulfuric_acid']);
 
-    // 21 V1 buildings + 12 V2 buildings + 5 V3 buildings = 38
-    expect(BUILDINGS_LIST.length).toBe(38);
+    // 21 V1 + 12 V2 + 5 V3 + 2 V5 buildings = 40
+    expect(BUILDINGS_LIST.length).toBe(40);
     expect(BUILDINGS_BY_ID.plane_smelter.speedMultiplier).toBe(2);
     expect(BUILDINGS_BY_ID.assembler_mk3.speedMultiplier).toBe(1.5);
     expect(BUILDINGS_BY_ID.chemical_plant_mk2.speedMultiplier).toBe(2);
@@ -1072,22 +1093,24 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
     expect(getFacilityForBuilding('particle_collider')).toBe('particle_collider');
     expect(getFacilityForBuilding('matrix_lab_mk2')).toBe('matrix_lab');
 
-    // 21 V1 recipes + 26 V2 recipes + 12 V3 recipes = 59
-    expect(RECIPES_LIST.length).toBe(59);
-    // 12 V1 techs + 12 V2 techs + 8 V3 techs = 32
-    expect(TECH_TREE_LIST.length).toBe(32);
+    // 21 V1 + 26 V2 + 12 V3 + 12 V5 recipes = 71
+    expect(RECIPES_LIST.length).toBe(71);
+    // 12 V1 + 12 V2 + 8 V3 + 10 V5 techs = 42
+    expect(TECH_TREE_LIST.length).toBe(42);
 
     expect(getMaxUnlockedPlanetSlot(['basic_industry'])).toBe(1);
     expect(getMaxUnlockedPlanetSlot(['basic_industry', 'planetary_exploration_1'])).toBe(2);
     expect(getMaxUnlockedPlanetSlot(['basic_industry', 'interstellar_logistics'])).toBe(3);
     expect(getMaxUnlockedPlanetSlot(['basic_industry', 'gas_giant_harvest'])).toBe(4);
+    expect(getMaxUnlockedPlanetSlot(['basic_industry', 'space_warper_systems'])).toBe(5);
+    expect(getMaxUnlockedPlanetSlot(['basic_industry', 'deep_space_expedition'])).toBe(6);
 
     expect(getBackpackSlotLimit(['basic_industry'])).toBe(20);
     expect(getBackpackSlotLimit(['basic_industry', 'planetary_logistics'])).toBe(32);
     expect(getBackpackSlotLimit(['basic_industry', 'plane_hyper_industry'])).toBe(48);
 
-    // Fixed 4-planet templates & progressive unlock generation
-    expect(SOLAR_SYSTEM_PLANETS.length).toBe(4);
+    // Fixed 6-planet templates & progressive unlock generation
+    expect(SOLAR_SYSTEM_PLANETS.length).toBe(6);
     const starter = createStarterPlanetWorkspace(2026);
     const expanded = ensureUnlockedPlanetBoards(
       starter.boards,
@@ -1095,11 +1118,13 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
       allTechs,
       2026,
     );
-    expect(expanded.boards.length).toBe(4);
+    expect(expanded.boards.length).toBe(6);
     expect(expanded.addedBoardIds).toEqual([
       DESERT_BOARD_ID,
       CRYO_BOARD_ID,
       GAS_GIANT_BOARD_ID,
+      LAVA_ACID_BOARD_ID,
+      BLUE_GIANT_BOARD_ID,
     ]);
 
     const desertGraph = createPlanetBoardGraph(2, 100);
@@ -1535,8 +1560,8 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
 
     // Run 60 seconds (3600 ticks):
     // - 10-layer research lab finishes 4-color T23 quickly -> backpack expands to 48!
-    // - Silo launches 5 rockets (5/min) -> dysonStructurePoints ~= 5 (capacity = 100 cell sails)
-    // - Dyson shell absorbs orbiting solar sails at 60/min -> ~55+ permanent dysonCellSails!
+    // - Silo launches 5 rockets (5/min, V5: +10 structure pts/rocket) -> dysonStructurePoints ~= 50 (capacity = 1000 cell sails)
+    // - Dyson shell absorbs orbiting solar sails dynamically at 15 + 0.15 * struct/min -> ~18.75 permanent dysonCellSails!
     for (let i = 0; i < 3600; i++) engine.stepOnce(1 / 60);
 
     const notices = engine.drainTechUnlockNotices();
@@ -1545,10 +1570,10 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
     const tel = engine.getTelemetrySnapshot();
     expect(tel.global.backpackSlotLimit).toBe(48);
     expect(tel.nodes.silo.status).toBe('FIRING');
-    expect(engine.getDysonStructurePoints()).toBeCloseTo(5, 0);
-    expect(engine.getDysonCellSails()).toBeGreaterThan(45);
+    expect(engine.getDysonStructurePoints()).toBeCloseTo(50, 0);
+    expect(engine.getDysonCellSails()).toBeGreaterThan(17);
     expect(tel.global.dysonOrbitPowerKw).toBeGreaterThan(
-      5 * 96 + 45 * 36,
+      50 * 96 + 17 * 36,
     );
     // Live itemRates tracks small_carrier_rocket & deuteron_fuel_rod consumption
     expect(tel.global.itemRates.small_carrier_rocket?.consPerMin).toBeCloseTo(5, 0);
@@ -1556,8 +1581,8 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
 
     // Verify permanent dysonCellSails never decay even if no rockets/sails are launched
     const saved = engine.exportStateSnapshot(123456);
-    expect(saved.dysonStructurePoints).toBeGreaterThan(4.9);
-    expect(saved.dysonCellSails).toBeGreaterThan(45);
+    expect(saved.dysonStructurePoints).toBeGreaterThan(49);
+    expect(saved.dysonCellSails).toBeGreaterThan(17);
 
     const restored = new FixedTimestepEngine({ tickRateHz: 60 });
     restored.initFromSnapshot(
@@ -2425,7 +2450,7 @@ describe('Audit Hardening (Tech Tree DAG Closure & Engine Edge Cases)', () => {
     // Collect natural planet veins available across unlocked slots 1..maxSlot
     const planetVeins = new Set<ItemId>();
     for (let slot = 1; slot <= maxSlot; slot++) {
-      const graph = createPlanetBoardGraph(slot as 1 | 2 | 3 | 4, 100);
+      const graph = createPlanetBoardGraph(slot as PlanetSlot, 100);
       for (const n of graph.nodes) {
         if (n.data.buildingId === 'ore_vein' && n.data.veinResource) {
           planetVeins.add(n.data.veinResource);
@@ -2436,10 +2461,10 @@ describe('Audit Hardening (Tech Tree DAG Closure & Engine Edge Cases)', () => {
     const hasSolidMiner =
       unlockedBuildings.has('miner_mk1') || unlockedBuildings.has('miner_mk2');
     for (const veinItem of planetVeins) {
-      if (SOLID_ORE_IDS.includes(veinItem) && hasSolidMiner) {
+      if (isMinableSolidVein(veinItem) && hasSolidMiner) {
         producible.add(veinItem);
-      } else if (veinItem === 'water' && unlockedBuildings.has('water_pump')) {
-        producible.add('water');
+      } else if (isPumpableFluidVein(veinItem) && unlockedBuildings.has('water_pump')) {
+        producible.add(veinItem);
       } else if (veinItem === 'crude_oil' && unlockedBuildings.has('oil_extractor')) {
         producible.add('crude_oil');
       } else if (veinItem === 'deuterium' && unlockedBuildings.has('orbital_collector')) {
@@ -2503,8 +2528,8 @@ describe('Audit Hardening (Tech Tree DAG Closure & Engine Edge Cases)', () => {
     return producible;
   }
 
-  it('verifies all 32 technologies form a strict acyclic DAG with 100% producible buildCosts, recipe inputs, and research matrices', () => {
-    expect(TECH_TREE_LIST).toHaveLength(32);
+  it('verifies all 42 technologies form a strict acyclic DAG with 100% producible buildCosts, recipe inputs, and research matrices', () => {
+    expect(TECH_TREE_LIST).toHaveLength(42);
 
     // Explicit regression assertions on critical prerequisite fixes
     expect(TECH_BY_ID.gravity_matrix_photon.prerequisites).toContain('ray_receiver_tech');
@@ -3232,5 +3257,629 @@ describe('Audit Hardening (Tech Tree DAG Closure & Engine Edge Cases)', () => {
     const peerTel = peerLabEngine.getTelemetrySnapshot();
     expect(peerLabEngine.getUnlockedTechIds()).toContain('thermal_power');
     expect(peerTel.nodes['lab-starved'].missingResearchMatrices).toBeUndefined();
+  });
+});
+
+describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () => {
+  const allNonInfiniteTechs: TechId[] = TECH_TREE_LIST.filter(
+    (t) => !t.isInfinite,
+  ).map((t) => t.id);
+
+  it('simulates spray_coater self-spraying (Mk.III -> 75 charges), empty-spray passthrough, extra (+25%) vs speedup (+100%), speedupOnly enforcement, 2.5x power, and sprayed graviton lens 3.0x', () => {
+    // 1. Self-spraying Mk.III proliferator yields 75 charges (60 * 1.25) & empty spray passes through without blocking
+    const selfSprayGraph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        { id: 'star', boardId: 'b1', buildingId: 'artificial_star', enabled: true, stackCount: 1 },
+        { id: 'coater', boardId: 'b1', buildingId: 'spray_coater', enabled: true, stackCount: 1 },
+        { id: 'dst', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+      ],
+      edges: [
+        { id: 'e-out', boardId: 'b1', source: 'coater', sourceHandle: 'out-0', target: 'dst', targetHandle: 'in-0', beltTier: 3 },
+      ],
+    };
+    const coaterEngine = new FixedTimestepEngine({ tickRateHz: 60 });
+    coaterEngine.initFromSnapshot(
+      selfSprayGraph,
+      makeEngineState({
+        unlockedTechIds: allNonInfiniteTechs,
+        nodeStates: {
+          star: { inputs: { 'in-0': { itemId: 'antimatter_fuel_rod', amount: 10 } }, outputs: {} },
+          // Load 1 pre-sprayed Mk.III bottle (4 sprayPoints) into in-1
+          coater: {
+            inputs: {
+              'in-1': { itemId: 'proliferator_mk3', amount: 1, sprayPoints: 4 },
+              'in-0': { itemId: 'iron_ore', amount: 10 },
+            },
+            outputs: {},
+          },
+        },
+      }),
+      1,
+    );
+    coaterEngine.stepOnce(1 / 60);
+    const cTel1 = coaterEngine.getTelemetrySnapshot();
+    // Loaded 1 sprayed Mk.III bottle => 75 charges, then sprayed 10 iron_ore => 65 charges left!
+    expect(cTel1.nodes.coater.proliferatorTier).toBe(3);
+    expect(cTel1.nodes.coater.proliferatorCharges).toBeCloseTo(65, 0);
+    expect(cTel1.nodes.coater.outputBuffers[0]?.sprayLevel).toBe(3);
+
+    // Empty spray coater passes cargo freely without blocking
+    const emptyCoaterEngine = new FixedTimestepEngine({ tickRateHz: 60 });
+    emptyCoaterEngine.initFromSnapshot(
+      selfSprayGraph,
+      makeEngineState({
+        unlockedTechIds: allNonInfiniteTechs,
+        nodeStates: {
+          star: { inputs: { 'in-0': { itemId: 'antimatter_fuel_rod', amount: 10 } }, outputs: {} },
+          coater: {
+            inputs: { 'in-0': { itemId: 'iron_ore', amount: 10 } },
+            outputs: {},
+          },
+        },
+      }),
+      1,
+    );
+    for (let i = 0; i < 60; i++) emptyCoaterEngine.stepOnce(1 / 60);
+    const emptyTel = emptyCoaterEngine.getTelemetrySnapshot();
+    expect(emptyTel.nodes.coater.status).not.toBe('BLOCKED');
+    expect(
+      emptyTel.nodes.dst.storageSummary?.find((s) => s.itemId === 'iron_ore')?.amount ?? 0,
+    ).toBeGreaterThanOrEqual(9.5);
+
+    // 2. Extra output (+25% yield) vs Speedup (+100% speed) & 2.5x power on arc_smelter
+    const mkSmelterEngine = (mode: 'extra' | 'speedup', withSpray: boolean) => {
+      const eng = new FixedTimestepEngine({ tickRateHz: 60 });
+      eng.initFromSnapshot(
+        {
+          activeBoardId: 'b1',
+          nodes: [
+            { id: 'star', boardId: 'b1', buildingId: 'artificial_star', enabled: true, stackCount: 1 },
+            { id: 'src', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1, storageOutFilter: 'iron_ore' },
+            { id: 'sml', boardId: 'b1', buildingId: 'arc_smelter', enabled: true, stackCount: 1, recipeId: 'smelt_iron_ingot', proliferatorMode: mode },
+            { id: 'dst', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+          ],
+          edges: [
+            { id: 'e1', boardId: 'b1', source: 'src', sourceHandle: 'out-0', target: 'sml', targetHandle: 'in-0', beltTier: 3 },
+            { id: 'e2', boardId: 'b1', source: 'sml', sourceHandle: 'out-0', target: 'dst', targetHandle: 'in-0', beltTier: 3 },
+          ],
+        },
+        makeEngineState({
+          unlockedTechIds: allNonInfiniteTechs,
+          nodeStates: {
+            star: { inputs: { 'in-0': { itemId: 'antimatter_fuel_rod', amount: 10 } }, outputs: {} },
+            src: {
+              inputs: {},
+              outputs: {},
+              storage: { iron_ore: 200 },
+              ...(withSpray ? { storageSprayPoints: { iron_ore: 800 } } : {}),
+            },
+          },
+        }),
+        1,
+      );
+      for (let i = 0; i < 600; i++) eng.stepOnce(1 / 60); // 10 seconds
+      return eng.getTelemetrySnapshot();
+    };
+
+    const baseTel = mkSmelterEngine('extra', false);
+    const extraTel = mkSmelterEngine('extra', true);
+    const speedTel = mkSmelterEngine('speedup', true);
+
+    const baseOut = baseTel.nodes.dst.storageSummary?.find((s) => s.itemId === 'iron_ingot')?.amount ?? 0;
+    const extraOut = extraTel.nodes.dst.storageSummary?.find((s) => s.itemId === 'iron_ingot')?.amount ?? 0;
+    const speedOut = speedTel.nodes.dst.storageSummary?.find((s) => s.itemId === 'iron_ingot')?.amount ?? 0;
+    // Base ~10 ingots in 10s, Extra ~12.5 (+25%), Speedup ~20 (+100%)
+    expect(extraOut / baseOut).toBeCloseTo(1.25, 1);
+    expect(speedOut / baseOut).toBeCloseTo(2.0, 1);
+    expect(baseTel.nodes.sml.powerKw).toBeCloseTo(-360, 0);
+    expect(extraTel.nodes.sml.powerKw).toBeCloseTo(-360 * PROLIFERATOR_SPECS[3].powerMultiplier, 0);
+    expect(speedTel.nodes.sml.powerKw).toBeCloseTo(-360 * PROLIFERATOR_SPECS[3].powerMultiplier, 0);
+
+    // 3. speedupOnly recipes (craft_space_warper_green) force speedup even when node.proliferatorMode === 'extra'
+    expect(RECIPES_BY_ID.collider_antimatter.speedupOnly).toBe(true);
+    expect(RECIPES_BY_ID.craft_space_warper_green.speedupOnly).toBe(true);
+    const warperEng = new FixedTimestepEngine({ tickRateHz: 60 });
+    warperEng.initFromSnapshot(
+      {
+        activeBoardId: 'b1',
+        nodes: [
+          { id: 'star', boardId: 'b1', buildingId: 'artificial_star', enabled: true, stackCount: 1 },
+          { id: 'asm', boardId: 'b1', buildingId: 'assembler_mk2', enabled: true, stackCount: 1, recipeId: 'craft_space_warper_green', proliferatorMode: 'extra' },
+          { id: 'dst', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+        ],
+        edges: [
+          { id: 'e1', boardId: 'b1', source: 'asm', sourceHandle: 'out-0', target: 'dst', targetHandle: 'in-0', beltTier: 3 },
+        ],
+      },
+      makeEngineState({
+        unlockedTechIds: allNonInfiniteTechs,
+        nodeStates: {
+          star: { inputs: { 'in-0': { itemId: 'antimatter_fuel_rod', amount: 10 } }, outputs: {} },
+          // Exactly 1 sprayed green matrix (4 pts) -> if speedupOnly works, yields 8 warpers (NOT 10!) in half time (5s instead of 10s)
+          asm: { inputs: { 'in-0': { itemId: 'gravity_matrix', amount: 1, sprayPoints: 4 } }, outputs: {} },
+        },
+      }),
+      1,
+    );
+    for (let i = 0; i < 360; i++) warperEng.stepOnce(1 / 60); // 6s (> 5s sped up, < 10s base)
+    const warpCount =
+      warperEng.getTelemetrySnapshot().nodes.dst.storageSummary?.find((s) => s.itemId === 'space_warper')?.amount ?? 0;
+    expect(warpCount).toBeCloseTo(8, 0);
+
+    // 4. Sprayed Mk.III graviton lens in ray_receiver boosts power 3.0x (2 + 4 * 0.25) -> 18 MW per stack
+    const recEng = new FixedTimestepEngine({ tickRateHz: 60 });
+    recEng.initFromSnapshot(
+      {
+        activeBoardId: 'b1',
+        nodes: [
+          { id: 'rec', boardId: 'b1', buildingId: 'ray_receiver', enabled: true, stackCount: 1, receiverMode: 'power' },
+        ],
+        edges: [],
+      },
+      makeEngineState({
+        unlockedTechIds: allNonInfiniteTechs,
+        dysonStructurePoints: 2000,
+        nodeStates: {
+          rec: { inputs: { 'in-0': { itemId: 'graviton_lens', amount: 5, sprayPoints: 20 } }, outputs: {} },
+        },
+      }),
+      1,
+    );
+    recEng.stepOnce(1 / 60);
+    // Base 15000 kW (15 MW) * 3.0x sprayed Mk.III graviton lens = 45000 kW
+    expect(recEng.getTelemetrySnapshot().nodes.rec.powerKw).toBeCloseTo(45000, 0);
+  });
+
+  it('unlocks belt stacking via proliferator_tech_2/3 and boosts Mk.III throughput up to 7200/min with automatic_piler', () => {
+    expect(getMaxBeltStack(['basic_industry'])).toBe(1);
+    expect(getMaxBeltStack(['basic_industry', 'proliferator_tech_2'])).toBe(2);
+    expect(getMaxBeltStack(['basic_industry', 'proliferator_tech_3'])).toBe(4);
+
+    const pilerGraph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        { id: 'star', boardId: 'b1', buildingId: 'artificial_star', enabled: true, stackCount: 1 },
+        { id: 'src1', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1, storageOutFilter: 'iron_ingot' },
+        { id: 'src2', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1, storageOutFilter: 'iron_ingot' },
+        { id: 'piler', boardId: 'b1', buildingId: 'automatic_piler', enabled: true, stackCount: 1 },
+        { id: 'dst', boardId: 'b1', buildingId: 'storage_mk2', enabled: true, stackCount: 4 },
+      ],
+      edges: [
+        { id: 'e-in0', boardId: 'b1', source: 'src1', sourceHandle: 'out-0', target: 'piler', targetHandle: 'in-0', beltTier: 3 },
+        { id: 'e-in1', boardId: 'b1', source: 'src2', sourceHandle: 'out-0', target: 'piler', targetHandle: 'in-1', beltTier: 3 },
+        { id: 'e-out', boardId: 'b1', source: 'piler', sourceHandle: 'out-0', target: 'dst', targetHandle: 'in-0', beltTier: 3 },
+      ],
+    };
+
+    const eng = new FixedTimestepEngine({ tickRateHz: 60 });
+    eng.initFromSnapshot(
+      pilerGraph,
+      makeEngineState({
+        unlockedTechIds: allNonInfiniteTechs,
+        nodeStates: {
+          star: { inputs: { 'in-0': { itemId: 'antimatter_fuel_rod', amount: 10 } }, outputs: {} },
+          src1: { inputs: {}, outputs: {}, storage: { iron_ingot: 2000 } },
+          src2: { inputs: {}, outputs: {}, storage: { iron_ingot: 2000 } },
+        },
+      }),
+      1,
+    );
+    for (let i = 0; i < 600; i++) eng.stepOnce(1 / 60); // 10 seconds
+    const tel = eng.getTelemetrySnapshot();
+    expect(tel.global.maxBeltStack).toBe(4);
+    expect(tel.edges['e-out'].stackLayers).toBe(4);
+    expect(tel.edges['e-out'].capacityPerMin).toBe(7200);
+    // Two Mk.III inputs feeding 1800+1800 = 3600/min -> single piled Mk.III output carries ~3600/min (> 1800 base cap!)
+    expect(tel.edges['e-out'].flowRatePerMin).toBeGreaterThan(3000);
+  });
+
+  it('drops idle/starved/blocked consumers to 5% standby power and restores 100% power when working', () => {
+    const eng = new FixedTimestepEngine({ tickRateHz: 60 });
+    eng.initFromSnapshot(
+      {
+        activeBoardId: 'b1',
+        nodes: [
+          { id: 'pod', boardId: 'b1', buildingId: 'landing_pod', enabled: true, stackCount: 1 },
+          { id: 'idleSml', boardId: 'b1', buildingId: 'arc_smelter', enabled: true, stackCount: 1, recipeId: 'smelt_iron_ingot' },
+          { id: 'workSml', boardId: 'b1', buildingId: 'arc_smelter', enabled: true, stackCount: 1, recipeId: 'smelt_iron_ingot' },
+        ],
+        edges: [],
+      },
+      makeEngineState({
+        nodeStates: {
+          workSml: { inputs: { 'in-0': { itemId: 'iron_ore', amount: 10 } }, outputs: {} },
+        },
+      }),
+      1,
+    );
+    eng.stepOnce(1 / 60);
+    const tel = eng.getTelemetrySnapshot();
+    // Starved smelter drops to 5% of -360 kW = -18 kW with standby: true
+    expect(tel.nodes.idleSml.status).toBe('STARVED');
+    expect(tel.nodes.idleSml.standby).toBe(true);
+    expect(tel.nodes.idleSml.powerKw).toBeCloseTo(-18, 1);
+    // Working smelter draws full -360 kW with standby falsy
+    expect(tel.nodes.workSml.status).toBe('RUN');
+    expect(tel.nodes.workSml.standby).toBeUndefined();
+    expect(tel.nodes.workSml.powerKw).toBeCloseTo(-360, 1);
+  });
+
+  it('routes Dyson rockets across multi-layer shells, scales dynamic sail absorption (15 + 0.15*struct), and applies 2.4x blue giant luminosity', () => {
+    const eng = new FixedTimestepEngine({ tickRateHz: 60 });
+    eng.initFromSnapshot(
+      {
+        activeBoardId: 'b1',
+        nodes: [
+          { id: 'star', boardId: 'b1', buildingId: 'artificial_star', enabled: true, stackCount: 1 },
+          { id: 'silo', boardId: 'b1', buildingId: 'vertical_launching_silo', enabled: true, stackCount: 2 },
+        ],
+        edges: [],
+      },
+      makeEngineState({
+        unlockedTechIds: allNonInfiniteTechs,
+        solarSails: 500,
+        dysonLayers: [
+          { layerIndex: 1, enabled: true, orbitRadiusAu: 1.0, inclinationDeg: 0, targetStructurePoints: 100, structurePoints: 90, cellPoints: 0 },
+          { layerIndex: 2, enabled: true, orbitRadiusAu: 1.4, inclinationDeg: 30, targetStructurePoints: 200, structurePoints: 0, cellPoints: 0 },
+        ],
+        nodeStates: {
+          star: { inputs: { 'in-0': { itemId: 'antimatter_fuel_rod', amount: 10 } }, outputs: {} },
+          silo: { inputs: { 'in-0': { itemId: 'small_carrier_rocket', amount: 20 } }, outputs: {} },
+        },
+      }),
+      1,
+    );
+
+    // 2 stacked silos fire at 10 rockets/min -> in 18s launches 3 rockets (+30 structure pts)
+    // Layer 1 finishes 90->100, then Layer 2 receives the remaining ~20 structure pts
+    for (let i = 0; i < 1080; i++) eng.stepOnce(1 / 60);
+    const tel1 = eng.getTelemetrySnapshot();
+    expect(tel1.global.dysonLayers[0].structurePoints).toBeGreaterThanOrEqual(100);
+    expect(tel1.global.dysonLayers[1].structurePoints).toBeGreaterThan(10);
+    const expectedAbsorb = 15 + 0.15 * tel1.global.dysonStructurePoints;
+    expect(tel1.global.dysonAbsorbRatePerMin).toBeCloseTo(expectedAbsorb, 0);
+
+    const orbitPowerBase = tel1.global.dysonOrbitPowerKw;
+    eng.updateDysonConfig(tel1.global.dysonLayers, 2.4);
+    eng.stepOnce(1 / 60);
+    const tel2 = eng.getTelemetrySnapshot();
+    expect(tel2.global.dysonLuminosityMultiplier).toBe(2.4);
+    expect(tel2.global.dysonOrbitPowerKw / orbitPowerBase).toBeCloseTo(2.4, 1);
+  });
+
+  it('enforces four-way splitter input priority (top_priority / bottom_priority / balanced) to prevent return-loop deadlocks', () => {
+    const runSplitter = (priority: 'balanced' | 'top_priority' | 'bottom_priority') => {
+      const eng = new FixedTimestepEngine({ tickRateHz: 60 });
+      eng.initFromSnapshot(
+        {
+          activeBoardId: 'b1',
+          nodes: [
+            { id: 'spl', boardId: 'b1', buildingId: 'splitter', enabled: true, stackCount: 1, splitterMode: 'even', splitterInputPriority: priority },
+            { id: 'dst', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+          ],
+          edges: [
+            { id: 'e-out', boardId: 'b1', source: 'spl', sourceHandle: 'out-0', target: 'dst', targetHandle: 'in-0', beltTier: 1 },
+          ],
+        },
+        makeEngineState({
+          nodeStates: {
+            spl: {
+              inputs: {
+                'in-0': { itemId: 'refined_oil', amount: 20 },
+                'in-1': { itemId: 'refined_oil', amount: 20 },
+              },
+              outputs: {
+                // Constrain out-0 headroom to 10 (cap 32 - 22 = 10)
+                'out-0': { itemId: 'refined_oil', amount: 22 },
+              },
+            },
+          },
+        }),
+        1,
+      );
+      eng.stepOnce(1 / 60);
+      const st = eng.exportStateSnapshot().nodeStates.spl;
+      return {
+        in0Left: st?.inputs['in-0']?.amount ?? 0,
+        in1Left: st?.inputs['in-1']?.amount ?? 0,
+      };
+    };
+
+    const topRes = runSplitter('top_priority');
+    expect(topRes.in0Left).toBeLessThan(topRes.in1Left);
+    expect(topRes.in1Left).toBeCloseTo(20, 1);
+
+    const botRes = runSplitter('bottom_priority');
+    expect(botRes.in1Left).toBeLessThan(botRes.in0Left);
+    expect(botRes.in0Left).toBeCloseTo(20, 1);
+
+    const balRes = runSplitter('balanced');
+    expect(Math.abs(balRes.in0Left - balRes.in1Left)).toBeLessThan(0.5);
+  });
+
+  it('runs refine_reforming, calibrated thermal fuel burn rates (HFR 3/m, crude 40/m, refined 36/m), and stacked generators', () => {
+    expect(ITEMS_BY_ID.hydrogen_fuel_rod.fuelBurnRatePerMin).toBe(3);
+    expect(ITEMS_BY_ID.crude_oil.fuelBurnRatePerMin).toBe(40);
+    expect(ITEMS_BY_ID.refined_oil.fuelBurnRatePerMin).toBe(36);
+    expect(BUILDINGS_BY_ID.thermal_power_plant.stackKind).toBe('generator');
+    expect(BUILDINGS_BY_ID.mini_fusion_plant.stackKind).toBe('generator');
+    expect(BUILDINGS_BY_ID.artificial_star.stackKind).toBe('generator');
+
+    const eng = new FixedTimestepEngine({ tickRateHz: 60 });
+    eng.initFromSnapshot(
+      {
+        activeBoardId: 'b1',
+        nodes: [
+          { id: 'therm', boardId: 'b1', buildingId: 'thermal_power_plant', enabled: true, stackCount: 2 },
+          { id: 'ref', boardId: 'b1', buildingId: 'oil_refinery', enabled: true, stackCount: 1, recipeId: 'refine_reforming' },
+          { id: 'dst', boardId: 'b1', buildingId: 'fluid_tank', enabled: true, stackCount: 1 },
+        ],
+        edges: [
+          { id: 'e-out', boardId: 'b1', source: 'ref', sourceHandle: 'out-0', target: 'dst', targetHandle: 'in-0', beltTier: 2 },
+        ],
+      },
+      makeEngineState({
+        unlockedTechIds: allNonInfiniteTechs,
+        nodeStates: {
+          therm: { inputs: { 'in-0': { itemId: 'hydrogen_fuel_rod', amount: 20 } }, outputs: {} },
+          ref: {
+            inputs: {
+              'in-0': { itemId: 'refined_oil', amount: 10 },
+              'in-1': { itemId: 'hydrogen', amount: 10 },
+              'in-2': { itemId: 'coal_ore', amount: 10 },
+            },
+            outputs: {},
+          },
+        },
+      }),
+      1,
+    );
+    for (let i = 0; i < 600; i++) eng.stepOnce(1 / 60); // 10 seconds
+    const tel = eng.getTelemetrySnapshot();
+    // 2x stacked thermal power plant -> 2 * 2160 = 4320 kW, burning 2 * 3 = 6 HFR/min
+    expect(tel.nodes.therm.powerKw).toBeCloseTo(4320, 0);
+    expect(tel.global.itemRates.hydrogen_fuel_rod?.consPerMin).toBeCloseTo(6, 0);
+    // refine_reforming: 4s cycle yields 3 refined_oil -> 10s => ~7.5 refined_oil produced
+    expect(
+      tel.nodes.dst.storageSummary?.find((s) => s.itemId === 'refined_oil')?.amount ?? 0,
+    ).toBeGreaterThan(6);
+  });
+
+  it('supports lava_acid sulfuric_acid pumping, same-system free ILS vs cross-system space_warper consumption, warpStarved, and warper refund', () => {
+    // 1. Natural sulfuric_acid vein pumps cleanly via water_pump
+    const pumpEng = new FixedTimestepEngine({ tickRateHz: 60 });
+    pumpEng.initFromSnapshot(
+      {
+        activeBoardId: LAVA_ACID_BOARD_ID,
+        boards: [{ id: LAVA_ACID_BOARD_ID, planetKind: 'lava_acid', solarMultiplier: 1.45, starSystem: 'volcanic' }],
+        nodes: [
+          { id: 'solar', boardId: LAVA_ACID_BOARD_ID, buildingId: 'solar_panel', enabled: true, stackCount: 2 },
+          { id: 'vein', boardId: LAVA_ACID_BOARD_ID, buildingId: 'ore_vein', enabled: true, stackCount: 1, veinResource: 'sulfuric_acid', veinPorts: 1 },
+          { id: 'pump', boardId: LAVA_ACID_BOARD_ID, buildingId: 'water_pump', enabled: true, stackCount: 1 },
+        ],
+        edges: [
+          { id: 'e-v', boardId: LAVA_ACID_BOARD_ID, source: 'vein', sourceHandle: 'out-0', target: 'pump', targetHandle: 'in-0', beltTier: 1, isVeinCoupling: true },
+        ],
+      },
+      makeEngineState({ unlockedTechIds: allNonInfiniteTechs }),
+      1,
+    );
+    for (let i = 0; i < 120; i++) pumpEng.stepOnce(1 / 60);
+    expect(pumpEng.getTelemetrySnapshot().nodes.pump.outputBuffers[0]?.itemId).toBe('sulfuric_acid');
+    expect(pumpEng.getTelemetrySnapshot().nodes.pump.outputBuffers[0]?.amount ?? 0).toBeGreaterThan(1);
+
+    // 2. Same-system ILS ('home' -> 'home') needs 0 warpers; cross-system ('home' -> 'volcanic') blocks when < 2 warpers and consumes warpers when loaded
+    const ilsGraph: EngineGraphSnapshot = {
+      activeBoardId: STARTER_BOARD_ID,
+      boards: [
+        { id: STARTER_BOARD_ID, planetKind: 'terrestrial', solarMultiplier: 1, starSystem: 'home' },
+        { id: DESERT_BOARD_ID, planetKind: 'desert', solarMultiplier: 1.3, starSystem: 'home' },
+        { id: LAVA_ACID_BOARD_ID, planetKind: 'lava_acid', solarMultiplier: 1.45, starSystem: 'volcanic' },
+      ],
+      nodes: [
+        { id: 'star-h', boardId: STARTER_BOARD_ID, buildingId: 'artificial_star', enabled: true, stackCount: 1 },
+        { id: 'star-d', boardId: DESERT_BOARD_ID, buildingId: 'artificial_star', enabled: true, stackCount: 1 },
+        { id: 'star-v', boardId: LAVA_ACID_BOARD_ID, buildingId: 'artificial_star', enabled: true, stackCount: 1 },
+        {
+          id: 'ils-home',
+          boardId: STARTER_BOARD_ID,
+          buildingId: 'interstellar_logistics_station',
+          enabled: true,
+          stackCount: 1,
+          vesselCount: 5,
+          warperCount: 0,
+          logisticsSlots: [
+            { itemId: 'iron_ingot', localMode: 'storage', remoteMode: 'supply', maxQuota: 5000 },
+            { itemId: 'sulfuric_acid', localMode: 'storage', remoteMode: 'demand', maxQuota: 5000 },
+          ],
+        },
+        {
+          id: 'ils-desert',
+          boardId: DESERT_BOARD_ID,
+          buildingId: 'interstellar_logistics_station',
+          enabled: true,
+          stackCount: 1,
+          vesselCount: 5,
+          warperCount: 0,
+          logisticsSlots: [
+            { itemId: 'iron_ingot', localMode: 'storage', remoteMode: 'demand', maxQuota: 5000 },
+          ],
+        },
+        {
+          id: 'ils-volc',
+          boardId: LAVA_ACID_BOARD_ID,
+          buildingId: 'interstellar_logistics_station',
+          enabled: true,
+          stackCount: 1,
+          vesselCount: 5,
+          warperCount: 0,
+          logisticsSlots: [
+            { itemId: 'sulfuric_acid', localMode: 'storage', remoteMode: 'supply', maxQuota: 5000 },
+          ],
+        },
+      ],
+      edges: [],
+    };
+
+    const ilsEng = new FixedTimestepEngine({ tickRateHz: 60 });
+    ilsEng.initFromSnapshot(
+      ilsGraph,
+      makeEngineState({
+        unlockedTechIds: allNonInfiniteTechs,
+        warehouse: { space_warper: 50 },
+        nodeStates: {
+          'star-h': { inputs: { 'in-0': { itemId: 'antimatter_fuel_rod', amount: 10 } }, outputs: {} },
+          'star-d': { inputs: { 'in-0': { itemId: 'antimatter_fuel_rod', amount: 10 } }, outputs: {} },
+          'star-v': { inputs: { 'in-0': { itemId: 'antimatter_fuel_rod', amount: 10 } }, outputs: {} },
+          'ils-home': { inputs: {}, outputs: {}, storage: { iron_ingot: 1000 }, vesselCount: 5, warperCount: 0 },
+          'ils-desert': { inputs: {}, outputs: {}, storage: {}, vesselCount: 5, warperCount: 0 },
+          'ils-volc': { inputs: {}, outputs: {}, storage: { sulfuric_acid: 1000 }, vesselCount: 5, warperCount: 0 },
+        },
+      }),
+      1,
+    );
+
+    for (let i = 0; i < 600; i++) ilsEng.stepOnce(1 / 60);
+    const telNoWarp = ilsEng.getTelemetrySnapshot();
+    // Same-system transfer succeeded without warpers
+    expect(telNoWarp.nodes['ils-desert'].logisticsStorage?.iron_ingot ?? 0).toBeGreaterThan(50);
+    // Cross-system transfer blocked with warpStarved = true
+    expect(telNoWarp.nodes['ils-home'].logisticsStorage?.sulfuric_acid ?? 0).toBe(0);
+    expect(telNoWarp.nodes['ils-home'].warpStarved || telNoWarp.nodes['ils-volc'].warpStarved).toBe(true);
+
+    // Load 20 warpers into ils-volc from backpack
+    expect(ilsEng.setLogisticsVehicles('ils-volc', 'warper', 20)).toBe(20);
+    expect(ilsEng.getBackpackTotals().space_warper).toBe(30);
+
+    for (let i = 0; i < 1200; i++) ilsEng.stepOnce(1 / 60); // 20s -> > 200 units transferred -> consumes warpers
+    const telWithWarp = ilsEng.getTelemetrySnapshot();
+    expect(telWithWarp.nodes['ils-home'].logisticsStorage?.sulfuric_acid ?? 0).toBeGreaterThan(200);
+    expect(telWithWarp.nodes['ils-volc'].warperCount ?? 20).toBeLessThan(20);
+    expect(telWithWarp.nodes['ils-volc'].warpStarved).toBeUndefined();
+
+    // Demolishing ils-volc via patchGraph refunds remaining warpers to backpack
+    const warpersLeft = telWithWarp.nodes['ils-volc'].warperCount ?? 0;
+    const backpackBefore = ilsEng.getBackpackTotals().space_warper ?? 0;
+    ilsEng.patchGraph(
+      STARTER_BOARD_ID,
+      ilsGraph.nodes.filter((n) => n.id !== 'ils-volc'),
+      [],
+      ilsGraph.boards,
+      true,
+    );
+    expect(ilsEng.getBackpackTotals().space_warper).toBeCloseTo(backpackBefore + warpersLeft, 0);
+  });
+
+  it('enforces per-item backpackQuotas on storageSyncMaterials auto-sync', () => {
+    const graph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        { id: 'src', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1, storageOutFilter: 'iron_ingot' },
+        { id: 'dst', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1, storageSyncMaterials: true },
+      ],
+      edges: [
+        { id: 'e1', boardId: 'b1', source: 'src', sourceHandle: 'out-0', target: 'dst', targetHandle: 'in-0', beltTier: 2 },
+      ],
+    };
+    const eng = new FixedTimestepEngine({ tickRateHz: 60 });
+    eng.initFromSnapshot(
+      graph,
+      makeEngineState({
+        warehouse: { iron_ingot: 10 },
+        backpackQuotas: { iron_ingot: 25 },
+        nodeStates: {
+          src: { inputs: {}, outputs: {}, storage: { iron_ingot: 100 } },
+        },
+      }),
+      1,
+    );
+    for (let i = 0; i < 600; i++) eng.stepOnce(1 / 60);
+    // Sync must stop cleanly at quota = 25!
+    expect(eng.getBackpackTotals().iron_ingot).toBe(25);
+    expect(eng.getTelemetrySnapshot().global.backpackQuotas.iron_ingot).toBe(25);
+
+    // Raising quota to 40 resumes syncing up to 40
+    eng.setBackpackQuota('iron_ingot', 40);
+    for (let i = 0; i < 600; i++) eng.stepOnce(1 / 60);
+    expect(eng.getBackpackTotals().iron_ingot).toBe(40);
+  });
+
+  it('supports repeatable Tier 10 infinite techs with scaling white matrix costs, totalUniverseMatrixUploaded, bonuses, and full V5 snapshot round-trip', () => {
+    // Check helper math (base 800 * (1 + 0.5 * level) => 800, 1200, 1600)
+    expect(getTechCostForLevel('inf_vein_utilization', {}).universe_matrix).toBe(800);
+    expect(
+      getTechCostForLevel('inf_vein_utilization', { inf_vein_utilization: 1 }).universe_matrix,
+    ).toBe(1200);
+    expect(
+      getTechCostForLevel('inf_vein_utilization', { inf_vein_utilization: 2 }).universe_matrix,
+    ).toBe(1600);
+    expect(getEffectiveMiningMultiplier(allNonInfiniteTechs, { inf_vein_utilization: 3 })).toBeCloseTo(
+      getMiningBonusMultiplier(allNonInfiniteTechs) * 1.3,
+      4,
+    );
+    expect(getRayTransmissionEfficiency({ inf_ray_transmission: 2 })).toBeCloseTo(
+      1 - 0.2 * Math.pow(0.85, 2),
+      4,
+    );
+    expect(getLogisticsCarrierMultiplier({ inf_logistics_carrier: 2 })).toBeCloseTo(1.4, 4);
+    expect(getLogisticsBonusMultiplier(allNonInfiniteTechs)).toBeGreaterThanOrEqual(2);
+    expect(getResearchSpeedMultiplier({ inf_research_speed: 3 })).toBeCloseTo(1.75, 4);
+
+    const eng = new FixedTimestepEngine({ tickRateHz: 60 });
+    eng.initFromSnapshot(
+      {
+        activeBoardId: 'b1',
+        nodes: [
+          { id: 'star', boardId: 'b1', buildingId: 'artificial_star', enabled: true, stackCount: 1 },
+          { id: 'src', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1, storageOutFilter: 'universe_matrix' },
+          { id: 'lab', boardId: 'b1', buildingId: 'matrix_lab_mk2', enabled: true, stackCount: 10, labMode: 'research' },
+        ],
+        edges: [
+          { id: 'e1', boardId: 'b1', source: 'src', sourceHandle: 'out-0', target: 'lab', targetHandle: 'in-5', beltTier: 3 },
+        ],
+      },
+      makeEngineState({
+        unlockedTechIds: allNonInfiniteTechs,
+        researchQueue: ['inf_vein_utilization'],
+        activeTechId: 'inf_vein_utilization',
+        techProgress: {
+          inf_vein_utilization: { em_matrix: 0, energy_matrix: 0, universe_matrix: 795 },
+        },
+        nodeStates: {
+          star: { inputs: { 'in-0': { itemId: 'antimatter_fuel_rod', amount: 10 } }, outputs: {} },
+          src: { inputs: {}, outputs: {}, storage: { universe_matrix: 100 } },
+        },
+      }),
+      1,
+    );
+
+    for (let i = 0; i < 600; i++) eng.stepOnce(1 / 60);
+    const notices = eng.drainTechUnlockNotices();
+    const infNotice = notices.find((n) => n.techId === 'inf_vein_utilization');
+    expect(infNotice).toBeDefined();
+    expect(infNotice?.infiniteLevel).toBe(1);
+
+    const tel = eng.getTelemetrySnapshot();
+    expect(tel.global.infiniteTechLevels.inf_vein_utilization).toBe(1);
+    expect(tel.global.totalUniverseMatrixUploaded).toBeGreaterThanOrEqual(5);
+    // Infinite tech is NOT added to unlockedTechIds so it remains repeatedly queueable
+    expect(tel.global.unlockedTechIds).not.toContain('inf_vein_utilization');
+
+    // Re-queueing for Lv.2 works and requires 800 universe_matrix
+    eng.enqueueTech('inf_vein_utilization', 'append');
+    expect(eng.getTelemetrySnapshot().global.researchQueue).toEqual(['inf_vein_utilization']);
+
+    // Snapshot round-trip preserves all V5 fields
+    const saved = eng.exportStateSnapshot(99999);
+    expect(saved.infiniteTechLevels?.inf_vein_utilization).toBe(1);
+    expect(saved.totalUniverseMatrixUploaded).toBeGreaterThanOrEqual(5);
+    expect(saved.dysonLayers).toHaveLength(4);
+
+    const restored = new FixedTimestepEngine({ tickRateHz: 60 });
+    restored.initFromSnapshot({ activeBoardId: 'b1', nodes: [], edges: [] }, saved, 1);
+    const rTel = restored.getTelemetrySnapshot();
+    expect(rTel.global.infiniteTechLevels.inf_vein_utilization).toBe(1);
+    expect(rTel.global.totalUniverseMatrixUploaded).toBeGreaterThanOrEqual(5);
   });
 });

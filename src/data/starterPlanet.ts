@@ -8,20 +8,26 @@ import type {
   EngineeringEdgeData,
   FactoryNodeData,
   PlanetKind,
+  StarSystemId,
 } from '@/types';
 
 export const STARTER_BOARD_ID = 'board-mediterranean';
 export const DESERT_BOARD_ID = 'board-desert';
 export const CRYO_BOARD_ID = 'board-cryo';
 export const GAS_GIANT_BOARD_ID = 'board-gas-giant';
+export const LAVA_ACID_BOARD_ID = 'planet-5';
+export const BLUE_GIANT_BOARD_ID = 'planet-6';
+
+export type PlanetSlot = 1 | 2 | 3 | 4 | 5 | 6;
 
 export interface SolarSystemPlanetTemplate {
-  slot: 1 | 2 | 3 | 4;
+  slot: PlanetSlot;
   id: string;
   code: string;
   name: string;
   planetKind: PlanetKind;
   solarMultiplier: number;
+  starSystem: StarSystemId;
   description: string;
 }
 
@@ -33,6 +39,7 @@ export const SOLAR_SYSTEM_PLANETS: readonly SolarSystemPlanetTemplate[] = [
     name: '地中海母星',
     planetKind: 'terrestrial',
     solarMultiplier: 1.0,
+    starSystem: 'home',
     description: '温和海洋行星：铁×2、铜×2、石×1、煤×1、水×1、原油×2（无硅无钛）。',
   },
   {
@@ -42,6 +49,7 @@ export const SOLAR_SYSTEM_PLANETS: readonly SolarSystemPlanetTemplate[] = [
     name: '风蚀荒漠星',
     planetKind: 'terrestrial',
     solarMultiplier: 1.3,
+    starSystem: 'home',
     description: '强日照硅钛矿星 (1.3x 光照)：硅石×3、钛石×3、铁×1、铜×1、石×1（无水无油）。',
   },
   {
@@ -51,6 +59,7 @@ export const SOLAR_SYSTEM_PLANETS: readonly SolarSystemPlanetTemplate[] = [
     name: '极寒珍奇星',
     planetKind: 'terrestrial',
     solarMultiplier: 0.85,
+    starSystem: 'home',
     description: '冰封珍奇行星 (0.85x 光照)：可燃冰×2、金伯利矿×2、钛石×2、硅石×2、水×1。',
   },
   {
@@ -60,12 +69,33 @@ export const SOLAR_SYSTEM_PLANETS: readonly SolarSystemPlanetTemplate[] = [
     name: '环带气态巨星',
     planetKind: 'gas_giant',
     solarMultiplier: 0.6,
+    starSystem: 'home',
     description: '气态巨星赤道采集带：6 座赤道轨道锚点，仅允许部署免电轨道采集器开采氢与重氢。',
+  },
+  {
+    slot: 5,
+    id: LAVA_ACID_BOARD_ID,
+    code: '05',
+    name: '熔岩硫酸星',
+    planetKind: 'lava_acid',
+    solarMultiplier: 1.45,
+    starSystem: 'volcanic',
+    description: '外星系熔岩珍奇行星 (1.45x 光照)：硫酸海×2（抽水站直抽）、天然有机晶体、刺笋结晶、光栅石及铁/铜/钛/煤矿。',
+  },
+  {
+    slot: 6,
+    id: BLUE_GIANT_BOARD_ID,
+    code: '06',
+    name: '蓝巨星极磁伴星',
+    planetKind: 'blue_giant_moon',
+    solarMultiplier: 1.8,
+    starSystem: 'blue_giant',
+    description: 'O 型蓝巨星深空伴星 (1.8x 光照，解锁 2.4x 戴森球光度锚点)：单极磁石×2、分形硅石×2、金伯利、硅/钛/铁/铜矿。',
   },
 ] as const;
 
 export function getSolarSystemPlanetTemplate(
-  slot: 1 | 2 | 3 | 4,
+  slot: PlanetSlot,
 ): SolarSystemPlanetTemplate {
   return SOLAR_SYSTEM_PLANETS[slot - 1];
 }
@@ -74,6 +104,23 @@ export function getSolarSystemPlanetById(
   boardId: string,
 ): SolarSystemPlanetTemplate | undefined {
   return SOLAR_SYSTEM_PLANETS.find((p) => p.id === boardId);
+}
+
+export function getStarSystemForBoard(
+  boardId: string,
+  boards?: readonly Pick<CanvasBoard, 'id' | 'starSystem'>[],
+): StarSystemId {
+  if (boards) {
+    const found = boards.find((b) => b.id === boardId);
+    if (found?.starSystem) {
+      return found.starSystem;
+    }
+  }
+  const tpl = getSolarSystemPlanetById(boardId);
+  if (tpl) return tpl.starSystem;
+  if (boardId === LAVA_ACID_BOARD_ID || boardId === 'planet-5') return 'volcanic';
+  if (boardId === BLUE_GIANT_BOARD_ID || boardId === 'planet-6') return 'blue_giant';
+  return 'home';
 }
 
 export const STARTER_DEFAULT_VIEWPORT: Viewport = { x: 40, y: 25, zoom: 0.25 };
@@ -596,6 +643,264 @@ const GAS_GIANT_ORBIT_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
 ];
 
+const LAVA_ACID_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
+  {
+    id: `${LAVA_ACID_BOARD_ID}-vein-acid-01`,
+    anchor: { x: 280, y: 280 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '硫酸海洋 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'sulfuric_acid',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${LAVA_ACID_BOARD_ID}-vein-spiniform-01`,
+    anchor: { x: 1960, y: 260 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '刺笋结晶簇 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'spiniform_stalagmite_crystal',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${LAVA_ACID_BOARD_ID}-vein-grating-01`,
+    anchor: { x: 3760, y: 300 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '光栅石晶脉 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'optical_grating_crystal',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${LAVA_ACID_BOARD_ID}-vein-organic-01`,
+    anchor: { x: 320, y: 1520 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '天然有机晶体 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'organic_crystal',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${LAVA_ACID_BOARD_ID}-vein-acid-02`,
+    anchor: { x: 2040, y: 1500 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '硫酸海洋 #02',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'sulfuric_acid',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${LAVA_ACID_BOARD_ID}-vein-titanium-01`,
+    anchor: { x: 3860, y: 1540 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '火山钛矿簇 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'titanium_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${LAVA_ACID_BOARD_ID}-vein-iron-01`,
+    anchor: { x: 280, y: 2780 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '熔岩富铁矿 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'iron_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${LAVA_ACID_BOARD_ID}-vein-copper-01`,
+    anchor: { x: 2020, y: 2780 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '熔岩红铜矿 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'copper_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${LAVA_ACID_BOARD_ID}-vein-coal-01`,
+    anchor: { x: 3820, y: 2820 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '焦炭黑煤矿 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'coal_ore',
+      veinPorts: 2,
+    },
+  },
+];
+
+const BLUE_GIANT_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
+  {
+    id: `${BLUE_GIANT_BOARD_ID}-vein-unipolar-01`,
+    anchor: { x: 280, y: 280 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '单极磁石脉 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'unipolar_magnet',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${BLUE_GIANT_BOARD_ID}-vein-fractal-01`,
+    anchor: { x: 1980, y: 260 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '分形硅石簇 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'fractal_silicon',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${BLUE_GIANT_BOARD_ID}-vein-unipolar-02`,
+    anchor: { x: 3760, y: 320 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '单极磁石脉 #02',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'unipolar_magnet',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${BLUE_GIANT_BOARD_ID}-vein-kimberlite-01`,
+    anchor: { x: 320, y: 1540 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '蓝星金伯利 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'kimberlite_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${BLUE_GIANT_BOARD_ID}-vein-fractal-02`,
+    anchor: { x: 2040, y: 1520 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '分形硅石簇 #02',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'fractal_silicon',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${BLUE_GIANT_BOARD_ID}-vein-silicon-01`,
+    anchor: { x: 3860, y: 1560 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '蓝星硅石矿 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'silicon_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${BLUE_GIANT_BOARD_ID}-vein-titanium-01`,
+    anchor: { x: 280, y: 2800 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '蓝星钛石矿 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'titanium_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${BLUE_GIANT_BOARD_ID}-vein-iron-01`,
+    anchor: { x: 2020, y: 2780 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '蓝星富铁矿 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'iron_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${BLUE_GIANT_BOARD_ID}-vein-copper-01`,
+    anchor: { x: 3820, y: 2820 },
+    jitterX: 80,
+    jitterY: 60,
+    data: {
+      buildingId: 'ore_vein',
+      label: '蓝星红铜矿 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'copper_ore',
+      veinPorts: 3,
+    },
+  },
+];
+
 function createMulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -654,10 +959,10 @@ function resolveOrganicPositions(
 }
 
 /**
- * Creates a CanvasBoard metadata record for one of the 4 fixed solar system planets.
+ * Creates a CanvasBoard metadata record for one of the 6 fixed star-cluster planets.
  */
 export function createPlanetBoard(
-  slot: 1 | 2 | 3 | 4,
+  slot: PlanetSlot,
   createdAt: number = Date.now(),
 ): CanvasBoard {
   const tpl = getSolarSystemPlanetTemplate(slot);
@@ -669,14 +974,15 @@ export function createPlanetBoard(
     planetSlot: tpl.slot,
     planetKind: tpl.planetKind,
     solarMultiplier: tpl.solarMultiplier,
+    starSystem: tpl.starSystem,
   };
 }
 
 /**
- * Generates the terrain graph snapshot for one of the 4 fixed solar system planets.
+ * Generates the terrain graph snapshot for one of the 6 fixed star-cluster planets.
  */
 export function createPlanetBoardGraph(
-  slot: 1 | 2 | 3 | 4,
+  slot: PlanetSlot,
   seed?: number,
 ): BoardGraphSnapshot {
   const blueprints =
@@ -686,7 +992,11 @@ export function createPlanetBoardGraph(
         ? DESERT_TERRAIN_BLUEPRINTS
         : slot === 3
           ? CRYO_TERRAIN_BLUEPRINTS
-          : GAS_GIANT_ORBIT_BLUEPRINTS;
+          : slot === 4
+            ? GAS_GIANT_ORBIT_BLUEPRINTS
+            : slot === 5
+              ? LAVA_ACID_TERRAIN_BLUEPRINTS
+              : BLUE_GIANT_TERRAIN_BLUEPRINTS;
 
   const layoutSeed =
     seed ?? (((Date.now() + slot * 7919) ^ 0x5f3759df) >>> 0);
@@ -708,8 +1018,8 @@ export function createPlanetBoardGraph(
 }
 
 /**
- * Ensures all fixed solar system planets unlocked by `unlockedTechIds` exist in
- * `boards` & `graphs` (and backfills V2 planet metadata onto legacy Slot-1 boards).
+ * Ensures all fixed star-cluster planets unlocked by `unlockedTechIds` exist in
+ * `boards` & `graphs` (and backfills V2/V5 planet metadata onto legacy boards).
  */
 export function ensureUnlockedPlanetBoards(
   boards: readonly CanvasBoard[],
@@ -729,7 +1039,8 @@ export function ensureUnlockedPlanetBoards(
     if (
       b.planetSlot === tpl.slot &&
       b.planetKind === tpl.planetKind &&
-      b.solarMultiplier === tpl.solarMultiplier
+      b.solarMultiplier === tpl.solarMultiplier &&
+      b.starSystem === tpl.starSystem
     ) {
       return b;
     }
@@ -738,12 +1049,13 @@ export function ensureUnlockedPlanetBoards(
       planetSlot: b.planetSlot ?? tpl.slot,
       planetKind: b.planetKind ?? tpl.planetKind,
       solarMultiplier: b.solarMultiplier ?? tpl.solarMultiplier,
+      starSystem: b.starSystem ?? tpl.starSystem,
     };
   });
   const nextGraphs: Record<string, BoardGraphSnapshot> = { ...graphs };
   const addedBoardIds: string[] = [];
 
-  for (let slot = 1 as 1 | 2 | 3 | 4; slot <= maxSlot; slot = (slot + 1) as 1 | 2 | 3 | 4) {
+  for (let slot = 1 as PlanetSlot; slot <= maxSlot; slot = (slot + 1) as PlanetSlot) {
     const tpl = getSolarSystemPlanetTemplate(slot);
     const exists = nextBoards.some(
       (b) => b.planetSlot === slot || b.id === tpl.id,

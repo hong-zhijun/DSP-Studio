@@ -1,9 +1,14 @@
 import type { Edge, Node, Viewport } from '@xyflow/react';
-import { createStarterPlanetWorkspace } from '@/data/starterPlanet';
+import {
+  createStarterPlanetWorkspace,
+  ensureUnlockedPlanetBoards,
+  getSolarSystemPlanetById,
+} from '@/data/starterPlanet';
 import type { EngineStateSnapshot } from '@/engine/protocol';
 import type {
   BlueprintModuleSpec,
   CanvasBoard,
+  DysonShellLayerConfig,
   EngineeringEdgeData,
   FactoryNodeData,
 } from '@/types';
@@ -243,6 +248,8 @@ export function migrateAndValidateEnvelope(
     };
   }
 
+  const normalizedPayload = normalizeV5WorkspacePayload(workingPayload);
+
   const now = Date.now();
   const createdAt =
     typeof record.createdAt === 'number' && Number.isFinite(record.createdAt)
@@ -261,7 +268,256 @@ export function migrateAndValidateEnvelope(
       schemaVersion: CURRENT_SCHEMA_VERSION,
       createdAt,
       updatedAt,
-      payload: workingPayload,
+      payload: normalizedPayload,
     },
+  };
+}
+
+function normalizeDysonLayersForSave(
+  rawLayers: readonly DysonShellLayerConfig[] | undefined,
+  legacyStructurePoints: number,
+  legacyCellSails: number,
+): DysonShellLayerConfig[] {
+  const defaults: DysonShellLayerConfig[] = [
+    {
+      layerIndex: 1,
+      enabled: true,
+      orbitRadiusAu: 1.0,
+      inclinationDeg: 12,
+      targetStructurePoints: 2000,
+      structurePoints: Math.max(0, legacyStructurePoints),
+      cellPoints: Math.max(0, legacyCellSails),
+    },
+    {
+      layerIndex: 2,
+      enabled: false,
+      orbitRadiusAu: 1.35,
+      inclinationDeg: -28,
+      targetStructurePoints: 4000,
+      structurePoints: 0,
+      cellPoints: 0,
+    },
+    {
+      layerIndex: 3,
+      enabled: false,
+      orbitRadiusAu: 1.75,
+      inclinationDeg: 45,
+      targetStructurePoints: 6000,
+      structurePoints: 0,
+      cellPoints: 0,
+    },
+    {
+      layerIndex: 4,
+      enabled: false,
+      orbitRadiusAu: 2.2,
+      inclinationDeg: -60,
+      targetStructurePoints: 10000,
+      structurePoints: 0,
+      cellPoints: 0,
+    },
+  ];
+  if (!Array.isArray(rawLayers) || rawLayers.length === 0) {
+    return defaults;
+  }
+  const byIdx = new Map<number, DysonShellLayerConfig>();
+  for (const l of rawLayers) {
+    if (
+      l &&
+      (l.layerIndex === 1 ||
+        l.layerIndex === 2 ||
+        l.layerIndex === 3 ||
+        l.layerIndex === 4)
+    ) {
+      byIdx.set(l.layerIndex, l);
+    }
+  }
+  return defaults.map((def) => {
+    const incoming = byIdx.get(def.layerIndex);
+    if (!incoming) return def;
+    return {
+      layerIndex: def.layerIndex,
+      enabled: def.layerIndex === 1 ? true : Boolean(incoming.enabled),
+      orbitRadiusAu:
+        typeof incoming.orbitRadiusAu === 'number' &&
+        Number.isFinite(incoming.orbitRadiusAu)
+          ? Math.max(0.5, Math.min(4, incoming.orbitRadiusAu))
+          : def.orbitRadiusAu,
+      inclinationDeg:
+        typeof incoming.inclinationDeg === 'number' &&
+        Number.isFinite(incoming.inclinationDeg)
+          ? Math.max(-90, Math.min(90, incoming.inclinationDeg))
+          : def.inclinationDeg,
+      targetStructurePoints:
+        typeof incoming.targetStructurePoints === 'number' &&
+        Number.isFinite(incoming.targetStructurePoints)
+          ? Math.max(100, Math.floor(incoming.targetStructurePoints))
+          : def.targetStructurePoints,
+      structurePoints:
+        typeof incoming.structurePoints === 'number' &&
+        Number.isFinite(incoming.structurePoints)
+          ? Math.max(0, incoming.structurePoints)
+          : def.structurePoints,
+      cellPoints:
+        typeof incoming.cellPoints === 'number' &&
+        Number.isFinite(incoming.cellPoints)
+          ? Math.max(0, incoming.cellPoints)
+          : def.cellPoints,
+    };
+  });
+}
+
+function normalizeV5WorkspacePayload(
+  payload: WorkspaceSavePayload,
+): WorkspaceSavePayload {
+  // 1. Backfill V5 starSystem / planetSlot metadata on known solar system boards
+  let boards: CanvasBoard[] = payload.boards.map((b) => {
+    const tpl = getSolarSystemPlanetById(b.id);
+    if (!tpl) return b;
+    const needsBackfill =
+      b.starSystem !== tpl.starSystem ||
+      b.planetSlot !== tpl.slot ||
+      b.planetKind !== tpl.planetKind ||
+      b.solarMultiplier !== tpl.solarMultiplier;
+    if (!needsBackfill) return b;
+    return {
+      ...b,
+      planetSlot: tpl.slot,
+      planetKind: tpl.planetKind,
+      solarMultiplier: tpl.solarMultiplier,
+      starSystem: tpl.starSystem,
+    };
+  });
+
+  // 2. Normalize V5 node fields across all board graphs
+  let graphs: Record<string, BoardGraphState> = {};
+  for (const [boardId, graph] of Object.entries(payload.graphs)) {
+    graphs[boardId] = {
+      ...graph,
+      nodes: graph.nodes.map((node) => {
+        const data = node.data;
+        if (!data || typeof data !== 'object') return node;
+        let nextData = data;
+        let changed = false;
+
+        if (
+          data.proliferatorMode !== undefined &&
+          data.proliferatorMode !== 'extra' &&
+          data.proliferatorMode !== 'speedup'
+        ) {
+          nextData = { ...nextData };
+          delete nextData.proliferatorMode;
+          changed = true;
+        }
+        if (
+          data.splitterInputPriority !== undefined &&
+          data.splitterInputPriority !== 'balanced' &&
+          data.splitterInputPriority !== 'top_priority' &&
+          data.splitterInputPriority !== 'bottom_priority'
+        ) {
+          nextData = { ...nextData };
+          delete nextData.splitterInputPriority;
+          changed = true;
+        }
+        if (data.buildingId === 'interstellar_logistics_station') {
+          if (data.warperCount !== undefined) {
+            const clamped = Math.max(
+              0,
+              Math.min(200, Math.floor(Number(data.warperCount) || 0)),
+            );
+            if (clamped !== data.warperCount) {
+              nextData = { ...nextData, warperCount: clamped };
+              changed = true;
+            }
+          }
+        } else if (data.warperCount !== undefined) {
+          nextData = { ...nextData };
+          delete nextData.warperCount;
+          changed = true;
+        }
+
+        return changed ? { ...node, data: nextData } : node;
+      }),
+    };
+  }
+
+  // 3. For solar-system saves, ensure newly unlocked V5 planet boards (slots 2..6) exist
+  const isSolarSystemSave = boards.some(
+    (b) => getSolarSystemPlanetById(b.id) !== undefined,
+  );
+  if (isSolarSystemSave && payload.engineState?.unlockedTechIds) {
+    const ensured = ensureUnlockedPlanetBoards(
+      boards,
+      graphs,
+      payload.engineState.unlockedTechIds,
+    );
+    boards = ensured.boards;
+    graphs = ensured.graphs;
+  }
+
+  // 4. Backfill V5 fields on engineState (preserving researchQueue undefined on legacy saves)
+  let engineState = payload.engineState;
+  if (engineState) {
+    const cleanInfiniteLevels: Partial<Record<string, number>> = {};
+    if (
+      engineState.infiniteTechLevels &&
+      typeof engineState.infiniteTechLevels === 'object'
+    ) {
+      for (const [k, v] of Object.entries(engineState.infiniteTechLevels)) {
+        if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+          cleanInfiniteLevels[k] = Math.floor(v);
+        }
+      }
+    }
+
+    const cleanBackpackQuotas: Partial<Record<string, number>> = {};
+    if (
+      engineState.backpackQuotas &&
+      typeof engineState.backpackQuotas === 'object'
+    ) {
+      for (const [k, v] of Object.entries(engineState.backpackQuotas)) {
+        if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+          cleanBackpackQuotas[k] = Math.floor(v);
+        }
+      }
+    }
+
+    const totalUniverseMatrixUploaded =
+      typeof engineState.totalUniverseMatrixUploaded === 'number' &&
+      Number.isFinite(engineState.totalUniverseMatrixUploaded) &&
+      engineState.totalUniverseMatrixUploaded > 0
+        ? engineState.totalUniverseMatrixUploaded
+        : 0;
+
+    const dysonLuminosityMultiplier =
+      typeof engineState.dysonLuminosityMultiplier === 'number' &&
+      Number.isFinite(engineState.dysonLuminosityMultiplier)
+        ? Math.max(1, Math.min(2.4, engineState.dysonLuminosityMultiplier))
+        : 1;
+
+    const dysonLayers = normalizeDysonLayersForSave(
+      engineState.dysonLayers,
+      typeof engineState.dysonStructurePoints === 'number'
+        ? engineState.dysonStructurePoints
+        : 0,
+      typeof engineState.dysonCellSails === 'number'
+        ? engineState.dysonCellSails
+        : 0,
+    );
+
+    engineState = {
+      ...engineState,
+      infiniteTechLevels: cleanInfiniteLevels as EngineStateSnapshot['infiniteTechLevels'],
+      totalUniverseMatrixUploaded,
+      backpackQuotas: cleanBackpackQuotas as EngineStateSnapshot['backpackQuotas'],
+      dysonLuminosityMultiplier,
+      dysonLayers,
+    };
+  }
+
+  return {
+    ...payload,
+    boards,
+    graphs,
+    ...(engineState ? { engineState } : {}),
   };
 }

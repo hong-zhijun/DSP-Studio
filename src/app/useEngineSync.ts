@@ -44,6 +44,7 @@ export function useEngineSync(): void {
   const lastObservedSailsRef = useRef(0);
   const lastObservedStructurePointsRef = useRef(0);
   const lastObservedCellSailsRef = useRef(0);
+  const lastObservedInfiniteLevelSumRef = useRef(0);
   const lastObservedResearchQueueKeyRef = useRef('');
   const lastSyncedTechKeyRef = useRef('');
 
@@ -75,6 +76,9 @@ export function useEngineSync(): void {
       lastObservedCellSailsRef.current = Math.floor(
         state?.dysonCellSails ?? 0,
       );
+      lastObservedInfiniteLevelSumRef.current = Object.values(
+        state?.infiniteTechLevels ?? {},
+      ).reduce((acc, v) => acc + (typeof v === 'number' ? v : 0), 0);
       const queue =
         state?.researchQueue ??
         (state?.activeTechId ? [state.activeTechId] : []);
@@ -157,6 +161,9 @@ export function useEngineSync(): void {
             const structurePoints = Math.floor(global.dysonStructurePoints ?? 0);
             const cellSails = Math.floor(global.dysonCellSails ?? 0);
             const sails = Math.floor(global.dysonSolarSails ?? 0);
+            const infiniteLevelSum = Object.values(
+              global.infiniteTechLevels ?? {},
+            ).reduce((acc, v) => acc + (typeof v === 'number' ? v : 0), 0);
 
             const techCountChanged =
               techIds.length !== lastObservedTechCountRef.current;
@@ -168,19 +175,23 @@ export function useEngineSync(): void {
               structurePoints !== lastObservedStructurePointsRef.current;
             const cellSailsChanged =
               cellSails !== lastObservedCellSailsRef.current;
+            const infiniteChanged =
+              infiniteLevelSum !== lastObservedInfiniteLevelSumRef.current;
 
             if (
               techCountChanged ||
               sailsChanged ||
               queueChanged ||
               structureChanged ||
-              cellSailsChanged
+              cellSailsChanged ||
+              infiniteChanged
             ) {
               lastObservedTechCountRef.current = techIds.length;
               if (sailsChanged) lastObservedSailsRef.current = sails;
               lastObservedResearchQueueKeyRef.current = queueKey;
               lastObservedStructurePointsRef.current = structurePoints;
               lastObservedCellSailsRef.current = cellSails;
+              lastObservedInfiniteLevelSumRef.current = infiniteLevelSum;
 
               if (hydratedRef.current) {
                 if (!cloudOverwriteProtectedRef.current) {
@@ -199,14 +210,23 @@ export function useEngineSync(): void {
             }
             const currentUnlocked =
               useRuntimeStore.getState().global.unlockedTechIds;
-            const merged = currentUnlocked.includes(event.notice.techId)
-              ? currentUnlocked
-              : [...currentUnlocked, event.notice.techId];
-            lastSyncedTechKeyRef.current = merged.join(',');
-            syncUnlockedPlanetsForTechs(merged);
-            scheduleLocalSnapshotSave();
             const unlockedTechDef = TECH_BY_ID[event.notice.techId];
-            if (unlockedTechDef?.isVictoryTech) {
+            if (!unlockedTechDef?.isInfinite) {
+              const merged = currentUnlocked.includes(event.notice.techId)
+                ? currentUnlocked
+                : [...currentUnlocked, event.notice.techId];
+              lastSyncedTechKeyRef.current = merged.join(',');
+              syncUnlockedPlanetsForTechs(merged);
+            }
+            scheduleLocalSnapshotSave();
+            if (unlockedTechDef?.isInfinite) {
+              const lv = event.notice.infiniteLevel ?? 1;
+              toast.success(`∞ 无限科技升级：${event.notice.techName} Lv.${lv}`, {
+                description: event.notice.nextTechName
+                  ? `全局增益已即时生效，队列已切换至：${event.notice.nextTechName}。`
+                  : '全局星系增益已即时生效，可继续重复研究提升等级。',
+              });
+            } else if (unlockedTechDef?.isVictoryTech) {
               toast.success(`★ ${event.notice.techName}`, {
                 description:
                   '恭喜完成主脑戴森球终极工程使命！全星系采集 2.5× 与物流机船运力 2.0× 已全面激活！',
@@ -466,6 +486,7 @@ export function useEngineSync(): void {
           type: 'PATCH_GRAPH',
           activeBoardId: snapshot.activeBoardId,
           boards: snapshot.boards,
+          boardStarSystems: snapshot.boardStarSystems,
           nodes: snapshot.nodes,
           edges: snapshot.edges,
           refundRemovedNodes: !isVisitor,

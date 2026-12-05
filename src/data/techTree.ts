@@ -19,13 +19,17 @@ export type TechId =
   | 'hyper_logistics_2'
   | 'steel_thruster'
   | 'semiconductor_processor'
+  | 'proliferator_tech_1'
   | 'planetary_exploration_1'
   | 'structure_matrix_tech'
   | 'planetary_logistics'
   | 'titanium_alloy_fluid'
+  | 'proliferator_tech_2'
+  | 'fractionation_storage'
   | 'interstellar_logistics'
   | 'deuterium_fusion'
   | 'information_matrix_tech'
+  | 'proliferator_tech_3'
   | 'gas_giant_harvest'
   | 'plane_hyper_industry'
   | 'dyson_shell_rocket'
@@ -33,12 +37,18 @@ export type TechId =
   | 'quantum_chemical_chip'
   | 'particle_collider_strange'
   | 'gravity_matrix_photon'
+  | 'space_warper_systems'
   | 'self_evolving_lab_tech'
   | 'antimatter_artificial_star'
+  | 'deep_space_expedition'
   | 'universe_matrix_tech'
-  | 'mission_accomplished';
+  | 'mission_accomplished'
+  | 'inf_vein_utilization'
+  | 'inf_ray_transmission'
+  | 'inf_logistics_carrier'
+  | 'inf_research_speed';
 
-export type TechTier = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+export type TechTier = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
 
 export interface TechCost {
   em_matrix: number;
@@ -61,7 +71,8 @@ export interface TechDef {
   unlockBuildings: BuildingId[];
   unlockRecipes: RecipeId[];
   unlockBeltTier?: BeltTier;
-  unlockPlanetSlot?: 2 | 3 | 4;
+  beltStackCap?: 1 | 2 | 4;
+  unlockPlanetSlot?: 2 | 3 | 4 | 5 | 6;
   backpackSlotCap?: number;
   processorStackCap?: number;
   verticalStackCap?: number;
@@ -69,6 +80,7 @@ export interface TechDef {
   logisticsBonusMultiplier?: number;
   unlockReceiverPhoton?: boolean;
   isVictoryTech?: boolean;
+  isInfinite?: boolean;
 }
 
 export const TECH_TREE_LIST: TechDef[] = [
@@ -187,11 +199,11 @@ export const TECH_TREE_LIST: TechDef[] = [
     tier: 3,
     name: '硫酸化工与裂解',
     code: 'T08',
-    description: '解锁化工厂、硫酸合成与 X 射线裂解（精炼油与氢灵活转化）。',
+    description: '解锁化工厂、硫酸合成、X 射线裂解与重整精炼（原油—精炼油—氢双向灵活平衡）。',
     prerequisites: ['energy_matrix_tech'],
     cost: { em_matrix: 600, energy_matrix: 400 },
     unlockBuildings: ['chemical_plant'],
-    unlockRecipes: ['chem_sulfuric_acid', 'refine_xray'],
+    unlockRecipes: ['chem_sulfuric_acid', 'refine_xray', 'refine_reforming'],
   },
   {
     id: 'graphene_mk2',
@@ -277,24 +289,36 @@ export const TECH_TREE_LIST: TechDef[] = [
     ],
   },
   {
-    id: 'planetary_exploration_1',
+    id: 'proliferator_tech_1',
     order: 15,
     tier: 5,
-    name: '行星际探索 I · 荒漠星',
+    name: '增产剂 Mk.I 与自动喷涂',
     code: 'T15',
-    description: '解锁 [02] 风蚀荒漠星（富含硅石/钛石、1.3x 光照）与钛块冶炼。',
+    description: '解锁 [SPR] 喷涂机与增产剂 Mk.I（额外产出 +12.5% 或生产加速 +25%，支持自喷涂扩容）。',
+    prerequisites: ['steel_thruster', 'chemical_tech'],
+    cost: { em_matrix: 600, energy_matrix: 400 },
+    unlockBuildings: ['spray_coater'],
+    unlockRecipes: ['chem_proliferator_mk1'],
+  },
+  {
+    id: 'planetary_exploration_1',
+    order: 16,
+    tier: 5,
+    name: '行星际探索 I · 荒漠星',
+    code: 'T16',
+    description: '解锁 [02] 风蚀荒漠星（富含硅石/钛石、1.3x 光照）、钛块冶炼与氢燃料棒配方。',
     prerequisites: ['steel_thruster', 'semiconductor_processor'],
     cost: { em_matrix: 1000, energy_matrix: 800 },
     unlockBuildings: [],
-    unlockRecipes: ['smelt_titanium_ingot'],
+    unlockRecipes: ['smelt_titanium_ingot', 'craft_hydrogen_fuel_rod'],
     unlockPlanetSlot: 2,
   },
   {
     id: 'structure_matrix_tech',
-    order: 16,
+    order: 17,
     tier: 5,
     name: '结构矩阵 (黄糖)',
-    code: 'T16',
+    code: 'T17',
     description: '解锁金刚石、塑料、有机晶体及结构矩阵（黄糖）合成配方。',
     prerequisites: ['chemical_tech'],
     cost: { em_matrix: 1200, energy_matrix: 1000 },
@@ -308,10 +332,10 @@ export const TECH_TREE_LIST: TechDef[] = [
   },
   {
     id: 'planetary_logistics',
-    order: 17,
+    order: 18,
     tier: 6,
     name: '行星内物流系统',
-    code: 'T17',
+    code: 'T18',
     description: '解锁行星内物流站 (PLS) 与物流运输机；全局背包扩容至 32 格。',
     prerequisites: [
       'planetary_exploration_1',
@@ -325,10 +349,10 @@ export const TECH_TREE_LIST: TechDef[] = [
   },
   {
     id: 'titanium_alloy_fluid',
-    order: 18,
+    order: 19,
     tier: 6,
     name: '钛合金冶金与流体储罐',
-    code: 'T18',
+    code: 'T19',
     description: '解锁钛合金、加力推进器与大容量垂直储液罐。',
     prerequisites: [
       'vertical_logistics_1',
@@ -340,11 +364,41 @@ export const TECH_TREE_LIST: TechDef[] = [
     unlockRecipes: ['smelt_titanium_alloy', 'craft_reinforced_thruster'],
   },
   {
+    id: 'proliferator_tech_2',
+    order: 20,
+    tier: 6,
+    name: '增产剂 Mk.II 与自动集装',
+    code: 'T20',
+    description: '解锁 [PIL] 自动集装机与增产剂 Mk.II（+20% 额外产出 / +50% 加速）；传送带集装上限升至 2 层（蓝带 3600/m）。',
+    prerequisites: [
+      'proliferator_tech_1',
+      'semiconductor_processor',
+      'structure_matrix_tech',
+      'hyper_logistics_2',
+    ],
+    cost: { em_matrix: 1200, energy_matrix: 900, structure_matrix: 500 },
+    unlockBuildings: ['automatic_piler'],
+    unlockRecipes: ['chem_proliferator_mk2'],
+    beltStackCap: 2,
+  },
+  {
+    id: 'fractionation_storage',
+    order: 21,
+    tier: 6,
+    name: '重氢分馏与电网储能',
+    code: 'T21',
+    description: '提前于黄糖阶段解锁分馏塔、蓄电器组装、蓄电器阵列与能量枢纽 (±45 MW)。',
+    prerequisites: ['titanium_alloy_fluid', 'hyper_logistics_2'],
+    cost: { em_matrix: 1500, energy_matrix: 1100, structure_matrix: 800 },
+    unlockBuildings: ['fractionator', 'accumulator_node', 'energy_exchanger'],
+    unlockRecipes: ['craft_accumulator'],
+  },
+  {
     id: 'interstellar_logistics',
-    order: 19,
+    order: 22,
     tier: 6,
     name: '星际物流与极寒珍奇星',
-    code: 'T19',
+    code: 'T22',
     description: '解锁星际物流站 (ILS)、星际运输船、[03] 极寒珍奇星及可燃冰/金伯利珍奇配方。',
     prerequisites: ['planetary_logistics', 'titanium_alloy_fluid'],
     cost: { em_matrix: 1600, energy_matrix: 1200, structure_matrix: 900 },
@@ -357,32 +411,11 @@ export const TECH_TREE_LIST: TechDef[] = [
     unlockPlanetSlot: 3,
   },
   {
-    id: 'deuterium_fusion',
-    order: 20,
-    tier: 6,
-    name: '重氢分馏、储能与微型聚变',
-    code: 'T20',
-    description: '解锁分馏塔、氘核燃料棒、微型聚变电站 (+15 MW)、蓄电器阵列与能量枢纽 (±45 MW)。',
-    prerequisites: [
-      'titanium_alloy_fluid',
-      'hyper_logistics_2',
-      'information_matrix_tech',
-    ],
-    cost: { em_matrix: 1800, energy_matrix: 1400, structure_matrix: 1200 },
-    unlockBuildings: [
-      'fractionator',
-      'mini_fusion_plant',
-      'accumulator_node',
-      'energy_exchanger',
-    ],
-    unlockRecipes: ['craft_deuteron_fuel_rod', 'craft_accumulator'],
-  },
-  {
     id: 'information_matrix_tech',
-    order: 21,
+    order: 23,
     tier: 6,
     name: '信息矩阵 (紫糖)',
-    code: 'T21',
+    code: 'T23',
     description: '解锁碳纳米管、框架材料、粒子宽带及信息矩阵（紫糖）合成配方。',
     prerequisites: ['graphene_mk2', 'titanium_alloy_fluid'],
     cost: { em_matrix: 2000, energy_matrix: 1600, structure_matrix: 1400 },
@@ -395,11 +428,41 @@ export const TECH_TREE_LIST: TechDef[] = [
     ],
   },
   {
+    id: 'deuterium_fusion',
+    order: 24,
+    tier: 6,
+    name: '氘核燃料棒与微型聚变',
+    code: 'T24',
+    description: '解锁氘核燃料棒与微型聚变电站 (+15 MW/台，支持阵列并联)。',
+    prerequisites: ['fractionation_storage', 'information_matrix_tech'],
+    cost: { em_matrix: 1800, energy_matrix: 1400, structure_matrix: 1200 },
+    unlockBuildings: ['mini_fusion_plant'],
+    unlockRecipes: ['craft_deuteron_fuel_rod'],
+  },
+  {
+    id: 'proliferator_tech_3',
+    order: 25,
+    tier: 7,
+    name: '增产剂 Mk.III 与集装物流整合',
+    code: 'T25',
+    description: '解锁增产剂 Mk.III（+25% 额外产出 / +100% 生产加速）；传送带集装上限升至 4 层（蓝带 7200/m）。',
+    prerequisites: ['proliferator_tech_2', 'information_matrix_tech'],
+    cost: {
+      em_matrix: 2200,
+      energy_matrix: 1800,
+      structure_matrix: 1400,
+      information_matrix: 900,
+    },
+    unlockBuildings: [],
+    unlockRecipes: ['chem_proliferator_mk3'],
+    beltStackCap: 4,
+  },
+  {
     id: 'gas_giant_harvest',
-    order: 22,
+    order: 26,
     tier: 7,
     name: '气态巨星轨道采集',
-    code: 'T22',
+    code: 'T26',
     description: '解锁 [04] 环带气态巨星与轨道采集器，无限开采星际氢与重氢。',
     prerequisites: ['interstellar_logistics', 'information_matrix_tech'],
     cost: {
@@ -414,10 +477,10 @@ export const TECH_TREE_LIST: TechDef[] = [
   },
   {
     id: 'plane_hyper_industry',
-    order: 23,
+    order: 27,
     tier: 7,
     name: '位面超工业与极速集装 III',
-    code: 'T23',
+    code: 'T27',
     description: '解锁大型采矿机、位面熔炉 (2.0x) 与制造台 Mk.III (1.5x)；背包升至 48 格，加工阵列 ×12，堆叠 15 层，采矿机、抽水站、原油萃取站与轨道采集器产出 1.5x。',
     prerequisites: ['information_matrix_tech', 'hyper_logistics_2'],
     cost: {
@@ -435,11 +498,11 @@ export const TECH_TREE_LIST: TechDef[] = [
   },
   {
     id: 'dyson_shell_rocket',
-    order: 24,
+    order: 28,
     tier: 7,
     name: '垂直发射与永久戴森球壳',
-    code: 'T24',
-    description: '解锁戴森球组件、小型运载火箭与垂直发射井，构筑永不衰减的恒星戴森壳。',
+    code: 'T28',
+    description: '解锁戴森球组件、小型运载火箭与垂直发射井，构筑永不衰减的多层恒星戴森壳。',
     prerequisites: [
       'dyson_swarm_tech',
       'deuterium_fusion',
@@ -457,13 +520,13 @@ export const TECH_TREE_LIST: TechDef[] = [
       'craft_small_carrier_rocket',
     ],
   },
-  // V3 Endgame Techs (T25 ~ T32, Tier 8 ~ 9)
+  // V3 & V5 Endgame Techs (T29 ~ T38, Tier 8 ~ 9)
   {
     id: 'titanium_glass_casimir',
-    order: 25,
+    order: 29,
     tier: 8,
     name: '钛化玻璃与卡西米尔晶体',
-    code: 'T25',
+    code: 'T29',
     description: '解锁钛化玻璃与卡西米尔晶体配方，开启量子光学与高阶材料加工链路。',
     prerequisites: ['titanium_alloy_fluid', 'information_matrix_tech'],
     cost: {
@@ -477,10 +540,10 @@ export const TECH_TREE_LIST: TechDef[] = [
   },
   {
     id: 'quantum_chemical_chip',
-    order: 26,
+    order: 30,
     tier: 8,
     name: '位面过滤、量子芯片与量子化工',
-    code: 'T26',
+    code: 'T30',
     description: '解锁量子化工厂 (2.0x) 及位面过滤器、量子芯片核心量子计算组件配方。',
     prerequisites: ['titanium_glass_casimir', 'plane_hyper_industry'],
     cost: {
@@ -494,10 +557,10 @@ export const TECH_TREE_LIST: TechDef[] = [
   },
   {
     id: 'particle_collider_strange',
-    order: 27,
+    order: 31,
     tier: 8,
     name: '高能粒子对撞与奇异物质',
-    code: 'T27',
+    code: 'T31',
     description: '解锁微型粒子对撞机及粒子容器、对撞制重氢、奇异物质合成配方。',
     prerequisites: ['deuterium_fusion', 'information_matrix_tech'],
     cost: {
@@ -515,10 +578,10 @@ export const TECH_TREE_LIST: TechDef[] = [
   },
   {
     id: 'gravity_matrix_photon',
-    order: 28,
+    order: 32,
     tier: 8,
     name: '引力矩阵与狄拉克逆变',
-    code: 'T28',
+    code: 'T32',
     description: '解锁引力透镜、引力矩阵（绿糖）并开放射线接收站临界光子生成模式与透镜翻倍催化。',
     prerequisites: [
       'ray_receiver_tech',
@@ -537,11 +600,36 @@ export const TECH_TREE_LIST: TechDef[] = [
     unlockReceiverPhoton: true,
   },
   {
+    id: 'space_warper_systems',
+    order: 33,
+    tier: 8,
+    name: '空间翘曲与熔岩硫酸星系',
+    code: 'T33',
+    description: '解锁空间翘曲器双合成路线、[05] 熔岩硫酸星（外星系直抽硫酸/有机晶体/刺笋/光栅石）及三大珍奇捷径配方。',
+    prerequisites: ['gravity_matrix_photon', 'interstellar_logistics'],
+    cost: {
+      em_matrix: 4200,
+      energy_matrix: 3600,
+      structure_matrix: 3200,
+      information_matrix: 2800,
+      gravity_matrix: 1200,
+    },
+    unlockBuildings: [],
+    unlockRecipes: [
+      'craft_space_warper_lens',
+      'craft_space_warper_green',
+      'craft_cnt_spiniform',
+      'craft_casimir_grating',
+      'craft_photon_combiner_grating',
+    ],
+    unlockPlanetSlot: 5,
+  },
+  {
     id: 'self_evolving_lab_tech',
-    order: 29,
+    order: 34,
     tier: 9,
     name: '自演化算力矩阵与超限集装',
-    code: 'T29',
+    code: 'T34',
     description: '解锁自演化研究站 (2.5x)；背包扩容至 64 格，加工阵列 ×16，垂直堆叠 20 层，采集效率 2.0x。',
     prerequisites: ['gravity_matrix_photon'],
     cost: {
@@ -560,10 +648,10 @@ export const TECH_TREE_LIST: TechDef[] = [
   },
   {
     id: 'antimatter_artificial_star',
-    order: 30,
+    order: 35,
     tier: 9,
     name: '质能对撞与人造恒星',
-    code: 'T30',
+    code: 'T35',
     description: '解锁人造恒星 (+72 MW) 及临界光子裂解反物质、反物质燃料棒终极能源产线。',
     prerequisites: ['gravity_matrix_photon'],
     cost: {
@@ -577,11 +665,33 @@ export const TECH_TREE_LIST: TechDef[] = [
     unlockRecipes: ['collider_antimatter', 'craft_antimatter_fuel_rod'],
   },
   {
+    id: 'deep_space_expedition',
+    order: 36,
+    tier: 9,
+    name: '蓝巨星深空远征与单极磁学',
+    code: 'T36',
+    description: '解锁 [06] 蓝巨星极磁伴星（单极磁石/分形硅石，激活 2.4x 蓝巨星戴森球光度锚点）及分形硅/单极磁终局捷径配方。',
+    prerequisites: ['space_warper_systems', 'antimatter_artificial_star'],
+    cost: {
+      em_matrix: 4800,
+      energy_matrix: 4200,
+      structure_matrix: 3800,
+      information_matrix: 3400,
+      gravity_matrix: 2400,
+    },
+    unlockBuildings: [],
+    unlockRecipes: [
+      'craft_crystal_silicon_fractal',
+      'craft_mag_container_unipolar',
+    ],
+    unlockPlanetSlot: 6,
+  },
+  {
     id: 'universe_matrix_tech',
-    order: 31,
+    order: 37,
     tier: 9,
     name: '宇宙矩阵 (白糖)',
-    code: 'T31',
+    code: 'T37',
     description: '解锁终极宇宙矩阵（白糖）六合一大成配方；行星无人机与星际运输船运力提升至 1.5x。',
     prerequisites: ['self_evolving_lab_tech', 'antimatter_artificial_star'],
     cost: {
@@ -597,11 +707,11 @@ export const TECH_TREE_LIST: TechDef[] = [
   },
   {
     id: 'mission_accomplished',
-    order: 32,
+    order: 38,
     tier: 9,
     name: '宇宙探索 · 任务完成！',
-    code: 'T32',
-    description: '上传 4000 枚宇宙矩阵点亮主脑终极任务通关！全局采集效率升至 2.5x，无人机与运输船运力升至 2.0x。',
+    code: 'T38',
+    description: '上传 4000 枚宇宙矩阵点亮主脑终极任务通关！全局采集效率升至 2.5x，无人机与运输船运力升至 2.0x，并开放 Tier 10 无限科技。',
     prerequisites: ['universe_matrix_tech'],
     cost: {
       em_matrix: 0,
@@ -613,6 +723,59 @@ export const TECH_TREE_LIST: TechDef[] = [
     miningBonusMultiplier: 2.5,
     logisticsBonusMultiplier: 2.0,
     isVictoryTech: true,
+  },
+  // Tier 10 Infinite Repeatable Techs (T39 ~ T42)
+  {
+    id: 'inf_vein_utilization',
+    order: 39,
+    tier: 10,
+    name: '矿物利用（无限）',
+    code: 'T39',
+    description: '每级永久提升全星系采矿机、抽水站、原油萃取站与轨道采集器采集速率 +10%（可无限重复研究）。',
+    prerequisites: ['mission_accomplished'],
+    cost: { em_matrix: 0, energy_matrix: 0, universe_matrix: 800 },
+    unlockBuildings: [],
+    unlockRecipes: [],
+    isInfinite: true,
+  },
+  {
+    id: 'inf_ray_transmission',
+    order: 40,
+    tier: 10,
+    name: '射线传输效率（无限）',
+    code: 'T40',
+    description: '每级降低射线接收站无线传输损耗（效率 1 - 0.20 × 0.85^Lv，渐近趋近 100%）。',
+    prerequisites: ['mission_accomplished'],
+    cost: { em_matrix: 0, energy_matrix: 0, universe_matrix: 800 },
+    unlockBuildings: [],
+    unlockRecipes: [],
+    isInfinite: true,
+  },
+  {
+    id: 'inf_logistics_carrier',
+    order: 41,
+    tier: 10,
+    name: '物流载具扩容（无限）',
+    code: 'T41',
+    description: '每级永久提升物流运输机与星际运输船单趟运载量及调度吞吐上限 +20%。',
+    prerequisites: ['mission_accomplished'],
+    cost: { em_matrix: 0, energy_matrix: 0, universe_matrix: 1000 },
+    unlockBuildings: [],
+    unlockRecipes: [],
+    isInfinite: true,
+  },
+  {
+    id: 'inf_research_speed',
+    order: 42,
+    tier: 10,
+    name: '量子科研算力（无限）',
+    code: 'T42',
+    description: '每级永久提升全部矩阵研究站科研上传速率 +25%。',
+    prerequisites: ['mission_accomplished'],
+    cost: { em_matrix: 0, energy_matrix: 0, universe_matrix: 1000 },
+    unlockBuildings: [],
+    unlockRecipes: [],
+    isInfinite: true,
   },
 ];
 
@@ -668,6 +831,74 @@ export function getMaxBeltTier(unlockedTechIds: readonly TechId[]): BeltTier {
     }
   }
   return maxTier;
+}
+
+export function getMaxBeltStack(unlockedTechIds: readonly TechId[]): 1 | 2 | 4 {
+  let cap: 1 | 2 | 4 = 1;
+  for (const techId of unlockedTechIds) {
+    const nextCap = TECH_BY_ID[techId]?.beltStackCap;
+    if (nextCap && nextCap > cap) {
+      cap = nextCap;
+    }
+  }
+  return cap;
+}
+
+export function getInfiniteTechLevel(
+  infiniteTechLevels: Partial<Record<TechId, number>> | undefined,
+  techId: TechId,
+): number {
+  const raw = infiniteTechLevels?.[techId];
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return 0;
+  }
+  return Math.floor(raw);
+}
+
+export function getTechCostForLevel(
+  techId: TechId,
+  infiniteTechLevels?: Partial<Record<TechId, number>>,
+): TechCost {
+  const tech = TECH_BY_ID[techId];
+  if (!tech) return { em_matrix: 0, energy_matrix: 0 };
+  if (!tech.isInfinite) return tech.cost;
+  const level = getInfiniteTechLevel(infiniteTechLevels, techId);
+  const baseWhite = tech.cost.universe_matrix ?? 800;
+  return {
+    em_matrix: 0,
+    energy_matrix: 0,
+    universe_matrix: Math.round(baseWhite * (1 + 0.5 * level)),
+  };
+}
+
+export function getEffectiveMiningMultiplier(
+  unlockedTechIds: readonly TechId[],
+  infiniteTechLevels?: Partial<Record<TechId, number>>,
+): number {
+  const base = getMiningBonusMultiplier(unlockedTechIds);
+  const level = getInfiniteTechLevel(infiniteTechLevels, 'inf_vein_utilization');
+  return base * (1 + 0.1 * level);
+}
+
+export function getRayTransmissionEfficiency(
+  infiniteTechLevels?: Partial<Record<TechId, number>>,
+): number {
+  const level = getInfiniteTechLevel(infiniteTechLevels, 'inf_ray_transmission');
+  return 1 - 0.2 * Math.pow(0.85, level);
+}
+
+export function getLogisticsCarrierMultiplier(
+  infiniteTechLevels?: Partial<Record<TechId, number>>,
+): number {
+  const level = getInfiniteTechLevel(infiniteTechLevels, 'inf_logistics_carrier');
+  return 1 + 0.2 * level;
+}
+
+export function getResearchSpeedMultiplier(
+  infiniteTechLevels?: Partial<Record<TechId, number>>,
+): number {
+  const level = getInfiniteTechLevel(infiniteTechLevels, 'inf_research_speed');
+  return 1 + 0.25 * level;
 }
 
 export function getMaxStackCount(
@@ -732,8 +963,8 @@ export function isVictoryUnlocked(
 
 export function getMaxUnlockedPlanetSlot(
   unlockedTechIds: readonly TechId[],
-): 1 | 2 | 3 | 4 {
-  let maxSlot: 1 | 2 | 3 | 4 = 1;
+): 1 | 2 | 3 | 4 | 5 | 6 {
+  let maxSlot: 1 | 2 | 3 | 4 | 5 | 6 = 1;
   for (const techId of unlockedTechIds) {
     const slot = TECH_BY_ID[techId]?.unlockPlanetSlot;
     if (slot && slot > maxSlot) {
@@ -763,7 +994,7 @@ export function canResearchTech(
   const tech = TECH_BY_ID[techId];
   if (!tech) return false;
   const unlocked = new Set(unlockedTechIds);
-  if (unlocked.has(techId)) return false;
+  if (!tech.isInfinite && unlocked.has(techId)) return false;
   return tech.prerequisites.every((req) => unlocked.has(req));
 }
 
@@ -795,11 +1026,17 @@ const MATRIX_HANDLE_IDS = [
   'in-5',
 ] as const;
 
-export function getRequiredTechMatrices(tech: TechDef): RequiredMatrixSpec[] {
+export function getRequiredTechMatrices(
+  tech: TechDef,
+  infiniteTechLevels?: Partial<Record<TechId, number>>,
+): RequiredMatrixSpec[] {
+  const effectiveCost = tech.isInfinite
+    ? getTechCostForLevel(tech.id, infiniteTechLevels)
+    : tech.cost;
   const result: RequiredMatrixSpec[] = [];
   for (let i = 0; i < MATRIX_ITEM_IDS.length; i++) {
     const itemId = MATRIX_ITEM_IDS[i];
-    const cost = tech.cost[itemId] ?? 0;
+    const cost = effectiveCost[itemId] ?? 0;
     if (cost > 0) {
       result.push({
         itemId,
@@ -819,19 +1056,22 @@ export function computeTechPrerequisiteChain(
   if (!targetTech) return [];
 
   const unlocked = new Set<TechId>(unlockedTechIds);
-  if (unlocked.has(targetTechId)) return [];
+  if (!targetTech.isInfinite && unlocked.has(targetTechId)) return [];
 
   // Recursively collect all locked prerequisite ancestors plus targetTechId itself
   const needed = new Set<TechId>();
   const stack: TechId[] = [targetTechId];
   while (stack.length > 0) {
     const currentId = stack.pop()!;
-    if (needed.has(currentId) || unlocked.has(currentId)) continue;
     const def = TECH_BY_ID[currentId];
     if (!def) continue;
+    if (needed.has(currentId)) continue;
+    if (!def.isInfinite && unlocked.has(currentId)) continue;
     needed.add(currentId);
     for (const req of def.prerequisites) {
-      if (!unlocked.has(req) && !needed.has(req)) {
+      const reqDef = TECH_BY_ID[req];
+      if (!reqDef) continue;
+      if ((reqDef.isInfinite || !unlocked.has(req)) && !needed.has(req)) {
         stack.push(req);
       }
     }
@@ -904,7 +1144,7 @@ export function normalizeResearchQueue(
     if (accepted.length >= limit) break;
     const def = TECH_BY_ID[techId];
     if (!def) continue;
-    if (unlocked.has(techId) || acceptedSet.has(techId)) continue;
+    if ((!def.isInfinite && unlocked.has(techId)) || acceptedSet.has(techId)) continue;
     const prereqsMet = def.prerequisites.every(
       (req) => unlocked.has(req) || acceptedSet.has(req),
     );

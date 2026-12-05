@@ -60,7 +60,7 @@ export interface TechTreeDialogProps {
 
 const EMPTY_TECH_QUEUE: readonly TechId[] = [];
 
-const TIER_ORDER: readonly TechTier[] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+const TIER_ORDER: readonly TechTier[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 const TIER_TITLES: Record<TechTier, string> = {
   1: 'TIER 01 // 基础工业与热电起步',
@@ -72,6 +72,7 @@ const TIER_TITLES: Record<TechTier, string> = {
   7: 'TIER 07 // 信息矩阵、气巨开采与永久戴森壳',
   8: 'TIER 08 // 量子芯片、粒子对撞与引力矩阵',
   9: 'TIER 09 // 反物质人造恒星与宇宙探索终局',
+  10: 'TIER 10 // 宇宙矩阵无限增益科技',
 };
 
 function computeTechProgressRatio(

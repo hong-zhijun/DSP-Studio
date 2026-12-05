@@ -10,13 +10,18 @@ import type { RecipeId } from '@/data/recipes';
 import type { TechId } from '@/data/techTree';
 import type {
   BlueprintModuleSpec,
+  DysonShellLayerConfig,
   ExchangerMode,
   LabMode,
   LogisticsSlotConfig,
   PlanetKind,
+  ProliferatorMode,
+  ProliferatorTier,
   ReceiverMode,
   SemanticTone,
+  SplitterInputPriority,
   SplitterMode,
+  StarSystemId,
   TunnelRole,
 } from '@/types';
 
@@ -34,6 +39,7 @@ export interface EngineBoardDescriptor {
   id: string;
   planetKind?: PlanetKind;
   solarMultiplier?: number;
+  starSystem?: StarSystemId;
 }
 
 export interface EngineNodeDescriptor {
@@ -46,8 +52,10 @@ export interface EngineNodeDescriptor {
   veinPorts?: number;
   veinYieldRate?: number;
   recipeId?: RecipeId;
+  proliferatorMode?: ProliferatorMode;
   labMode?: LabMode;
   splitterMode?: SplitterMode;
+  splitterInputPriority?: SplitterInputPriority;
   splitterFilterItem?: ItemId | null;
   storageSyncMaterials?: boolean;
   storageLimitRatio?: number;
@@ -56,6 +64,7 @@ export interface EngineNodeDescriptor {
   logisticsSlots?: LogisticsSlotConfig[];
   droneCount?: number;
   vesselCount?: number;
+  warperCount?: number;
   exchangerMode?: ExchangerMode;
   receiverMode?: ReceiverMode;
   tunnelRole?: TunnelRole;
@@ -77,6 +86,7 @@ export interface EngineEdgeDescriptor {
 export interface EngineGraphSnapshot {
   activeBoardId: string;
   boards?: EngineBoardDescriptor[];
+  boardStarSystems?: Partial<Record<string, StarSystemId>>;
   nodes: EngineNodeDescriptor[];
   edges: EngineEdgeDescriptor[];
 }
@@ -86,6 +96,7 @@ export interface PortBufferSnapshot {
   itemId: ItemId | null;
   amount: number;
   capacity: number;
+  sprayLevel?: ProliferatorTier;
 }
 
 export interface NodeRuntimeMetrics {
@@ -95,6 +106,11 @@ export interface NodeRuntimeMetrics {
   loadRatio: number;
   throughputPerMin: number;
   powerKw: number;
+  standby?: boolean;
+  sprayLevel?: ProliferatorTier;
+  proliferatorCharges?: number;
+  proliferatorTier?: ProliferatorTier;
+  piledLayers?: 1 | 2 | 4;
   activeItemId?: ItemId | null;
   inputBuffers: PortBufferSnapshot[];
   outputBuffers: PortBufferSnapshot[];
@@ -106,6 +122,8 @@ export interface NodeRuntimeMetrics {
   accumulatorCapacityKj?: number;
   droneCount?: number;
   vesselCount?: number;
+  warperCount?: number;
+  warpStarved?: boolean;
   activeDrones?: number;
   activeVessels?: number;
   logisticsStorage?: Partial<Record<ItemId, number>>;
@@ -123,6 +141,8 @@ export interface EdgeRuntimeMetrics {
   blocked: boolean;
   itemId: ItemId | null;
   itemTone: SemanticTone;
+  stackLayers?: 1 | 2 | 4;
+  sprayLevel?: ProliferatorTier;
 }
 
 export interface BoardPowerMetrics {
@@ -180,23 +200,31 @@ export interface GlobalTelemetryMetrics {
   dysonSolarSails: number;
   dysonStructurePoints: number;
   dysonCellSails: number;
+  dysonLayers: DysonShellLayerConfig[];
+  dysonLuminosityMultiplier: number;
+  dysonAbsorbRatePerMin: number;
   dysonOrbitPowerKw: number;
   rayReceivedKw: number;
+  rayTransmissionEfficiency: number;
   blueRatePerMin: number;
   redRatePerMin: number;
   yellowRatePerMin: number;
   purpleRatePerMin: number;
   greenRatePerMin: number;
   whiteRatePerMin: number;
+  totalUniverseMatrixUploaded: number;
   logisticsFlights: LogisticsFlightTelemetry[];
   itemRates: Partial<Record<ItemId, ItemRateEntry>>;
   boardItemRates: Partial<Record<ItemId, ItemRateEntry>>;
   materials: MaterialPool;
   warehouse: Partial<Record<ItemId, number>>;
+  backpackQuotas: Partial<Record<ItemId, number>>;
   backpackUsedSlots: number;
   backpackSlotLimit: number;
+  maxBeltStack: 1 | 2 | 4;
   craftQueue: ManualCraftJob[];
   unlockedTechIds: TechId[];
+  infiniteTechLevels: Partial<Record<TechId, number>>;
   activeTechId: TechId | null;
   researchQueue: TechId[];
   techProgress: Record<string, TechProgressEntry>;
@@ -217,12 +245,22 @@ export interface EngineTelemetrySnapshot {
 }
 
 export interface SerializedNodeState {
-  inputs: Record<string, { itemId: ItemId | null; amount: number }>;
-  outputs: Record<string, { itemId: ItemId | null; amount: number }>;
+  inputs: Record<
+    string,
+    { itemId: ItemId | null; amount: number; sprayPoints?: number }
+  >;
+  outputs: Record<
+    string,
+    { itemId: ItemId | null; amount: number; sprayPoints?: number }
+  >;
   storage?: Record<string, number>;
+  storageSprayPoints?: Record<string, number>;
   energyKj?: number;
   droneCount?: number;
   vesselCount?: number;
+  warperCount?: number;
+  proliferatorCharges?: number;
+  proliferatorTier?: ProliferatorTier;
 }
 
 export interface EngineStateSnapshot {
@@ -232,20 +270,26 @@ export interface EngineStateSnapshot {
   speed: number;
   materials: Partial<Record<BuildingMaterialId, number>>;
   warehouse?: Partial<Record<ItemId, number>>;
+  backpackQuotas?: Partial<Record<ItemId, number>>;
   craftQueue?: ManualCraftJob[];
   unlockedTechIds: TechId[];
+  infiniteTechLevels?: Partial<Record<TechId, number>>;
+  totalUniverseMatrixUploaded?: number;
   activeTechId: TechId | null;
   researchQueue?: TechId[];
   techProgress: Record<string, TechProgressEntry>;
   solarSails: number;
   dysonStructurePoints?: number;
   dysonCellSails?: number;
+  dysonLayers?: DysonShellLayerConfig[];
+  dysonLuminosityMultiplier?: number;
   nodeStates: Record<string, SerializedNodeState>;
 }
 
 export interface TechUnlockedNotice {
   techId: TechId;
   techName: string;
+  infiniteLevel?: number;
   nextTechId?: TechId | null;
   nextTechName?: string | null;
 }
@@ -266,6 +310,7 @@ export type EngineCommand =
       type: 'PATCH_GRAPH';
       activeBoardId: string;
       boards?: EngineBoardDescriptor[];
+      boardStarSystems?: Partial<Record<string, StarSystemId>>;
       nodes: EngineNodeDescriptor[];
       edges: EngineEdgeDescriptor[];
       epoch?: number;
@@ -334,8 +379,18 @@ export type EngineCommand =
   | {
       type: 'SET_LOGISTICS_VEHICLES';
       nodeId: string;
-      kind: 'drone' | 'vessel';
+      kind: 'drone' | 'vessel' | 'warper';
       delta: number;
+    }
+  | {
+      type: 'SET_BACKPACK_QUOTA';
+      itemId: ItemId;
+      quota: number | null;
+    }
+  | {
+      type: 'UPDATE_DYSON_CONFIG';
+      layers: DysonShellLayerConfig[];
+      luminosityMultiplier?: number;
     }
   | {
       type: 'STEP_OFFLINE';

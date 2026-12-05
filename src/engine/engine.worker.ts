@@ -61,6 +61,7 @@ function handleCommand(cmd: EngineCommand): void {
           cmd.edges,
           cmd.boards,
           cmd.refundRemovedNodes === true,
+          cmd.boardStarSystems,
         );
         emitTelemetry();
         break;
@@ -132,6 +133,16 @@ function handleCommand(cmd: EngineCommand): void {
       }
       case 'SET_LOGISTICS_VEHICLES': {
         engine.setLogisticsVehicles(cmd.nodeId, cmd.kind, cmd.delta);
+        emitTelemetry();
+        break;
+      }
+      case 'SET_BACKPACK_QUOTA': {
+        engine.setBackpackQuota(cmd.itemId, cmd.quota);
+        emitTelemetry();
+        break;
+      }
+      case 'UPDATE_DYSON_CONFIG': {
+        engine.updateDysonConfig(cmd.layers, cmd.luminosityMultiplier);
         emitTelemetry();
         break;
       }

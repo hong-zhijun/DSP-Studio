@@ -44,14 +44,26 @@ export type RecipeId =
   | 'craft_particle_container'
   | 'craft_graviton_lens'
   | 'craft_antimatter_fuel_rod'
+  | 'craft_hydrogen_fuel_rod'
+  | 'craft_space_warper_lens'
+  | 'craft_space_warper_green'
+  | 'craft_casimir_grating'
+  | 'craft_photon_combiner_grating'
+  | 'craft_crystal_silicon_fractal'
+  | 'craft_mag_container_unipolar'
   | 'refine_plasma'
   | 'refine_xray'
+  | 'refine_reforming'
   | 'chem_sulfuric_acid'
   | 'chem_graphene'
   | 'chem_fire_ice'
   | 'chem_plastic'
   | 'chem_organic_crystal'
   | 'chem_carbon_nanotube'
+  | 'chem_proliferator_mk1'
+  | 'chem_proliferator_mk2'
+  | 'chem_proliferator_mk3'
+  | 'craft_cnt_spiniform'
   | 'collider_deuterium'
   | 'collider_strange_matter'
   | 'collider_antimatter'
@@ -84,6 +96,8 @@ export interface RecipeDef {
   outputs: RecipeSlot[];
   /** Whether this recipe can be hand-crafted in the Warehouse Replicator (DSP rules) */
   handCraftable?: boolean;
+  /** Vanilla DSP rule: only supports proliferator production speedup (no extra products) */
+  speedupOnly?: boolean;
 }
 
 export const RECIPES_LIST: RecipeDef[] = [
@@ -565,6 +579,84 @@ export const RECIPES_LIST: RecipeDef[] = [
     outputs: [{ itemId: 'antimatter_fuel_rod', amount: 2 }],
     handCraftable: false,
   },
+  // V5 Assembler recipes (7)
+  {
+    id: 'craft_hydrogen_fuel_rod',
+    name: '氢燃料棒',
+    facility: 'assembler',
+    durationSec: 6.0,
+    inputs: [
+      { itemId: 'titanium_ingot', amount: 1 },
+      { itemId: 'hydrogen', amount: 10 },
+    ],
+    outputs: [{ itemId: 'hydrogen_fuel_rod', amount: 2 }],
+    handCraftable: true,
+  },
+  {
+    id: 'craft_space_warper_lens',
+    name: '空间翘曲器（透镜）',
+    facility: 'assembler',
+    durationSec: 10.0,
+    inputs: [{ itemId: 'graviton_lens', amount: 1 }],
+    outputs: [{ itemId: 'space_warper', amount: 1 }],
+    handCraftable: true,
+  },
+  {
+    id: 'craft_space_warper_green',
+    name: '空间翘曲器（绿糖高效）',
+    facility: 'assembler',
+    durationSec: 10.0,
+    inputs: [{ itemId: 'gravity_matrix', amount: 1 }],
+    outputs: [{ itemId: 'space_warper', amount: 8 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'craft_casimir_grating',
+    name: '卡西米尔晶体（光栅石捷径）',
+    facility: 'assembler',
+    durationSec: 4.0,
+    inputs: [
+      { itemId: 'optical_grating_crystal', amount: 8 },
+      { itemId: 'graphene', amount: 2 },
+      { itemId: 'hydrogen', amount: 12 },
+    ],
+    outputs: [{ itemId: 'casimir_crystal', amount: 1 }],
+    handCraftable: false,
+  },
+  {
+    id: 'craft_photon_combiner_grating',
+    name: '光子合并器（光栅石捷径）',
+    facility: 'assembler',
+    durationSec: 3.0,
+    inputs: [
+      { itemId: 'optical_grating_crystal', amount: 1 },
+      { itemId: 'circuit_board', amount: 1 },
+    ],
+    outputs: [{ itemId: 'photon_combiner', amount: 1 }],
+    handCraftable: false,
+  },
+  {
+    id: 'craft_crystal_silicon_fractal',
+    name: '晶格硅（分形硅捷径）',
+    facility: 'assembler',
+    durationSec: 1.5,
+    inputs: [{ itemId: 'fractal_silicon', amount: 1 }],
+    outputs: [{ itemId: 'crystal_silicon', amount: 2 }],
+    handCraftable: false,
+  },
+  {
+    id: 'craft_mag_container_unipolar',
+    name: '粒子容器（单极磁捷径）',
+    facility: 'assembler',
+    durationSec: 4.0,
+    inputs: [
+      { itemId: 'unipolar_magnet', amount: 10 },
+      { itemId: 'copper_ingot', amount: 2 },
+    ],
+    outputs: [{ itemId: 'particle_container', amount: 1 }],
+    handCraftable: false,
+  },
 
   // 3. Oil Refinery (2)
   {
@@ -591,6 +683,19 @@ export const RECIPES_LIST: RecipeDef[] = [
       { itemId: 'hydrogen', amount: 3 },
       { itemId: 'energetic_graphite', amount: 1 },
     ],
+  },
+  {
+    id: 'refine_reforming',
+    name: '重整精炼',
+    facility: 'oil_refinery',
+    durationSec: 4.0,
+    inputs: [
+      { itemId: 'refined_oil', amount: 2 },
+      { itemId: 'hydrogen', amount: 1 },
+      { itemId: 'coal_ore', amount: 1 },
+    ],
+    outputs: [{ itemId: 'refined_oil', amount: 3 }],
+    handCraftable: false,
   },
 
   // 4. Chemical Plant (2)
@@ -666,6 +771,48 @@ export const RECIPES_LIST: RecipeDef[] = [
     outputs: [{ itemId: 'carbon_nanotube', amount: 2 }],
     handCraftable: false,
   },
+  {
+    id: 'chem_proliferator_mk1',
+    name: '增产剂 Mk.I',
+    facility: 'chemical_plant',
+    durationSec: 0.5,
+    inputs: [{ itemId: 'coal_ore', amount: 1 }],
+    outputs: [{ itemId: 'proliferator_mk1', amount: 1 }],
+    handCraftable: true,
+  },
+  {
+    id: 'chem_proliferator_mk2',
+    name: '增产剂 Mk.II',
+    facility: 'chemical_plant',
+    durationSec: 1.0,
+    inputs: [
+      { itemId: 'proliferator_mk1', amount: 2 },
+      { itemId: 'diamond', amount: 1 },
+    ],
+    outputs: [{ itemId: 'proliferator_mk2', amount: 1 }],
+    handCraftable: true,
+  },
+  {
+    id: 'chem_proliferator_mk3',
+    name: '增产剂 Mk.III',
+    facility: 'chemical_plant',
+    durationSec: 2.0,
+    inputs: [
+      { itemId: 'proliferator_mk2', amount: 2 },
+      { itemId: 'carbon_nanotube', amount: 1 },
+    ],
+    outputs: [{ itemId: 'proliferator_mk3', amount: 1 }],
+    handCraftable: true,
+  },
+  {
+    id: 'craft_cnt_spiniform',
+    name: '碳纳米管（刺笋捷径）',
+    facility: 'chemical_plant',
+    durationSec: 4.0,
+    inputs: [{ itemId: 'spiniform_stalagmite_crystal', amount: 6 }],
+    outputs: [{ itemId: 'carbon_nanotube', amount: 2 }],
+    handCraftable: false,
+  },
 
   // 4b. Miniature Particle Collider (3) — all non-hand-craftable
   {
@@ -701,6 +848,7 @@ export const RECIPES_LIST: RecipeDef[] = [
       { itemId: 'hydrogen', amount: 2 },
     ],
     handCraftable: false,
+    speedupOnly: true,
   },
 
   // 5. Matrix Lab (6)

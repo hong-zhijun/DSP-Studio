@@ -29,7 +29,7 @@ import {
   validateConnection,
 } from '@/data/ports';
 import { RECIPES_BY_ID, type RecipeId } from '@/data/recipes';
-import { GAS_GIANT_BOARD_ID } from '@/data/starterPlanet';
+import { BLUE_GIANT_BOARD_ID, GAS_GIANT_BOARD_ID } from '@/data/starterPlanet';
 import {
   MAX_RESEARCH_QUEUE,
   TECH_BY_ID,
@@ -76,9 +76,12 @@ import type {
   BlueprintInternalNode,
   BlueprintModuleSpec,
   BlueprintPortMapping,
+  DysonShellLayerConfig,
   EngineeringEdgeData,
   FactoryNodeData,
   NodeRotation,
+  ProliferatorMode,
+  SplitterInputPriority,
 } from '@/types';
 
 const COPIED_BLUEPRINTS_STORAGE_KEY = 'dsp-studio:copied-blueprints';
@@ -1420,7 +1423,7 @@ export function enqueueResearchTech(
   if (!tech) return;
 
   const global = useRuntimeStore.getState().global;
-  if (global.unlockedTechIds.includes(techId)) {
+  if (!tech.isInfinite && global.unlockedTechIds.includes(techId)) {
     toast.info(`科技「${tech.name}」已完成研究`);
     return;
   }
@@ -2694,9 +2697,30 @@ export function sanitizeAndRecomputeBlueprint(
     ) {
       cleanData.droneCount = 0;
       cleanData.vesselCount = 0;
+      if (cleanData.buildingId === 'interstellar_logistics_station') {
+        cleanData.warperCount = 0;
+      } else {
+        delete cleanData.warperCount;
+      }
     } else {
       delete cleanData.droneCount;
       delete cleanData.vesselCount;
+      delete cleanData.warperCount;
+    }
+    if (
+      cleanData.proliferatorMode !== undefined &&
+      cleanData.proliferatorMode !== 'extra' &&
+      cleanData.proliferatorMode !== 'speedup'
+    ) {
+      delete cleanData.proliferatorMode;
+    }
+    if (
+      cleanData.splitterInputPriority !== undefined &&
+      cleanData.splitterInputPriority !== 'balanced' &&
+      cleanData.splitterInputPriority !== 'top_priority' &&
+      cleanData.splitterInputPriority !== 'bottom_priority'
+    ) {
+      delete cleanData.splitterInputPriority;
     }
 
     const cleanNode: BlueprintInternalNode = {
@@ -2863,4 +2887,180 @@ export function sanitizeAndRecomputeBlueprint(
       totalBasePowerKw: recomputedPowerKw,
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// V5 Domain Actions: Proliferator, Splitter Priority, ILS Warpers, Backpack Quota, Dyson Config
+// ---------------------------------------------------------------------------
+
+const MAX_STATION_WARPERS_UI = 200;
+
+export function setNodeProliferatorMode(
+  nodeId: string,
+  mode: ProliferatorMode,
+): void {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止修改增产模式');
+    return;
+  }
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId];
+  const node = activeGraph?.nodes.find((n) => n.id === nodeId);
+  if (!node) return;
+  graphState.updateNodeData(nodeId, { proliferatorMode: mode });
+}
+
+export function setSplitterInputPriority(
+  nodeId: string,
+  priority: SplitterInputPriority,
+): void {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止修改分流器输入优先级');
+    return;
+  }
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId];
+  const node = activeGraph?.nodes.find((n) => n.id === nodeId);
+  if (!node || node.data.buildingId !== 'splitter') return;
+  graphState.updateNodeData(nodeId, { splitterInputPriority: priority });
+}
+
+export function adjustLogisticsWarpers(
+  nodeId: string,
+  targetCount: number,
+): boolean {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止调整星际物流翘曲器');
+    return false;
+  }
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId];
+  const node = activeGraph?.nodes.find((n) => n.id === nodeId);
+  if (!node || node.data.buildingId !== 'interstellar_logistics_station') {
+    return false;
+  }
+
+  const runtime = useRuntimeStore.getState();
+  const current = Math.max(
+    0,
+    Math.min(
+      MAX_STATION_WARPERS_UI,
+      Math.floor(runtime.nodesById[nodeId]?.warperCount ?? node.data.warperCount ?? 0),
+    ),
+  );
+  const clampedTarget = Math.max(
+    0,
+    Math.min(MAX_STATION_WARPERS_UI, Math.floor(Number(targetCount) || 0)),
+  );
+  const requestedDelta = clampedTarget - current;
+  if (requestedDelta === 0) return true;
+
+  const warehouse = runtime.global.warehouse;
+  const slotLimit = runtime.global.backpackSlotLimit || BACKPACK_SLOT_LIMIT;
+
+  if (requestedDelta > 0) {
+    const space = Math.max(0, MAX_STATION_WARPERS_UI - current);
+    if (space <= 0) {
+      toast.info(`翘曲器槽位已满 (${MAX_STATION_WARPERS_UI}/${MAX_STATION_WARPERS_UI})`);
+      return false;
+    }
+    const inBackpack = Math.floor(warehouse.space_warper ?? 0);
+    if (inBackpack <= 0) {
+      toast.warning('背包中暂无可用的空间翘曲器');
+      return false;
+    }
+    const added = Math.min(requestedDelta, space, inBackpack);
+    if (added <= 0) return false;
+
+    engineClient.send({
+      type: 'SET_LOGISTICS_VEHICLES',
+      nodeId,
+      kind: 'warper',
+      delta: added,
+    });
+    runtime.applyOptimisticWarehouseDelta({ space_warper: -added });
+    runtime.applyOptimisticNodeWarperCount(nodeId, current + added);
+    return true;
+  }
+
+  if (current <= 0) {
+    toast.info('星际物流站内已无空间翘曲器可取回');
+    return false;
+  }
+  const headroom = Math.floor(
+    calcSlotHeadroom(warehouse, 'space_warper', slotLimit),
+  );
+  if (headroom <= 0) {
+    toast.warning('背包格位已满，无法取回空间翘曲器');
+    return false;
+  }
+  const removed = Math.min(-requestedDelta, current, headroom);
+  if (removed <= 0) return false;
+
+  engineClient.send({
+    type: 'SET_LOGISTICS_VEHICLES',
+    nodeId,
+    kind: 'warper',
+    delta: -removed,
+  });
+  runtime.applyOptimisticWarehouseDelta({ space_warper: removed });
+  runtime.applyOptimisticNodeWarperCount(nodeId, current - removed);
+  return true;
+}
+
+export function setBackpackItemQuota(
+  itemId: ItemId,
+  quota: number | null,
+): void {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止修改背包配额');
+    return;
+  }
+  const normalized =
+    quota === null || !Number.isFinite(quota)
+      ? null
+      : Math.max(0, Math.floor(quota));
+  useRuntimeStore.getState().applyOptimisticBackpackQuota(itemId, normalized);
+  engineClient.send({
+    type: 'SET_BACKPACK_QUOTA',
+    itemId,
+    quota: normalized,
+  });
+}
+
+export function updateDysonSphereConfig(
+  layers: DysonShellLayerConfig[],
+  luminosityMultiplier?: number,
+): void {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止修改戴森球规划配置');
+    return;
+  }
+  const runtime = useRuntimeStore.getState();
+  const graphState = useGraphStore.getState();
+  const hasBlueGiant =
+    runtime.global.unlockedTechIds.includes('deep_space_expedition') ||
+    graphState.boards.some((b) => b.id === BLUE_GIANT_BOARD_ID);
+
+  let clampedLum: number | undefined;
+  if (
+    typeof luminosityMultiplier === 'number' &&
+    Number.isFinite(luminosityMultiplier)
+  ) {
+    if (luminosityMultiplier > 1.001 && !hasBlueGiant) {
+      toast.warning('高光度 O 型蓝巨星尚未解锁', {
+        description: '请先研究科技「深空星际远征」解锁蓝巨星系后再切换 2.4× 蓝巨星高光度戴森球。',
+      });
+      clampedLum = 1;
+    } else {
+      clampedLum = Math.max(1, Math.min(2.4, luminosityMultiplier));
+    }
+  }
+
+  runtime.applyOptimisticDysonConfig(layers, clampedLum);
+  engineClient.send({
+    type: 'UPDATE_DYSON_CONFIG',
+    layers,
+    ...(clampedLum !== undefined ? { luminosityMultiplier: clampedLum } : {}),
+  });
 }

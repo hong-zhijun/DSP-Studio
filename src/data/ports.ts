@@ -1,8 +1,10 @@
 import {
   ITEMS_BY_ID,
-  SOLID_ORE_IDS,
+  getProliferatorTierForItem,
   isBuildingMaterial,
   isFluidItem,
+  isMinableSolidVein,
+  isPumpableFluidVein,
   isThermalFuel,
   type ItemId,
 } from './items';
@@ -76,10 +78,10 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
     case 'water_pump':
       return {
         inputs: [
-          { id: 'in-0', direction: 'in', label: '水源接入', kind: 'vein_water', itemId: 'water' },
+          { id: 'in-0', direction: 'in', label: '液态矿海接入', kind: 'vein_water' },
         ],
         outputs: [
-          { id: 'out-0', direction: 'out', label: '水输出', kind: 'item', itemId: 'water' },
+          { id: 'out-0', direction: 'out', label: '流体输出', kind: 'fluid' },
         ],
       };
 
@@ -251,6 +253,28 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
             itemId: data.splitterFilterItem ?? undefined,
           },
           { id: 'out-1', direction: 'out', label: '下口输出', kind: 'any' },
+        ],
+      };
+
+    case 'spray_coater':
+      return {
+        inputs: [
+          { id: 'in-0', direction: 'in', label: '待喷货物', kind: 'any' },
+          { id: 'in-1', direction: 'in', label: '增产剂', kind: 'any' },
+        ],
+        outputs: [
+          { id: 'out-0', direction: 'out', label: '已喷货物', kind: 'any' },
+        ],
+      };
+
+    case 'automatic_piler':
+      return {
+        inputs: [
+          { id: 'in-0', direction: 'in', label: '主路输入', kind: 'any' },
+          { id: 'in-1', direction: 'in', label: '并路输入', kind: 'any' },
+        ],
+        outputs: [
+          { id: 'out-0', direction: 'out', label: '集装输出', kind: 'any' },
         ],
       };
 
@@ -668,11 +692,14 @@ export function validateConnection(
   }
   if (isSourceVein && isTargetExtractorInput) {
     const res = srcPort.itemId;
-    if (tgtPort.kind === 'vein_solid' && (!res || !SOLID_ORE_IDS.includes(res))) {
-      return { valid: false, reason: '采矿机只能连接固体矿脉（铁/铜/石/煤/硅/钛/可燃冰/金伯利）。' };
+    if (tgtPort.kind === 'vein_solid' && (!res || !isMinableSolidVein(res))) {
+      return {
+        valid: false,
+        reason: '采矿机只能连接固体矿脉（铁/铜/石/煤/硅/钛/可燃冰/金伯利/有机晶体/分形硅/光栅石/刺笋结晶/单极磁石）。',
+      };
     }
-    if (tgtPort.kind === 'vein_water' && res !== 'water') {
-      return { valid: false, reason: '抽水站只能连接海岸水源点。' };
+    if (tgtPort.kind === 'vein_water' && (!res || !isPumpableFluidVein(res))) {
+      return { valid: false, reason: '抽水站只能连接海岸水源点或硫酸海洋。' };
     }
     if (tgtPort.kind === 'vein_oil' && res !== 'crude_oil') {
       return { valid: false, reason: '原油萃取站只能连接原油渗出点。' };
@@ -711,6 +738,16 @@ export function validateConnection(
   }
 
   if (srcPort.itemId) {
+    if (
+      targetNode.data.buildingId === 'spray_coater' &&
+      tgtPort.id === 'in-1' &&
+      !getProliferatorTierForItem(srcPort.itemId)
+    ) {
+      return {
+        valid: false,
+        reason: `喷涂机药剂口仅接收增产剂 Mk.I ~ Mk.III，不支持 ${ITEMS_BY_ID[srcPort.itemId].name}。`,
+      };
+    }
     if (tgtPort.kind === 'fluid' && !isFluidItem(srcPort.itemId)) {
       return {
         valid: false,
@@ -720,7 +757,7 @@ export function validateConnection(
     if (tgtPort.kind === 'fuel' && !isThermalFuel(srcPort.itemId)) {
       return {
         valid: false,
-        reason: `火力发电厂仅支持燃烧煤矿、高能石墨、精炼油或氢，不支持 ${ITEMS_BY_ID[srcPort.itemId].name}。`,
+        reason: `火力发电厂仅支持燃烧煤矿、高能石墨、原油、精炼油、氢或氢燃料棒，不支持 ${ITEMS_BY_ID[srcPort.itemId].name}。`,
       };
     }
     if (tgtPort.kind === 'material' && !isBuildingMaterial(srcPort.itemId)) {
