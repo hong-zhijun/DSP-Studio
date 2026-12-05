@@ -52,7 +52,7 @@ import { cn } from '@/lib/cn';
 import {
   clearBoardWithRefund,
   flushCloudSaveBeforeLogout,
-  forceClearLocalCacheAndReload,
+  resetEverythingFromScratch,
   resetWorkspaceToStarterPlanet,
   returnToOwnPlanet,
   syncSaveToCloudNow,
@@ -251,17 +251,33 @@ export function Topbar({
     </div>
   );
 
-  const handleForceClearCache = async () => {
-    const ok = await confirm({
-      title: 'PURGE LOCAL CACHE',
-      subtitle: '强制清空本机全部缓存并刷新',
-      tone: 'danger',
-      confirmText: '立即清空并刷新',
+  const handleResetEverything = async () => {
+    if (isVisitor) return;
+    const firstOk = await confirm({
+      title: 'RESET EVERYTHING (1/2)',
+      subtitle: '重置一切 · 第 1 次确认',
+      tone: 'warning',
+      confirmText: '继续下一步确认',
+      cancelText: '取消',
       message:
-        '将彻底清除本机 IndexedDB（全账号及旧版本快照）、localStorage、sessionStorage 与浏览器缓存，并禁止退出自动回写旧状态，随后强制刷新页面以拉取服务端最新数据。',
+        '此操作将拆除画布自建设施、重置为初始 [01] 地中海母星开局状态（从零开始），并强制清空本机全部缓存（IndexedDB / localStorage / 浏览器缓存）后刷新页面。确定继续吗？',
     });
-    if (!ok) return;
-    await forceClearLocalCacheAndReload();
+    if (!firstOk) return;
+
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    const secondOk = await confirm({
+      title: 'RESET EVERYTHING (2/2)',
+      subtitle: '最终危险确认 · 不可撤销',
+      tone: 'danger',
+      confirmText: '确认重置一切并从零开始',
+      cancelText: '取消',
+      message:
+        '最终确认：所有自建产线、科技进度、星系数据与本机缓存将被彻底清空（并同步覆盖云端存档为全新开局），恢复到初始地中海母星从零开始且无法撤回。确认立即执行？',
+    });
+    if (!secondOk) return;
+
+    await resetEverythingFromScratch();
   };
 
   const moreMenuItems: AppMenuEntry[] = [
@@ -292,15 +308,6 @@ export function Topbar({
       icon: <Database className="h-3.5 w-3.5" />,
       shortcut: 'Ctrl+S',
       onSelect: onOpenStorage,
-    },
-    {
-      id: 'm-purge-cache',
-      label: '强制清空本地缓存并刷新',
-      icon: <Eraser className="h-3.5 w-3.5 text-danger" />,
-      danger: true,
-      onSelect: () => {
-        void handleForceClearCache();
-      },
     },
     ...(!isVisitor
       ? ([
@@ -345,6 +352,15 @@ export function Topbar({
                   });
                 }
               });
+            },
+          },
+          {
+            id: 'm-reset-everything',
+            label: '重置一切',
+            icon: <Eraser className="h-3.5 w-3.5 text-danger" />,
+            danger: true,
+            onSelect: () => {
+              void handleResetEverything();
             },
           },
         ] satisfies AppMenuEntry[])
@@ -723,15 +739,6 @@ export function Topbar({
             aria-label="打开存档管理"
           >
             <Database className="h-3.5 w-3.5" />
-          </IconButton>
-
-          <IconButton
-            size="xs"
-            tooltip="强制清空本地缓存并刷新（清除 IndexedDB / localStorage，不回写旧状态）"
-            onClick={() => void handleForceClearCache()}
-            aria-label="强制清空本地缓存"
-          >
-            <Eraser className="h-3.5 w-3.5 text-danger" />
           </IconButton>
 
           <AppDropdownMenu

@@ -2570,6 +2570,25 @@ export async function forceClearLocalCacheAndReload(): Promise<void> {
   }
 }
 
+/**
+ * Complete factory & cache reset from scratch:
+ * 1. Demolish all self-built buildings on the current canvas.
+ * 2. Reset the entire workspace, tech tree, and engine to fresh [01] Mediterranean starter state.
+ * 3. Sync the fresh starter state to cloud (if authenticated) so reload won't pull old cloud data.
+ * 4. Purge every local browser cache layer and reload cleanly without unload write-back.
+ */
+export async function resetEverythingFromScratch(): Promise<void> {
+  const auth = useAuthStore.getState();
+  if (!auth.visitorMode.active) {
+    clearBoardWithRefund();
+    await resetWorkspaceToStarterPlanet();
+    if (auth.status === 'authenticated') {
+      await syncSaveToCloudNow(true).catch(() => false);
+    }
+  }
+  await forceClearLocalCacheAndReload();
+}
+
 export async function saveWorkspaceLocallyNow(): Promise<boolean> {
   if (useAuthStore.getState().visitorMode.active) return false;
   const engineState =
