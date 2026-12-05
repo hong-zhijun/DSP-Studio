@@ -209,13 +209,17 @@ export function StorageContentsDialog({
         Math.round(storageSlotLimit * (targetNode?.data.storageLimitRatio ?? 1)),
       )
     : storageSlotLimit;
+  const firstConfiguredOutFilter = useMemo(() => {
+    if (targetNode?.data.portOutFilters) {
+      for (const f of Object.values(targetNode.data.portOutFilters)) {
+        if (f) return f;
+      }
+    }
+    return targetNode?.data.storageOutFilter ?? null;
+  }, [targetNode?.data.portOutFilters, targetNode?.data.storageOutFilter]);
+
   const storageRefItemId: ItemId | null =
-    buildingId === 'storage_mk1'
-      ? (targetNode?.data.storageOutFilter ?? storedItems[0]?.item.id ?? null)
-      : (storedItems[0]?.item.id ??
-        targetNode?.data.portOutFilters?.['out-0'] ??
-        targetNode?.data.portOutFilters?.['out-1'] ??
-        null);
+    storedItems[0]?.item.id ?? firstConfiguredOutFilter ?? null;
 
   const storageCapMetrics = useMemo(
     () =>

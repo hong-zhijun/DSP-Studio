@@ -1640,10 +1640,21 @@ describe('FixedTimestepEngine (DSP-Studio V3 Endgame & Upgrade Chains)', () => {
       stackCount: 1,
       portOutFilters: { 'out-0': 'iron_ingot', 'out-1': 'copper_ingot' },
     });
-    expect(ports.inputs.map((p) => p.id)).toEqual(['in-0', 'in-1']);
+    expect(ports.inputs.map((p) => p.id)).toEqual([
+      'in-0',
+      'in-1',
+      'in-2',
+      'in-3',
+      'in-4',
+      'in-5',
+    ]);
     expect(ports.outputs.map((p) => ({ id: p.id, itemId: p.itemId }))).toEqual([
       { id: 'out-0', itemId: 'iron_ingot' },
       { id: 'out-1', itemId: 'copper_ingot' },
+      { id: 'out-2', itemId: undefined },
+      { id: 'out-3', itemId: undefined },
+      { id: 'out-4', itemId: undefined },
+      { id: 'out-5', itemId: undefined },
     ]);
 
     const graph: EngineGraphSnapshot = {
@@ -4154,5 +4165,103 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
     expect(mixed.totalStored).toBe(350);
     expect(mixed.maxItemCapacity).toBe(200 + 200 + 27 * 100);
     expect(mixed.isEstimated).toBe(true);
+  });
+
+  it('supports 3-in/3-out independent filters on storage_mk1 and 6-in/6-out independent filters on storage_mk2', () => {
+    const mk1Ports = getNodePorts({
+      buildingId: 'storage_mk1',
+      label: '小仓',
+      enabled: true,
+      stackCount: 1,
+      portOutFilters: {
+        'out-0': 'iron_ingot',
+        'out-1': 'copper_ingot',
+        'out-2': 'stone_brick',
+      },
+    });
+    expect(mk1Ports.inputs.map((p) => p.id)).toEqual(['in-0', 'in-1', 'in-2']);
+    expect(mk1Ports.outputs.map((p) => p.id)).toEqual(['out-0', 'out-1', 'out-2']);
+    expect(mk1Ports.outputs.map((p) => p.itemId)).toEqual([
+      'iron_ingot',
+      'copper_ingot',
+      'stone_brick',
+    ]);
+
+    const mk2Ports = getNodePorts({
+      buildingId: 'storage_mk2',
+      label: '大仓',
+      enabled: true,
+      stackCount: 1,
+      portOutFilters: {
+        'out-0': 'iron_ingot',
+        'out-5': 'gear',
+      },
+    });
+    expect(mk2Ports.inputs.map((p) => p.id)).toEqual([
+      'in-0',
+      'in-1',
+      'in-2',
+      'in-3',
+      'in-4',
+      'in-5',
+    ]);
+    expect(mk2Ports.outputs.map((p) => p.id)).toEqual([
+      'out-0',
+      'out-1',
+      'out-2',
+      'out-3',
+      'out-4',
+      'out-5',
+    ]);
+    expect(mk2Ports.outputs[0].itemId).toBe('iron_ingot');
+    expect(mk2Ports.outputs[5].itemId).toBe('gear');
+
+    // Simulate multi-port independent emission from storage_mk1 (out-0..2) into 3 separate sinks
+    const graph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        { id: 'pod', boardId: 'b1', buildingId: 'landing_pod', enabled: true, stackCount: 1 },
+        {
+          id: 'mk1',
+          boardId: 'b1',
+          buildingId: 'storage_mk1',
+          enabled: true,
+          stackCount: 1,
+          portOutFilters: {
+            'out-0': 'iron_ingot',
+            'out-1': 'copper_ingot',
+            'out-2': 'stone_brick',
+          },
+        },
+        { id: 'dst0', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+        { id: 'dst1', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+        { id: 'dst2', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+      ],
+      edges: [
+        { id: 'e0', boardId: 'b1', source: 'mk1', sourceHandle: 'out-0', target: 'dst0', targetHandle: 'in-0', beltTier: 2 },
+        { id: 'e1', boardId: 'b1', source: 'mk1', sourceHandle: 'out-1', target: 'dst1', targetHandle: 'in-1', beltTier: 2 },
+        { id: 'e2', boardId: 'b1', source: 'mk1', sourceHandle: 'out-2', target: 'dst2', targetHandle: 'in-2', beltTier: 2 },
+      ],
+    };
+
+    const engine = new FixedTimestepEngine({ tickRateHz: 60 });
+    engine.initFromSnapshot(
+      graph,
+      makeEngineState({
+        nodeStates: {
+          mk1: {
+            inputs: {},
+            outputs: {},
+            storage: { iron_ingot: 20, copper_ingot: 20, stone_brick: 20 },
+          },
+        },
+      }),
+      1,
+    );
+    for (let i = 0; i < 600; i++) engine.stepOnce(1 / 60);
+    const tel = engine.getTelemetrySnapshot();
+    expect(tel.nodes.dst0.storageSummary).toEqual([{ itemId: 'iron_ingot', amount: 20 }]);
+    expect(tel.nodes.dst1.storageSummary).toEqual([{ itemId: 'copper_ingot', amount: 20 }]);
+    expect(tel.nodes.dst2.storageSummary).toEqual([{ itemId: 'stone_brick', amount: 20 }]);
   });
 });

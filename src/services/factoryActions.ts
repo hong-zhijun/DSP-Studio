@@ -2839,7 +2839,7 @@ function buildStorageUpgradeDataPatch(
     const nextFilters: Record<string, ItemId | null> = {
       ...(node.data.portOutFilters ?? {}),
     };
-    if (node.data.storageOutFilter) {
+    if (node.data.storageOutFilter && nextFilters['out-0'] === undefined) {
       nextFilters['out-0'] = node.data.storageOutFilter;
     }
     return {
@@ -2848,9 +2848,16 @@ function buildStorageUpgradeDataPatch(
     };
   }
   if (node.data.buildingId === 'storage_mk2' && targetBuildingId === 'storage_mk1') {
+    const preserved: Record<string, ItemId | null> = {};
+    for (const h of ['out-0', 'out-1', 'out-2'] as const) {
+      const f = node.data.portOutFilters?.[h];
+      if (f) {
+        preserved[h] = f;
+      }
+    }
     return {
-      storageOutFilter: node.data.portOutFilters?.['out-0'] ?? null,
-      portOutFilters: undefined,
+      storageOutFilter: preserved['out-0'] ?? null,
+      portOutFilters: Object.keys(preserved).length > 0 ? preserved : undefined,
     };
   }
   return undefined;
@@ -2896,13 +2903,19 @@ export function tryUpgradeNodeBuilding(
   const stackCount = Math.max(1, node.data.stackCount || 1);
 
   if (fromId === 'storage_mk2' && targetBuildingId === 'storage_mk1') {
-    const hasPort2Belt = activeGraph.edges.some(
+    const mk1Ports = getNodePorts({
+      ...node.data,
+      buildingId: 'storage_mk1',
+    });
+    const validMk1In = new Set(mk1Ports.inputs.map((p) => p.id));
+    const validMk1Out = new Set(mk1Ports.outputs.map((p) => p.id));
+    const hasExtraPortBelt = activeGraph.edges.some(
       (e) =>
-        (e.target === nodeId && (e.targetHandle ?? 'in-0') === 'in-1') ||
-        (e.source === nodeId && (e.sourceHandle ?? 'out-0') === 'out-1'),
+        (e.target === nodeId && !validMk1In.has(e.targetHandle ?? 'in-0')) ||
+        (e.source === nodeId && !validMk1Out.has(e.sourceHandle ?? 'out-0')),
     );
-    if (hasPort2Belt) {
-      toast.warning('请先拆除大型储物仓 #2 端口的传送带再降级');
+    if (hasExtraPortBelt) {
+      toast.warning('请先拆除大型储物仓 #4 ~ #6 端口的传送带再降级');
       return false;
     }
 

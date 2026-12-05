@@ -131,13 +131,16 @@ export function StorageTransferDialog({
         Math.round(storageSlotLimit * (targetNode.data.storageLimitRatio ?? 1)),
       )
     : (runtime?.storageAutoLimitSlots ?? storageSlotLimit);
+  const firstConfiguredOutFilter: ItemId | null = (() => {
+    if (targetNode?.data.portOutFilters) {
+      for (const f of Object.values(targetNode.data.portOutFilters)) {
+        if (f) return f;
+      }
+    }
+    return targetNode?.data.storageOutFilter ?? null;
+  })();
   const storageRefItemId: ItemId | null =
-    targetNode?.data.buildingId === 'storage_mk1'
-      ? (targetNode.data.storageOutFilter ?? storageEntries[0]?.itemId ?? null)
-      : (storageEntries[0]?.itemId ??
-        targetNode?.data.portOutFilters?.['out-0'] ??
-        targetNode?.data.portOutFilters?.['out-1'] ??
-        null);
+    storageEntries[0]?.itemId ?? firstConfiguredOutFilter ?? null;
   const storageCapMetrics = calcStorageCapacityMetrics(
     runtime?.storageSummary,
     storageSlotLimit,

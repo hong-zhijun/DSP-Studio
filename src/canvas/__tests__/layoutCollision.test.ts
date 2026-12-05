@@ -445,13 +445,17 @@ describe('Canvas Collision, 20px Grid Snapping & Compact Underground Tunnels', (
     const minerOut = resolveNodeHandlePositionFromGraph(miner, 'source', 'out-0');
     const smelterIn = resolveNodeHandlePositionFromGraph(smelter, 'target', 'in-0');
     const smelterOut = resolveNodeHandlePositionFromGraph(smelter, 'source', 'out-0');
-    const storageIn = resolveNodeHandlePositionFromGraph(storage, 'target', 'in-0');
+    const storageIn0 = resolveNodeHandlePositionFromGraph(storage, 'target', 'in-0');
+    const storageIn1 = resolveNodeHandlePositionFromGraph(storage, 'target', 'in-1');
+    const storageIn2 = resolveNodeHandlePositionFromGraph(storage, 'target', 'in-2');
 
-    // Every single port sits on the exact same 20n+10 centerline (2450)
+    // Single-port nodes share exact 20n+10 centerline (2450); 3-port storage_mk1 sits on 2430/2470/2510 (all 20n+10)
     expect(minerOut.y).toBe(2450);
     expect(smelterIn.y).toBe(2450);
     expect(smelterOut.y).toBe(2450);
-    expect(storageIn.y).toBe(2450);
+    expect(storageIn0.y).toBe(2430);
+    expect(storageIn1.y).toBe(2470);
+    expect(storageIn2.y).toBe(2510);
 
     const geom = buildBeltEdgeGeometry(minerOut, smelterIn);
     expect(geom.points).toHaveLength(2);

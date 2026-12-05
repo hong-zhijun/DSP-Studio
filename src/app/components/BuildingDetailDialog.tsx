@@ -109,8 +109,8 @@ const CHEMICAL_CHAIN: BuildingChainStep[] = [
 ];
 
 const STORAGE_CHAIN: BuildingChainStep[] = [
-  { buildingId: 'storage_mk1', metric: `${STORAGE_SLOTS_PER_STACK}格/层 · 1进1出` },
-  { buildingId: 'storage_mk2', metric: `${STORAGE_MK2_SLOTS_PER_STACK}格/层 · 2进2出` },
+  { buildingId: 'storage_mk1', metric: `${STORAGE_SLOTS_PER_STACK}格/层 · 3进3出` },
+  { buildingId: 'storage_mk2', metric: `${STORAGE_MK2_SLOTS_PER_STACK}格/层 · 6进6出` },
 ];
 
 const MATRIX_LAB_CHAIN: BuildingChainStep[] = [
@@ -331,7 +331,7 @@ function buildTechUpgradeSteps(building: BuildingDef): TechUpgradeStep[] {
       building.id === 'storage_mk1' &&
       tech.unlockBuildings.includes('storage_mk2')
     ) {
-      effects.push('开放同系原地升级：大型储物仓 (60 格/层 · 2进2出)');
+      effects.push('开放同系原地升级：大型储物仓 (60 格/层 · 6进6出)');
     }
 
     if (
@@ -1069,15 +1069,15 @@ export function BuildingDetailDialog({
                 </StateTag>
                 <StateTag tone="teal">
                   {building.id === 'storage_mk2'
-                    ? '2 进 2 出（双口独立过滤）'
-                    : '1 进 1 出（单口过滤）'}
+                    ? '6 进 6 出（六口独立过滤）'
+                    : '3 进 3 出（三口独立过滤）'}
                 </StateTag>
                 <StateTag tone="purple">最高堆叠 ×{maxStack} 层</StateTag>
               </div>
               <p className="text-[11px] leading-relaxed text-fg-secondary">
                 {building.id === 'storage_mk2'
-                  ? `大型储物仓单层容量 ${STORAGE_MK2_SLOTS_PER_STACK} 格（当前最高可堆叠至 ${STORAGE_MK2_SLOTS_PER_STACK * maxStack} 格），支持 out-0 / out-1 双口独立物品过滤、锁格限流、同步供入建材库与右键背包自由存取；可由储物仓原地补差价无损升级。`
-                  : `基础储物仓单层容量 ${STORAGE_SLOTS_PER_STACK} 格（当前最高可堆叠至 ${STORAGE_SLOTS_PER_STACK * maxStack} 格），支持出仓过滤、锁格限流与右键背包存取；解锁 T13 后可原地补差价无损升级为大型储物仓。`}
+                  ? `大型储物仓单层容量 ${STORAGE_MK2_SLOTS_PER_STACK} 格（当前最高可堆叠至 ${STORAGE_MK2_SLOTS_PER_STACK * maxStack} 格），提供 6 进 6 出共 12 接口并支持 out-0 ~ out-5 六口独立物品过滤、锁格限流、同步供入建材库与右键查看/存取；可由储物仓原地补差价无损升级。`
+                  : `基础储物仓单层容量 ${STORAGE_SLOTS_PER_STACK} 格（当前最高可堆叠至 ${STORAGE_SLOTS_PER_STACK * maxStack} 格），提供 3 进 3 出接口并支持 out-0 ~ out-2 三口独立过滤、锁格限流与右键查看/存取；解锁 T13 后可原地补差价无损升级为大型储物仓。`}
               </p>
             </div>
           ) : building.id === 'fluid_tank' ? (

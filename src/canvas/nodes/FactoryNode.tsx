@@ -42,7 +42,7 @@ import {
   getStorageSlotsPerStack,
   type ItemId,
 } from '@/data/items';
-import { getNodePorts } from '@/data/ports';
+import { getNodePorts, getStoragePortOutFilter } from '@/data/ports';
 import { RECIPES_BY_ID, getRecipesForBuilding } from '@/data/recipes';
 import { isFixedTerrainBuilding } from '@/data/starterPlanet';
 import {
@@ -625,19 +625,29 @@ export const FactoryNode = memo(function FactoryNode({
     isSlotStorageNode && runtime?.storageSummary?.[0]
       ? ITEMS_BY_ID[runtime.storageSummary[0].itemId]
       : null;
+  const firstConfiguredOutFilterId: ItemId | null = (() => {
+    if (!isSlotStorageNode) return null;
+    if (data.buildingId === 'storage_mk1') {
+      for (const h of ['out-0', 'out-1', 'out-2'] as const) {
+        const f = getStoragePortOutFilter(data, h);
+        if (f) return f;
+      }
+      return null;
+    }
+    if (data.portOutFilters) {
+      for (const f of Object.values(data.portOutFilters)) {
+        if (f) return f;
+      }
+    }
+    return null;
+  })();
   const storageFilterItem =
-    data.buildingId === 'storage_mk1' && data.storageOutFilter
-      ? ITEMS_BY_ID[data.storageOutFilter]
+    data.buildingId === 'storage_mk1' && firstConfiguredOutFilterId
+      ? ITEMS_BY_ID[firstConfiguredOutFilterId]
       : null;
-  const storagePrimaryRefItemId: ItemId | null =
-    data.buildingId === 'storage_mk1'
-      ? (data.storageOutFilter ?? topStoredItem?.id ?? null)
-      : isSlotStorageNode
-        ? (topStoredItem?.id ??
-          data.portOutFilters?.['out-0'] ??
-          data.portOutFilters?.['out-1'] ??
-          null)
-        : null;
+  const storagePrimaryRefItemId: ItemId | null = isSlotStorageNode
+    ? (topStoredItem?.id ?? firstConfiguredOutFilterId ?? null)
+    : null;
   const storageCapMetrics = isSlotStorageNode
     ? calcStorageCapacityMetrics(
         runtime?.storageSummary,
@@ -1186,16 +1196,19 @@ export const FactoryNode = memo(function FactoryNode({
       );
     }
 
-    // 5. Storage Mk.I (md: 210px, compact icon + count + optional output filter + bot indicator)
+    // 5. Storage Mk.I (md: 220px, 3-in 3-out, 30 slots/stack + 3 independent output filter badges + bot indicator)
     if (data.buildingId === 'storage_mk1') {
-      const displayItem = storageFilterItem ?? topStoredItem;
-      const filteredStock = storageFilterItem
-        ? Math.round(
-            runtime?.storageSummary?.find(
-              (entry) => entry.itemId === storageFilterItem.id,
-            )?.amount ?? 0,
-          )
-        : storedCount;
+      const mk1OutSlots = (['out-0', 'out-1', 'out-2'] as const).map(
+        (handle, idx) => {
+          const itemId = getStoragePortOutFilter(data, handle);
+          return {
+            handle,
+            label: `${idx + 1}`,
+            item: itemId ? ITEMS_BY_ID[itemId] : null,
+          };
+        },
+      );
+      const displayItem = topStoredItem ?? storageFilterItem;
       const botCount = runtime?.botCount ?? data.botCount ?? 0;
       const showBotStrip = botCount > 0 || data.storageSyncMaterials === true;
       return (
@@ -1221,21 +1234,18 @@ export const FactoryNode = memo(function FactoryNode({
               )}
             </div>
             <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-              {storageFilterItem ? (
-                <span className="truncate text-[11px] font-bold leading-tight text-teal">
-                  滤: {storageFilterItem.name}
-                </span>
-              ) : (
-                <span className="truncate text-[12px] font-semibold leading-tight text-fg-primary">
-                  {topStoredItem ? topStoredItem.name : '待入库仓储'}
-                </span>
-              )}
+              <span className="truncate text-[11.5px] font-semibold leading-tight text-fg-primary">
+                {topStoredItem
+                  ? topStoredItem.name
+                  : storageFilterItem
+                    ? `滤: ${storageFilterItem.name}`
+                    : `储物仓 (${storageSlotLimit}格)`}
+              </span>
               <span className="truncate text-[14.5px] font-extrabold leading-tight text-sky tabular-nums">
-                {filteredStock.toLocaleString()}{' '}
+                {storedCount.toLocaleString()}{' '}
                 <span className="text-[10px] font-semibold text-fg-muted">
-                  {storageFilterItem && storedCount !== filteredStock
-                    ? `(总 ${storedCount.toLocaleString()}/${storageCapMetrics?.isEstimated ? '~' : ''}${(storageCapMetrics?.maxItemCapacity ?? storageSlotLimit * 100).toLocaleString()})`
-                    : `/ ${storageCapMetrics?.isEstimated ? '~' : ''}${(storageCapMetrics?.maxItemCapacity ?? storageSlotLimit * 100).toLocaleString()}`}
+                  / {storageCapMetrics?.isEstimated ? '~' : ''}
+                  {(storageCapMetrics?.maxItemCapacity ?? storageSlotLimit * 100).toLocaleString()}
                 </span>
               </span>
             </div>
@@ -1272,16 +1282,53 @@ export const FactoryNode = memo(function FactoryNode({
               </span>
             </div>
           ) : null}
+
+          <div className="grid grid-cols-3 gap-1 text-[9.5px] tabular-nums">
+            {mk1OutSlots.map((slot) => (
+              <div
+                key={slot.handle}
+                title={
+                  slot.item
+                    ? `出口 #${slot.label} [${slot.handle}] 过滤: ${slot.item.name}`
+                    : `出口 #${slot.label} [${slot.handle}] 自动匹配`
+                }
+                className={cn(
+                  'flex min-w-0 items-center justify-center gap-0.5 rounded-[2px] border px-1 py-0.5',
+                  slot.item
+                    ? 'border-teal/45 bg-teal-soft/40 text-fg-primary'
+                    : 'border-subtle bg-cell text-fg-muted',
+                )}
+              >
+                <span className="shrink-0 font-semibold text-fg-muted">
+                  {slot.label}:
+                </span>
+                {slot.item ? (
+                  <span className="truncate font-semibold">{slot.item.shortCode}</span>
+                ) : (
+                  <span className="truncate">自动</span>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       );
     }
 
-    // 5a. Storage Mk.II (md: 210px, 60 slots/stack + dual output filter badges + bot indicator)
+    // 5a. Storage Mk.II (md: 220px, 6-in 6-out, 60 slots/stack + 6 independent output filter badges + bot indicator)
     if (data.buildingId === 'storage_mk2') {
       const filters = data.portOutFilters ?? {};
-      const out0Item = filters['out-0'] ? ITEMS_BY_ID[filters['out-0']] : null;
-      const out1Item = filters['out-1'] ? ITEMS_BY_ID[filters['out-1']] : null;
-      const displayItem = topStoredItem ?? out0Item ?? out1Item;
+      const mk2OutSlots = (
+        ['out-0', 'out-1', 'out-2', 'out-3', 'out-4', 'out-5'] as const
+      ).map((handle, idx) => {
+        const itemId = filters[handle];
+        return {
+          handle,
+          label: `${idx + 1}`,
+          item: itemId ? ITEMS_BY_ID[itemId] : null,
+        };
+      });
+      const firstFiltered = mk2OutSlots.find((s) => s.item)?.item ?? null;
+      const displayItem = topStoredItem ?? firstFiltered;
       const botCount = runtime?.botCount ?? data.botCount ?? 0;
       const showBotStrip = botCount > 0 || data.storageSyncMaterials === true;
 
@@ -1350,15 +1397,17 @@ export const FactoryNode = memo(function FactoryNode({
             </div>
           ) : null}
 
-          <div className="grid grid-cols-2 gap-1 text-[10px] tabular-nums">
-            {[
-              { handle: 'out-0', label: '出1', item: out0Item },
-              { handle: 'out-1', label: '出2', item: out1Item },
-            ].map((slot) => (
+          <div className="grid grid-cols-3 gap-1 text-[9.5px] tabular-nums">
+            {mk2OutSlots.map((slot) => (
               <div
                 key={slot.handle}
+                title={
+                  slot.item
+                    ? `出口 #${slot.label} [${slot.handle}] 过滤: ${slot.item.name}`
+                    : `出口 #${slot.label} [${slot.handle}] 自动匹配`
+                }
                 className={cn(
-                  'flex min-w-0 items-center gap-1 rounded-[2px] border px-1.5 py-0.5',
+                  'flex min-w-0 items-center justify-center gap-0.5 rounded-[2px] border px-1 py-0.5',
                   slot.item
                     ? 'border-teal/45 bg-teal-soft/40 text-fg-primary'
                     : 'border-subtle bg-cell text-fg-muted',
@@ -1368,17 +1417,7 @@ export const FactoryNode = memo(function FactoryNode({
                   {slot.label}:
                 </span>
                 {slot.item ? (
-                  <>
-                    <GameIcon
-                      kind="item"
-                      id={slot.item.id}
-                      size={13}
-                      alt={slot.item.name}
-                      fallbackCode={slot.item.shortCode}
-                      fallbackTone={slot.item.tone}
-                    />
-                    <span className="truncate font-semibold">{slot.item.shortCode}</span>
-                  </>
+                  <span className="truncate font-semibold">{slot.item.shortCode}</span>
                 ) : (
                   <span className="truncate">自动</span>
                 )}

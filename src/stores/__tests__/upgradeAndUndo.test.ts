@@ -404,17 +404,17 @@ describe('V3 Same-Family In-Place Building Upgrade/Downgrade (tryUpgradeNodeBuil
         ),
     ).toBe(true);
 
-    // Connect a belt to port #2 (in-1)
+    // Connect a belt to port #4 (in-3, only available on storage_mk2 6-in 6-out)
     expect(
       tryConnectBelt({
         source: smelterB.id,
         sourceHandle: 'out-0',
         target: storage.id,
-        targetHandle: 'in-1',
+        targetHandle: 'in-3',
       }),
     ).toBe(true);
 
-    // Downgrade must be BLOCKED while in-1 is connected
+    // Downgrade must be BLOCKED while in-3 is connected
     expect(tryUpgradeNodeBuilding(storage.id, 'storage_mk1')).toBe(false);
     expect(
       useGraphStore
@@ -422,15 +422,15 @@ describe('V3 Same-Family In-Place Building Upgrade/Downgrade (tryUpgradeNodeBuil
         .graphs[activeBoardId].nodes.find((n) => n.id === storage.id)?.data.buildingId,
     ).toBe('storage_mk2');
 
-    // Remove the in-1 belt
-    const port2Edge = useGraphStore
+    // Remove the in-3 belt
+    const port4Edge = useGraphStore
       .getState()
       .graphs[activeBoardId].edges.find(
-        (e) => e.target === storage.id && e.targetHandle === 'in-1',
+        (e) => e.target === storage.id && e.targetHandle === 'in-3',
       )!;
-    useGraphStore.getState().deleteEdge(port2Edge.id);
+    useGraphStore.getState().deleteEdge(port4Edge.id);
 
-    // Simulate runtime storageUsedSlots = 35 (> 20 * 1) -> downgrade must be BLOCKED
+    // Simulate runtime storageUsedSlots = 35 (> 30 * 1) -> downgrade must be BLOCKED
     setRuntimeContext({
       warehouse: makeRichWarehouse(500),
       nodesById: {
@@ -451,7 +451,7 @@ describe('V3 Same-Family In-Place Building Upgrade/Downgrade (tryUpgradeNodeBuil
     });
     expect(tryUpgradeNodeBuilding(storage.id, 'storage_mk1')).toBe(false);
 
-    // Reduce used slots to 15 (<= 20) -> downgrade succeeds and migrates out-0 filter back
+    // Reduce used slots to 15 (<= 30) -> downgrade succeeds and preserves out-0..2 filters
     setRuntimeContext({
       warehouse: makeRichWarehouse(500),
       nodesById: {
@@ -476,7 +476,7 @@ describe('V3 Same-Family In-Place Building Upgrade/Downgrade (tryUpgradeNodeBuil
       .graphs[activeBoardId].nodes.find((n) => n.id === storage.id)!;
     expect(node.data.buildingId).toBe('storage_mk1');
     expect(node.data.storageOutFilter).toBe('iron_ingot');
-    expect(node.data.portOutFilters).toBeUndefined();
+    expect(node.data.portOutFilters?.['out-0']).toBe('iron_ingot');
   });
 
   it('strictly rejects upgrading planetary_logistics_station to interstellar_logistics_station (and vice versa)', () => {

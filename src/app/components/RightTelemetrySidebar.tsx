@@ -75,7 +75,7 @@ import {
   isResearchMatrix,
   type ItemId,
 } from '@/data/items';
-import { getNodePorts } from '@/data/ports';
+import { getNodePorts, getStoragePortOutFilter } from '@/data/ports';
 import { RECIPES_BY_ID, getRecipesForBuilding } from '@/data/recipes';
 import {
   SORTER_SPECS,
@@ -253,9 +253,9 @@ function getBuildingTierMetric(buildingId: BuildingId): string {
     case 'chemical_plant_mk2':
       return '2.00× · -2.16MW';
     case 'storage_mk1':
-      return `${STORAGE_SLOTS_PER_STACK}格/层 · 1进1出`;
+      return `${STORAGE_SLOTS_PER_STACK}格/层 · 3进3出`;
     case 'storage_mk2':
-      return `${STORAGE_MK2_SLOTS_PER_STACK}格/层 · 2进2出`;
+      return `${STORAGE_MK2_SLOTS_PER_STACK}格/层 · 6进6出`;
     case 'matrix_lab':
       return '1.00× · 20/m/层';
     case 'matrix_lab_mk2':
@@ -674,15 +674,25 @@ function SelectedNodeInspector({
   const storageAutoLimitSlots = isSlotStorage
     ? Math.max(1, Math.round(storageSlotLimit * (data.storageLimitRatio ?? 1)))
     : 0;
-  const storageRefItemId: ItemId | null =
-    data.buildingId === 'storage_mk1'
-      ? (data.storageOutFilter ?? runtime?.storageSummary?.[0]?.itemId ?? null)
-      : isSlotStorage
-        ? (runtime?.storageSummary?.[0]?.itemId ??
-          data.portOutFilters?.['out-0'] ??
-          data.portOutFilters?.['out-1'] ??
-          null)
-        : null;
+  const storageRefItemId: ItemId | null = (() => {
+    if (!isSlotStorage) return null;
+    if (runtime?.storageSummary?.[0]?.itemId) {
+      return runtime.storageSummary[0].itemId;
+    }
+    if (data.buildingId === 'storage_mk1') {
+      for (const h of ['out-0', 'out-1', 'out-2'] as const) {
+        const f = getStoragePortOutFilter(data, h);
+        if (f) return f;
+      }
+      return null;
+    }
+    if (data.portOutFilters) {
+      for (const f of Object.values(data.portOutFilters)) {
+        if (f) return f;
+      }
+    }
+    return null;
+  })();
   const storageCapMetrics = isSlotStorage
     ? calcStorageCapacityMetrics(
         runtime?.storageSummary,
@@ -932,7 +942,11 @@ function SelectedNodeInspector({
       ...(data.portOutFilters ?? {}),
       [handleId]: nextFilter,
     };
-    tryUpdateNodeConfig(nodeId, { portOutFilters: nextMap });
+    const patch: Partial<FactoryNodeData> = { portOutFilters: nextMap };
+    if (data.buildingId === 'storage_mk1' && handleId === 'out-0') {
+      patch.storageOutFilter = nextFilter;
+    }
+    tryUpdateNodeConfig(nodeId, patch);
 
     if (!nextFilter) return;
     const state = useGraphStore.getState();
@@ -956,36 +970,6 @@ function SelectedNodeInspector({
     } else if (tgtPort?.kind === 'item' && tgtPort.itemId && tgtPort.itemId !== nextFilter) {
       toast.warning(`出口 [${handleId}] 过滤与下游端口不匹配`, {
         description: `当前锁定输出 ${ITEMS_BY_ID[nextFilter].name}，但下游需要 ${ITEMS_BY_ID[tgtPort.itemId].name}；出口已停发以防串货。`,
-      });
-    }
-  };
-
-  const handleStorageOutFilterChange = (val: string) => {
-    const nextFilter: ItemId | null = val === '__none__' ? null : (val as ItemId);
-    tryUpdateNodeConfig(nodeId, { storageOutFilter: nextFilter });
-
-    if (!nextFilter) return;
-    const state = useGraphStore.getState();
-    const activeGraph = state.graphs[state.activeBoardId];
-    if (!activeGraph) return;
-
-    const outEdge = activeGraph.edges.find(
-      (e) => e.source === nodeId && (e.sourceHandle ?? 'out-0') === 'out-0',
-    );
-    if (!outEdge) return;
-
-    const tgtNode = activeGraph.nodes.find((n) => n.id === outEdge.target);
-    if (!tgtNode) return;
-    const tgtPort = getNodePorts(tgtNode.data).inputs.find(
-      (p) => p.id === (outEdge.targetHandle ?? 'in-0'),
-    );
-    if (tgtPort?.kind === 'matrix' && !isResearchMatrix(nextFilter)) {
-      toast.warning('出仓过滤与下游端口不匹配', {
-        description: `当前锁定出仓 ${ITEMS_BY_ID[nextFilter].name}，但下游矩阵研究站科研上传口仅接收六色科研矩阵；出口已停发以防串货。`,
-      });
-    } else if (tgtPort?.kind === 'item' && tgtPort.itemId && tgtPort.itemId !== nextFilter) {
-      toast.warning('出仓过滤与下游端口不匹配', {
-        description: `当前锁定出仓 ${ITEMS_BY_ID[nextFilter].name}，但下游需要 ${ITEMS_BY_ID[tgtPort.itemId].name}；出口已停发以防串货。`,
       });
     }
   };
@@ -1685,24 +1669,39 @@ function SelectedNodeInspector({
             ) : null}
           </div>
 
-          <div className="space-y-1">
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="text-fg-muted">出仓物品过滤</span>
-              {data.storageOutFilter ? (
-                <StateTag tone="teal">
-                  锁: {ITEMS_BY_ID[data.storageOutFilter].name}
-                </StateTag>
-              ) : (
-                <span className="text-[10px] text-fg-muted">自动匹配</span>
-              )}
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-semibold text-fg-muted">
+              三出口独立物品过滤 (out-0 ~ out-2)
             </div>
-            <AppSelect
-              value={data.storageOutFilter ?? '__none__'}
-              options={storageFilterOptions}
-              disabled={isVisitor}
-              onValueChange={handleStorageOutFilterChange}
-              ariaLabel="储物仓出仓物品过滤"
-            />
+            {(['out-0', 'out-1', 'out-2'] as const).map((handleId, idx) => {
+              const selectedItem = getStoragePortOutFilter(data, handleId);
+              return (
+                <div key={handleId} className="space-y-1">
+                  <div className="flex items-center justify-between text-[10.5px]">
+                    <span className="text-fg-secondary">
+                      出仓口 #{idx + 1} [{handleId}]
+                    </span>
+                    {selectedItem ? (
+                      <StateTag tone="teal">
+                        锁: {ITEMS_BY_ID[selectedItem]?.name ?? selectedItem}
+                      </StateTag>
+                    ) : (
+                      <span className="text-[10px] text-fg-muted">自动匹配</span>
+                    )}
+                  </div>
+                  <AppSelect
+                    value={selectedItem ?? '__none__'}
+                    options={storageFilterOptions}
+                    disabled={isVisitor}
+                    onValueChange={(val) =>
+                      handlePortOutFilterChange(handleId, val)
+                    }
+                    ariaLabel={`储物仓 ${handleId} 出仓过滤`}
+                    className="h-7 text-[11.5px]"
+                  />
+                </div>
+              );
+            })}
           </div>
 
           <div className="space-y-1">
@@ -1882,9 +1881,11 @@ function SelectedNodeInspector({
 
           <div className="space-y-1.5">
             <div className="text-[11px] font-semibold text-fg-muted">
-              双出口独立物品过滤 (out-0 / out-1)
+              六出口独立物品过滤 (out-0 ~ out-5)
             </div>
-            {(['out-0', 'out-1'] as const).map((handleId, idx) => {
+            {(
+              ['out-0', 'out-1', 'out-2', 'out-3', 'out-4', 'out-5'] as const
+            ).map((handleId, idx) => {
               const selectedItem = data.portOutFilters?.[handleId] ?? null;
               return (
                 <div key={handleId} className="space-y-1">

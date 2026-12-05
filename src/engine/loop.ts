@@ -3130,7 +3130,12 @@ export class FixedTimestepEngine {
 
       if (src.buildingId === 'storage_mk1') {
         sourceUsesStorage = true;
-        const filterItem = src.storageOutFilter ?? null;
+        const filterItem =
+          src.portOutFilters?.[srcHandle] !== undefined
+            ? src.portOutFilters[srcHandle]
+            : srcHandle === 'out-0'
+              ? (src.storageOutFilter ?? null)
+              : null;
         if (lockedBeltItem) {
           if (!filterItem || filterItem === lockedBeltItem) {
             const qty = srcState.storage[lockedBeltItem] ?? 0;

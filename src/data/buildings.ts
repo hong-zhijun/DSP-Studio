@@ -426,7 +426,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'vertical',
     accent: 'blue',
     buildCost: { iron_ingot: 4, stone_brick: 4 },
-    description: '1 进 1 出基础仓储（30 格/层，经分拣器出入仓，支持垂直堆叠与锁格限流），右键可将存货取出到背包或存入背包物料。',
+    description: '3 进 3 出基础仓储（30 格/层，经分拣器出入仓，支持三口独立过滤、垂直堆叠与锁格限流），右键可查看仓内内容或与背包存取。',
   },
   {
     id: 'storage_mk2',
@@ -440,7 +440,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'vertical',
     accent: 'blue',
     buildCost: { steel: 8, stone_brick: 8 },
-    description: '2 进 2 出大容量仓储（60 格/层，支持双口独立显式过滤、垂直堆叠与锁格限流），右键可与背包自由存取。',
+    description: '6 进 6 出大容量仓储（60 格/层、总计 12 口对齐原版，支持六口独立显式过滤、垂直堆叠与锁格限流），右键可查看仓内内容或与背包自由存取。',
   },
   {
     id: 'fluid_tank',

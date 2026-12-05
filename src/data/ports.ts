@@ -42,6 +42,22 @@ export interface NodePortsResult {
   outputs: NodePortSpec[];
 }
 
+/**
+ * Resolves the effective output filter for a storage_mk1 / storage_mk2 / fluid_tank / station handle.
+ * For storage_mk1 out-0, falls back to legacy `storageOutFilter` when `portOutFilters['out-0']` is not set.
+ */
+export function getStoragePortOutFilter(
+  data: Pick<FactoryNodeData, 'buildingId' | 'storageOutFilter' | 'portOutFilters'>,
+  handleId: string,
+): ItemId | null {
+  const explicit = data.portOutFilters?.[handleId];
+  if (explicit !== undefined) return explicit;
+  if (data.buildingId === 'storage_mk1' && handleId === 'out-0') {
+    return data.storageOutFilter ?? null;
+  }
+  return null;
+}
+
 export function getNodePorts(data: FactoryNodeData): NodePortsResult {
   switch (data.buildingId) {
     case 'ore_vein': {
@@ -274,31 +290,39 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
       };
 
     case 'storage_mk1': {
-      const outFilter = data.storageOutFilter ?? null;
       return {
-        inputs: [{ id: 'in-0', direction: 'in', label: '入仓入口', kind: 'any' }],
-        outputs: [
-          {
-            id: 'out-0',
-            direction: 'out',
-            label: outFilter
-              ? `出仓 (${ITEMS_BY_ID[outFilter]?.name ?? outFilter})`
-              : '出仓出口',
-            kind: 'any',
-            ...(outFilter ? { itemId: outFilter } : {}),
-          },
-        ],
+        inputs: [0, 1, 2].map((idx) => ({
+          id: `in-${idx}`,
+          direction: 'in' as const,
+          label: `入仓入口 #${idx + 1}`,
+          kind: 'any' as const,
+        })),
+        outputs: [0, 1, 2].map((idx) => {
+          const handleId = `out-${idx}`;
+          const f = getStoragePortOutFilter(data, handleId);
+          return {
+            id: handleId,
+            direction: 'out' as const,
+            label: f
+              ? `出仓 (${ITEMS_BY_ID[f]?.name ?? f})`
+              : `出仓出口 #${idx + 1}`,
+            kind: 'any' as const,
+            ...(f ? { itemId: f } : {}),
+          };
+        }),
       };
     }
 
     case 'storage_mk2': {
       const filters = data.portOutFilters ?? {};
       return {
-        inputs: [
-          { id: 'in-0', direction: 'in', label: '入仓入口 #1', kind: 'any' },
-          { id: 'in-1', direction: 'in', label: '入仓入口 #2', kind: 'any' },
-        ],
-        outputs: [0, 1].map((idx) => {
+        inputs: [0, 1, 2, 3, 4, 5].map((idx) => ({
+          id: `in-${idx}`,
+          direction: 'in' as const,
+          label: `入仓入口 #${idx + 1}`,
+          kind: 'any' as const,
+        })),
+        outputs: [0, 1, 2, 3, 4, 5].map((idx) => {
           const handleId = `out-${idx}`;
           const f = filters[handleId] ?? null;
           return {

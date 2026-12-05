@@ -1019,12 +1019,16 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const tgtHandle = connection.targetHandle ?? tgtPorts[0]?.id ?? 'in-0';
     const matchedTgtPort = tgtPorts.find((p) => p.id === tgtHandle);
 
-    // Smart auto-bind: when an unfiltered storage_mk1 connects its out-0 directly
-    // to a concrete single-item downstream port, lock storageOutFilter to that item.
+    // Smart auto-bind: when an unfiltered storage_mk1 connects any output handle directly
+    // to a concrete single-item downstream port, lock portOutFilters[srcHandle] (and legacy storageOutFilter for out-0).
+    const mk1HandleHasFilter =
+      sourceNode?.data.buildingId === 'storage_mk1'
+        ? (sourceNode.data.portOutFilters?.[srcHandle] ??
+          (srcHandle === 'out-0' ? sourceNode.data.storageOutFilter : null))
+        : null;
     const autoBindStorageItem =
       sourceNode?.data.buildingId === 'storage_mk1' &&
-      !sourceNode.data.storageOutFilter &&
-      srcHandle === 'out-0' &&
+      !mk1HandleHasFilter &&
       matchedTgtPort?.kind === 'item' &&
       matchedTgtPort.itemId
         ? matchedTgtPort.itemId
@@ -1103,7 +1107,13 @@ export const useGraphStore = create<GraphState>((set, get) => ({
                 ...n,
                 data: {
                   ...n.data,
-                  storageOutFilter: autoBindStorageItem,
+                  ...(srcHandle === 'out-0'
+                    ? { storageOutFilter: autoBindStorageItem }
+                    : {}),
+                  portOutFilters: {
+                    ...(n.data.portOutFilters ?? {}),
+                    [srcHandle]: autoBindStorageItem,
+                  },
                 },
               }
             : n,
@@ -1302,7 +1312,12 @@ export const useGraphStore = create<GraphState>((set, get) => ({
             }
           : {}),
         ...(buildingId === 'storage_mk1'
-          ? { storageLimitRatio: 1, storageOutFilter: null, botCount: 0 }
+          ? {
+              portOutFilters: {},
+              storageLimitRatio: 1,
+              storageOutFilter: null,
+              botCount: 0,
+            }
           : {}),
         ...(buildingId === 'storage_mk2'
           ? { portOutFilters: {}, storageLimitRatio: 1, botCount: 0 }
