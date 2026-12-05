@@ -663,7 +663,7 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
               <span className="inline-flex items-center gap-1 rounded-[2px] border border-sky/40 bg-sky-soft px-1.5 py-[1px] text-[10px] font-semibold text-sky">
                 <Layers className="h-2.5 w-2.5" />
                 <span>
-                  集装 ×{maxBeltStack} 层 (蓝带 {1800 * maxBeltStack}/m)
+                  集装 ×{maxBeltStack} 层 (蓝带 {900 * maxBeltStack}/m)
                 </span>
               </span>
             </div>
@@ -712,7 +712,7 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
               <span>物流塔出货集装等级</span>
             </span>
             <StateTag tone="blue">
-              ×{maxBeltStack} 层 · 蓝带上限 {1800 * maxBeltStack}/m
+              ×{maxBeltStack} 层 · 蓝带上限 {900 * maxBeltStack}/m
             </StateTag>
           </div>
 
@@ -893,7 +893,7 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
               <span>物流塔出货集装等级</span>
             </span>
             <StateTag tone="blue">
-              ×{maxBeltStack} 层 · 蓝带上限 {1800 * maxBeltStack}/m
+              ×{maxBeltStack} 层 · 蓝带上限 {900 * maxBeltStack}/m
             </StateTag>
           </div>
 

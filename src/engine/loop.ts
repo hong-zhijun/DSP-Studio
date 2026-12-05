@@ -165,39 +165,40 @@ const DYSON_SAIL_POWER_KW = 36;
 const DYSON_STRUCTURE_POWER_KW = 96;
 const DYSON_STRUCTURE_PER_ROCKET = 10;
 const DYSON_SAILS_PER_STRUCTURE = 20;
-const DYSON_ABSORB_BASE_PER_MIN = 15;
-const DYSON_ABSORB_PER_STRUCTURE_PER_MIN = 0.15;
-const DYSON_SAIL_HALF_LIFE_SEC = 3600;
+const DYSON_ABSORB_BASE_PER_MIN = 7.5;
+const DYSON_ABSORB_PER_STRUCTURE_PER_MIN = 0.075;
+const DYSON_SAIL_HALF_LIFE_SEC = 7200;
 const RAY_RECEIVER_MAX_OUT_KW = 15000;
 const RAY_RECEIVER_PHOTON_DRAW_KW = 60_000;
-const RAY_RECEIVER_PHOTON_RATE_PER_MIN = 6.0;
-const RAY_RECEIVER_LENS_BURN_PER_MIN = 0.1;
+const RAY_RECEIVER_PHOTON_RATE_PER_MIN = 3.0;
+const RAY_RECEIVER_LENS_BURN_PER_MIN = 0.05;
 const LANDING_POD_POWER_KW = 2000;
 const THERMAL_PLANT_POWER_KW = 2160;
 const MINI_FUSION_POWER_KW = 15000;
-const MINI_FUSION_BURN_PER_MIN = 2.0;
+const MINI_FUSION_BURN_PER_MIN = 1.0;
 const ARTIFICIAL_STAR_POWER_KW = 72_000;
-const ARTIFICIAL_STAR_BURN_PER_MIN = 1.0;
+const ARTIFICIAL_STAR_BURN_PER_MIN = 0.5;
 const ACCUMULATOR_CAPACITY_KJ = 90_000;
 const ACCUMULATOR_MAX_POWER_KW = 1500;
 const ENERGY_EXCHANGER_POWER_KW = 45_000;
-const EJECTOR_MAX_PER_MIN = 20;
-const SILO_MAX_PER_MIN = 5;
-const RESEARCH_RATE_PER_LAYER_PER_SEC = 1 / 3; // 20 matrices/min per layer
-const MINER_BASE_RATE_PER_MIN = 180; // 6 veins × 30/min (vanilla DSP standard)
-const MINER_MK2_BASE_RATE_PER_MIN = 360;
-const WATER_PUMP_BASE_RATE_PER_MIN = 50;
-const OIL_EXTRACTOR_DEFAULT_RATE_PER_MIN = 150;
-const ORBITAL_COLLECTOR_H2_PER_MIN = 240;
-const ORBITAL_COLLECTOR_D2_PER_MIN = 40;
+const EJECTOR_MAX_PER_MIN = 10;
+const SILO_MAX_PER_MIN = 2.5;
+export const RESEARCH_BASE_RATE_PER_MIN = 5;
+const RESEARCH_RATE_PER_LAYER_PER_SEC = RESEARCH_BASE_RATE_PER_MIN / 60; // 5 matrices/min per layer
+const MINER_BASE_RATE_PER_MIN = 90; // 6 veins × 15/min (0.5x CAD pacing)
+const MINER_MK2_BASE_RATE_PER_MIN = 180;
+const WATER_PUMP_BASE_RATE_PER_MIN = 25;
+const OIL_EXTRACTOR_DEFAULT_RATE_PER_MIN = 75;
+const ORBITAL_COLLECTOR_H2_PER_MIN = 120;
+const ORBITAL_COLLECTOR_D2_PER_MIN = 20;
 const ORBITAL_COLLECTOR_POOL_CAP = 5000;
-const FRACTIONATOR_MAX_H2_PER_MIN = 1800;
+const FRACTIONATOR_MAX_H2_PER_MIN = 900;
 const PLS_SLOT_LIMIT = 3;
 const ILS_SLOT_LIMIT = 5;
 const PLS_SLOT_MAX_QUOTA = 5000;
 const ILS_SLOT_MAX_QUOTA = 10000;
 const MAX_STORAGE_BOTS = 10;
-const BOT_DELIVERY_RATE_PER_MIN = 60;
+const BOT_DELIVERY_RATE_PER_MIN = 30;
 const STORAGE_BOT_STANDBY_KW = 30;
 const STORAGE_BOT_ACTIVE_KW = 90;
 const MAX_STATION_DRONES = 50;
@@ -206,8 +207,8 @@ const MAX_STATION_WARPERS = 200;
 const WARPER_AUTO_FILL_CAP = 50;
 const WARPER_COST_PER_TRIP = 2;
 const BASE_VESSEL_BATCH_SIZE = 200;
-const DRONE_RATE_PER_MIN = 24;
-const VESSEL_RATE_PER_MIN = 180;
+const DRONE_RATE_PER_MIN = 12;
+const VESSEL_RATE_PER_MIN = 90;
 const PLS_STANDBY_KW = 500;
 const PLS_MAX_KW = 4000;
 const ILS_STANDBY_KW = 1000;
@@ -2524,7 +2525,7 @@ export class FixedTimestepEngine {
             const fuelEffBonus =
               sprayTier !== 0 ? PROLIFERATOR_SPECS[sprayTier].extraBonus : 0;
             const burnPerMin =
-              (ITEMS_BY_ID[burnedItem].fuelBurnRatePerMin ?? 10) /
+              (ITEMS_BY_ID[burnedItem].fuelBurnRatePerMin ?? 5) /
               (1 + fuelEffBonus);
             const need = ((burnPerMin * stack) / 60) * dtSec;
             const { taken } = takeFromSlot(fuelBuf, need, true);
@@ -3319,7 +3320,7 @@ export class FixedTimestepEngine {
 
       if (billedSegs >= 1) {
         const secPerSeg =
-          edge.beltTier === 3 ? 0.1 : edge.beltTier === 2 ? 0.25 : 0.5;
+          edge.beltTier === 3 ? 0.2 : edge.beltTier === 2 ? 0.5 : 1.0;
         const transitSec = billedSegs * secPerSeg;
         const beltHoldCap = Math.max(2, billedSegs * 3 * stackLayers);
 

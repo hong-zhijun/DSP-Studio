@@ -338,11 +338,11 @@ export function CanvasToolbar() {
                   </div>
                   <div className="text-fg-secondary">
                     自动集装机、物流塔、轨道采集器、大型采矿机及高并联阵列出货带宽已倍增至最高{' '}
-                    <strong className="text-teal">{1800 * maxBeltStack}/m</strong>
+                    <strong className="text-teal">{900 * maxBeltStack}/m</strong>
                   </div>
                   <div className="text-fg-muted">
-                    黄带 {360 * maxBeltStack}/m · 绿带 {720 * maxBeltStack}/m · 蓝带{' '}
-                    {1800 * maxBeltStack}/m
+                    黄带 {180 * maxBeltStack}/m · 绿带 {360 * maxBeltStack}/m · 蓝带{' '}
+                    {900 * maxBeltStack}/m
                   </div>
                 </div>
               }
@@ -370,14 +370,14 @@ export function CanvasToolbar() {
                 content={
                   <div className="space-y-1 text-[11px] tabular-nums">
                     <div className="font-bold text-fg-primary">
-                      {spec.name} · {effRate}/m ({(effRate / 60).toFixed(1)}/s)
+                      {spec.name} · {effRate}/m ({Number((effRate / 60).toFixed(2))}/s)
                     </div>
                     <div className="text-fg-secondary">
                       {spec.hasDistanceDecay
-                        ? `多输入远带衰减：#1 口 ${spec.ratePerMin}/m · #2 口 ${spec.ratePerMin / 2}/m · #3+ 口 ${spec.ratePerMin / 3}/m`
+                        ? `多输入远带衰减：#1 口 ${spec.ratePerMin}/m · #2 口 ${Number((spec.ratePerMin / 2).toFixed(1))}/m · #3+ 口 ${Number((spec.ratePerMin / 3).toFixed(1))}/m`
                         : spec.scalesWithStack
-                          ? `免远带衰减 · 自动集装出仓 ×${maxBeltStack}（最高 7200/m）`
-                          : '货叠补偿免远带衰减 · 全输入口满速 360/m'}
+                          ? `免远带衰减 · 自动集装出仓 ×${maxBeltStack}（最高 3600/m）`
+                          : '货叠补偿免远带衰减 · 全输入口满速 180/m'}
                     </div>
                     <div className="text-fg-secondary">
                       单只造价：{formatUnitCost(spec.unitBuildCost)}

@@ -375,27 +375,27 @@ export function ItemDetailDialog({
         key: 'miner1',
         buildingId: 'miner_mk1',
         title: `采矿机 Mk.I${item.id === 'organic_crystal' ? ' · 熔岩硫酸星' : ''}`,
-        detail: `${(180 * miningBonus).toFixed(0)}/m`,
+        detail: `${(90 * miningBonus).toFixed(0)}/m`,
       });
       specialSources.push({
         key: 'miner2',
         buildingId: 'miner_mk2',
         title: '大型采矿机 (T27)',
-        detail: `${(360 * miningBonus).toFixed(0)}/m`,
+        detail: `${(180 * miningBonus).toFixed(0)}/m`,
       });
     } else if (item.id === 'water') {
       specialSources.push({
         key: 'pump',
         buildingId: 'water_pump',
         title: '抽水站 · 海岸抽取',
-        detail: `${(50 * miningBonus).toFixed(1)}/m`,
+        detail: `${(25 * miningBonus).toFixed(1)}/m`,
       });
     } else if (item.id === 'crude_oil') {
       specialSources.push({
         key: 'oil',
         buildingId: 'oil_extractor',
         title: '原油萃取站 · 油井',
-        detail: `${(120 * miningBonus).toFixed(0)}~${(180 * miningBonus).toFixed(0)}/m`,
+        detail: `${(60 * miningBonus).toFixed(0)}~${(90 * miningBonus).toFixed(0)}/m`,
       });
     }
   }
@@ -404,7 +404,7 @@ export function ItemDetailDialog({
       key: 'acid_pump',
       buildingId: 'water_pump',
       title: '抽水站 · [05] 硫酸海洋直抽',
-      detail: `${(50 * miningBonus).toFixed(1)}/m`,
+      detail: `${(25 * miningBonus).toFixed(1)}/m`,
     });
   }
   if (item.id === 'deuterium') {
@@ -418,7 +418,7 @@ export function ItemDetailDialog({
       key: 'orb_d2',
       buildingId: 'orbital_collector',
       title: '轨道采集器 · [04] 气态巨星',
-      detail: `${Math.round(40 * miningBonus)}/m`,
+      detail: `${Math.round(20 * miningBonus)}/m`,
     });
   }
   if (item.id === 'hydrogen') {
@@ -426,7 +426,7 @@ export function ItemDetailDialog({
       key: 'orb_h2',
       buildingId: 'orbital_collector',
       title: '轨道采集器 · [04] 气态巨星',
-      detail: `${Math.round(240 * miningBonus)}/m`,
+      detail: `${Math.round(120 * miningBonus)}/m`,
     });
   }
   if (item.id === 'accumulator_full') {
@@ -442,7 +442,7 @@ export function ItemDetailDialog({
       key: 'ray',
       buildingId: 'ray_receiver',
       title: '射线接收站 · 光子模式',
-      detail: '6/m (透镜催化 12/m)',
+      detail: '3/m (透镜催化 6/m)',
     });
   }
 
@@ -559,12 +559,12 @@ export function ItemDetailDialog({
         ) : item.id === 'deuteron_fuel_rod' ? (
           <div className="flex items-center gap-1.5 rounded-[3px] border border-sky/40 bg-sky-soft px-2.5 py-1.5 text-[11.5px] text-sky tabular-nums">
             <Zap className="h-3.5 w-3.5 shrink-0" />
-            <span>微型聚变站燃料：2.0/m → +15.00 MW</span>
+            <span>微型聚变站燃料：1.0/m → +15.00 MW</span>
           </div>
         ) : item.id === 'antimatter_fuel_rod' ? (
           <div className="flex items-center gap-1.5 rounded-[3px] border border-danger/40 bg-danger-soft px-2.5 py-1.5 text-[11.5px] text-danger tabular-nums">
             <Zap className="h-3.5 w-3.5 shrink-0" />
-            <span>人造恒星燃料：1.0/m → +72.00 MW</span>
+            <span>人造恒星燃料：0.5/m → +72.00 MW</span>
           </div>
         ) : null}
 
@@ -864,7 +864,7 @@ export function ItemDetailDialog({
                   仓储配送载体：装入储物仓 / 大型储物仓（上限 10 架）
                 </div>
                 <div className="mt-0.5 text-[11.5px] text-fg-secondary">
-                  单架运力 60/m，开启「仓储配送至背包」后按背包配额自动补给（30~90 kW）。
+                  单架运力 30/m，开启「仓储配送至背包」后按背包配额自动补给（30~90 kW）。
                 </div>
               </div>
             ) : null}
@@ -898,7 +898,7 @@ export function ItemDetailDialog({
             {item.id === 'graviton_lens' ? (
               <div className="rounded-[3px] border border-teal/40 border-l-2 border-l-teal bg-header px-2.5 py-2 text-[12px]">
                 <div className="font-bold text-teal">
-                  光学催化：送入 [RAY] 射线接收站（0.1/m → 2.0× 功率或光子产出）
+                  光学催化：送入 [RAY] 射线接收站（0.05/m → 2.0× 功率或光子产出）
                 </div>
               </div>
             ) : null}

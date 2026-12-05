@@ -223,14 +223,14 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     expect(telemetry.nodes.miner.status).toBe('RUN');
     expect(telemetry.nodes.smelter.status).toBe('RUN');
     expect(telemetry.nodes.assembler.status).toBe('RUN');
-    // Assembler Mk.I is 0.75x => vanilla craft_gear (1s) produces ~45/min (~30 gears in 40s)
-    expect(telemetry.nodes.assembler.throughputPerMin).toBeGreaterThan(38);
-    expect(engine.getMaterials().gear).toBeGreaterThan(initialGears + 22);
+    // Assembler Mk.I is 0.75x => 0.5x craft_gear (2s) produces ~22.5/min (~15 gears in 40s)
+    expect(telemetry.nodes.assembler.throughputPerMin).toBeGreaterThan(19);
+    expect(engine.getMaterials().gear).toBeGreaterThan(initialGears + 10);
     expect(telemetry.edges['e-smelter-asm'].itemId).toBe('iron_ingot');
     expect(telemetry.edges['e-asm-pod'].itemId).toBe('gear');
   });
 
-  it('fills 3000-unit storage_mk1 at Mk.I Sorter 90/min pace (~33.3 min full) and relieves to 180/min with Mk.II Sorter', () => {
+  it('fills 3000-unit storage_mk1 at Mk.I Sorter 45/min pace (~66.7 min full) and relieves to 90/min with Mk.II Sorter', () => {
     const storageGraph: EngineGraphSnapshot = {
       activeBoardId: 'b1',
       nodes: [
@@ -248,24 +248,24 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     const engine = new FixedTimestepEngine({ tickRateHz: 60 });
     engine.initFromSnapshot(storageGraph, undefined, 1);
 
-    // Run 60 seconds (3600 ticks): Mk.I Yellow Claw caps storage intake at 90/min (~90 iron_ore out of 3000 capacity)
+    // Run 60 seconds (3600 ticks): Mk.I Yellow Claw caps storage intake at 45/min (~45 iron_ore out of 3000 capacity)
     for (let i = 0; i < 3600; i++) {
       engine.stepOnce(1 / 60);
     }
 
     const telemetry = engine.getTelemetrySnapshot();
     const storedOre = telemetry.nodes.str.storageSummary?.find((s) => s.itemId === 'iron_ore')?.amount ?? 0;
-    expect(telemetry.edges.e2.sorterCapPerMin).toBe(90);
+    expect(telemetry.edges.e2.sorterCapPerMin).toBe(45);
     expect(telemetry.edges.e2.sorterBottlenecked).toBe(true);
     expect(telemetry.nodes.str.status).toBe('RUN');
-    expect(storedOre).toBeGreaterThan(85);
-    expect(storedOre).toBeLessThan(95);
+    expect(storedOre).toBeGreaterThan(42);
+    expect(storedOre).toBeLessThan(48);
     expect(telemetry.nodes.str.storageUsedSlots).toBe(1);
     expect(telemetry.nodes.str.storageSlotLimit).toBe(30);
-    // Smooth fractional bufferRatio: 90 / 3000 = 0.03 (no premature slot-jump!)
-    expect(telemetry.nodes.str.bufferRatio).toBeCloseTo(0.03, 2);
+    // Smooth fractional bufferRatio: 45 / 3000 = 0.015 (no premature slot-jump!)
+    expect(telemetry.nodes.str.bufferRatio).toBeCloseTo(0.015, 2);
 
-    // Upgrade storage claw to Mk.II Green Claw (180/min) -> relieves bottleneck to full 180/min miner rate
+    // Upgrade storage claw to Mk.II Green Claw (90/min) -> relieves bottleneck to full 90/min miner rate
     engine.patchGraph(
       'b1',
       storageGraph.nodes,
@@ -275,10 +275,10 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
       engine.stepOnce(1 / 60);
     }
     const upgradedTel = engine.getTelemetrySnapshot();
-    expect(upgradedTel.edges.e2.flowRatePerMin).toBeGreaterThan(170);
-    expect(upgradedTel.edges.e2.flowRatePerMin).toBeLessThan(190);
-    expect(upgradedTel.nodes.miner.throughputPerMin).toBeGreaterThan(170);
-    expect(upgradedTel.nodes.miner.throughputPerMin).toBeLessThan(190);
+    expect(upgradedTel.edges.e2.flowRatePerMin).toBeGreaterThan(85);
+    expect(upgradedTel.edges.e2.flowRatePerMin).toBeLessThan(95);
+    expect(upgradedTel.nodes.miner.throughputPerMin).toBeGreaterThan(85);
+    expect(upgradedTel.nodes.miner.throughputPerMin).toBeLessThan(95);
   });
 
   it('triggers dual-output backpressure BLOCKED on oil_refinery and resolves deadlock via priority splitter + thermal plant', () => {
@@ -402,7 +402,10 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     engine.initFromSnapshot(
       graph,
       makeEngineState({
-        activeTechId: 'thermal_power', // costs 80 em_matrix (2x scaled for vanilla recipe speed)
+        activeTechId: 'thermal_power', // costs 120 em_matrix (1.5x early-tier pacing)
+        techProgress: {
+          thermal_power: { em_matrix: 100, energy_matrix: 0 },
+        },
         nodeStates: {
           'str-blue': {
             inputs: {},
@@ -418,7 +421,7 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
       1,
     );
 
-    // 2 layers consume 40/min = 2/3 per sec -> 80 matrices takes 120s (7200 ticks)
+    // 2 layers consume 10/min = 1/6 per sec -> remaining 20 matrices takes 120s (7200 ticks)
     for (let i = 0; i < 7500; i++) {
       engine.stepOnce(1 / 60);
     }
@@ -455,16 +458,16 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
       1,
     );
 
-    // Run 60s -> ejector fires ~20 sails (20/min vanilla DSP) -> 20 * 36 kW = 720 kW orbit -> ray receiver outputs 80% (~576 kW)
+    // Run 60s -> ejector fires ~10 sails (10/min at 0.5x pace) -> 10 * 36 kW = 360 kW orbit -> ray receiver outputs 80% (~288 kW)
     for (let i = 0; i < 3600; i++) {
       engine.stepOnce(1 / 60);
     }
 
     const telemetry = engine.getTelemetrySnapshot();
     expect(telemetry.nodes.emr.status).toBe('FIRING');
-    expect(engine.getSolarSails()).toBeGreaterThan(17);
-    expect(telemetry.global.dysonOrbitPowerKw).toBeGreaterThan(600);
-    expect(telemetry.global.rayReceivedKw).toBeGreaterThan(480);
+    expect(engine.getSolarSails()).toBeGreaterThan(8.5);
+    expect(telemetry.global.dysonOrbitPowerKw).toBeGreaterThan(300);
+    expect(telemetry.global.rayReceivedKw).toBeGreaterThan(240);
     expect(telemetry.nodes.ray.status).toBe('RUN');
   });
 
@@ -657,8 +660,8 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     expect(afterEnqueue.craftQueue.length).toBe(1);
     expect(afterEnqueue.craftQueue[0].totalCount).toBe(3);
 
-    // Step 1.1 seconds (66 ticks): 1 unit completes (1.0s), 2 remaining
-    for (let i = 0; i < 66; i++) engine.stepOnce(1 / 60);
+    // Step 2.2 seconds (132 ticks): 1 unit completes (2.0s), 2 remaining
+    for (let i = 0; i < 132; i++) engine.stepOnce(1 / 60);
     const mid = engine.getTelemetrySnapshot().global;
     expect(mid.materials.iron_ingot).toBe(51);
     expect(mid.craftQueue[0].completedCount).toBe(1);
@@ -671,9 +674,9 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
   });
 
   it('computes vanilla DSP belt costs, upgrade deltas, and proves Mk.I -> Mk.II throughput bottleneck relief', () => {
-    expect(BELT_SPECS[1].ratePerMin).toBe(360);
-    expect(BELT_SPECS[2].ratePerMin).toBe(720);
-    expect(BELT_SPECS[3].ratePerMin).toBe(1800);
+    expect(BELT_SPECS[1].ratePerMin).toBe(180);
+    expect(BELT_SPECS[2].ratePerMin).toBe(360);
+    expect(BELT_SPECS[3].ratePerMin).toBe(900);
 
     expect(computeBeltSegmentsFromLength(150)).toBe(1);
     expect(computeBeltSegmentsFromLength(320)).toBe(2);
@@ -728,11 +731,11 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     for (let i = 0; i < 600; i++) engine.stepOnce(1 / 60);
 
     const mk1Trunk = engine.getTelemetrySnapshot().edges.trunk;
-    expect(mk1Trunk.flowRatePerMin).toBeGreaterThan(350);
-    expect(mk1Trunk.flowRatePerMin).toBeLessThanOrEqual(361);
+    expect(mk1Trunk.flowRatePerMin).toBeGreaterThan(172);
+    expect(mk1Trunk.flowRatePerMin).toBeLessThanOrEqual(181);
     expect(mk1Trunk.utilization).toBeGreaterThan(0.95);
 
-    // Upgrade trunk edge to Mk.II (720/m) -> backed-up buffer drains, then settles to steady 540/m (75% util)
+    // Upgrade trunk edge to Mk.II (360/m) -> backed-up buffer drains, then settles to steady 270/m (75% util)
     engine.patchGraph(
       'b1',
       graph.nodes,
@@ -740,9 +743,9 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     );
     for (let i = 0; i < 2400; i++) engine.stepOnce(1 / 60);
     const mk2Trunk = engine.getTelemetrySnapshot().edges.trunk;
-    expect(mk2Trunk.flowRatePerMin).toBeGreaterThan(520);
-    expect(mk2Trunk.flowRatePerMin).toBeLessThan(560);
-    expect(mk2Trunk.utilization).toBeCloseTo(540 / 720, 1);
+    expect(mk2Trunk.flowRatePerMin).toBeGreaterThan(260);
+    expect(mk2Trunk.flowRatePerMin).toBeLessThan(285);
+    expect(mk2Trunk.utilization).toBeCloseTo(270 / 360, 1);
   });
 
   it('relays cargo through paired underground_tunnel nodes and enforces underground port rules', () => {
@@ -793,9 +796,9 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     expect(tel.nodes.tin.status).toBe('SYNC');
     expect(tel.nodes.tout.status).toBe('SYNC');
     expect(tel.edges['e-ug'].itemId).toBe('iron_ore');
-    expect(tel.edges['e-ug'].flowRatePerMin).toBeGreaterThan(165);
+    expect(tel.edges['e-ug'].flowRatePerMin).toBeGreaterThan(82);
     const stored = tel.nodes.str.storageSummary?.find((s) => s.itemId === 'iron_ore')?.amount ?? 0;
-    expect(stored).toBeGreaterThan(25);
+    expect(stored).toBeGreaterThan(12);
   });
 
   it('merges multiple miners directly onto one main belt via belt_junction with vanilla straight-first priority', () => {
@@ -824,9 +827,9 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
 
     const tel = engine.getTelemetrySnapshot();
     expect(tel.nodes.jnc.status).toBe('SYNC');
-    // 2 miners (180 + 180 = 360/m) saturate a single Mk.I yellow belt cleanly!
-    expect(tel.edges['e-out'].flowRatePerMin).toBeGreaterThan(345);
-    expect(tel.edges['e-out'].flowRatePerMin).toBeLessThanOrEqual(361);
+    // 2 miners (90 + 90 = 180/m) saturate a single Mk.I yellow belt cleanly!
+    expect(tel.edges['e-out'].flowRatePerMin).toBeGreaterThan(172);
+    expect(tel.edges['e-out'].flowRatePerMin).toBeLessThanOrEqual(181);
   });
 
   it('does not run offline catch-up production when reopening a saved state after tab close', () => {
@@ -972,8 +975,8 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
       1,
     );
 
-    // Run 5 seconds (300 ticks): Mk.I belt moves 30 items max -> all 5 iron_ore move, 20 copper_ore stay untouched
-    for (let i = 0; i < 300; i++) genericEngine.stepOnce(1 / 60);
+    // Run 8 seconds (480 ticks): Mk.I claw (45/m = 0.75/s) moves all 5 iron_ore, 20 copper_ore stay untouched
+    for (let i = 0; i < 480; i++) genericEngine.stepOnce(1 / 60);
 
     const genericTel = genericEngine.getTelemetrySnapshot();
     const srcCopper =
@@ -1365,15 +1368,15 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
       1,
     );
 
-    // Run 30 seconds (1800 ticks): Mk.II belt moves 360 H2 -> 2% converts (~7.2 D2), ~352.8 H2 loops to tnk-h2
+    // Run 30 seconds (1800 ticks): Mk.II belt moves 180 H2 -> 2% converts (~3.6 D2), ~176.4 H2 loops to tnk-h2
     for (let i = 0; i < 1800; i++) engine.stepOnce(1 / 60);
     const tel = engine.getTelemetrySnapshot();
     const d2 = tel.nodes['tnk-d2'].storageSummary?.find((s) => s.itemId === 'deuterium')?.amount ?? 0;
     const h2Out = tel.nodes['tnk-h2'].storageSummary?.find((s) => s.itemId === 'hydrogen')?.amount ?? 0;
     expect(tel.nodes.frc.status).toBe('RUN');
-    expect(d2).toBeGreaterThan(6.5);
-    expect(d2).toBeLessThan(8.0);
-    expect(h2Out).toBeGreaterThan(340);
+    expect(d2).toBeGreaterThan(3.2);
+    expect(d2).toBeLessThan(4.1);
+    expect(h2Out).toBeGreaterThan(170);
 
     // Remove d2 output edge and fill out-1 to capacity -> fractionator must NOT block H2 main loop!
     engine.patchGraph(
@@ -1385,7 +1388,7 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
     for (let i = 0; i < 1800; i++) engine.stepOnce(1 / 60);
     const afterBypass = engine.getTelemetrySnapshot();
     const afterH2 = afterBypass.nodes['tnk-h2'].storageSummary?.find((s) => s.itemId === 'hydrogen')?.amount ?? 0;
-    expect(afterH2).toBeGreaterThan(beforeH2 + 150);
+    expect(afterH2).toBeGreaterThan(beforeH2 + 75);
   });
 
   it('transports items via PLS drones, ILS vessels, and gas giant orbital_collector with vehicle loading', () => {
@@ -1486,17 +1489,17 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
     for (let i = 0; i < 1800; i++) engine.stepOnce(1 / 60);
 
     const tel = engine.getTelemetrySnapshot();
-    // 5 drones * 24/min = 120/min -> ~60 iron_ingot moved in 30s and emitted out to str-out via portOutFilters
+    // 5 drones * 12/min * 1.5x = 90/min -> ~45 iron_ingot moved in 30s and emitted out to str-out via portOutFilters
     const ironDelivered =
       (tel.nodes['str-out'].storageSummary?.find((s) => s.itemId === 'iron_ingot')?.amount ?? 0) +
       (tel.nodes['pls-dem'].logisticsStorage?.iron_ingot ?? 0);
-    expect(ironDelivered).toBeGreaterThan(50);
+    expect(ironDelivered).toBeGreaterThan(25);
     // PLS power scales dynamically above 500 kW standby while flying
     expect(Math.abs(tel.nodes['pls-sup'].powerKw)).toBeGreaterThan(1000);
 
     // Interstellar vessels moved titanium_ore from Desert and deuterium from Gas Giant Orbital Collector!
-    expect(tel.nodes['ils-home'].logisticsStorage?.titanium_ore ?? 0).toBeGreaterThan(100);
-    expect(tel.nodes['ils-home'].logisticsStorage?.deuterium ?? 0).toBeGreaterThan(15);
+    expect(tel.nodes['ils-home'].logisticsStorage?.titanium_ore ?? 0).toBeGreaterThan(60);
+    expect(tel.nodes['ils-home'].logisticsStorage?.deuterium ?? 0).toBeGreaterThan(8);
 
     // Flights telemetry includes both drone and vessel routes
     expect(tel.global.logisticsFlights.some((f) => f.kind === 'drone' && f.itemId === 'iron_ingot')).toBe(true);
@@ -1547,13 +1550,13 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
       makeEngineState({
         unlockedTechIds: preT23Techs,
         activeTechId: 'plane_hyper_industry',
-        // Almost complete 4-color tech: only 10 of each matrix remaining
+        // Almost complete 4-color tech (3x Tier-7 cost): only 10 of each matrix remaining
         techProgress: {
           plane_hyper_industry: {
-            em_matrix: 2590,
-            energy_matrix: 1990,
-            structure_matrix: 1790,
-            information_matrix: 1190,
+            em_matrix: 7790,
+            energy_matrix: 5990,
+            structure_matrix: 5390,
+            information_matrix: 3590,
           },
         },
         solarSails: 100,
@@ -1597,19 +1600,19 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
     const tel = engine.getTelemetrySnapshot();
     expect(tel.global.backpackSlotLimit).toBe(48);
     expect(tel.nodes.silo.status).toBe('FIRING');
-    expect(engine.getDysonStructurePoints()).toBeCloseTo(50, 0);
-    expect(engine.getDysonCellSails()).toBeGreaterThan(17);
+    expect(engine.getDysonStructurePoints()).toBeCloseTo(25, 0);
+    expect(engine.getDysonCellSails()).toBeGreaterThan(8.2);
     expect(tel.global.dysonOrbitPowerKw).toBeGreaterThan(
-      50 * 96 + 17 * 36,
+      25 * 96 + 8 * 36,
     );
     // Live itemRates tracks small_carrier_rocket & deuteron_fuel_rod consumption
-    expect(tel.global.itemRates.small_carrier_rocket?.consPerMin).toBeCloseTo(5, 0);
-    expect(tel.global.boardItemRates.deuteron_fuel_rod?.consPerMin).toBeCloseTo(4, 0);
+    expect(tel.global.itemRates.small_carrier_rocket?.consPerMin).toBeCloseTo(2.5, 1);
+    expect(tel.global.boardItemRates.deuteron_fuel_rod?.consPerMin).toBeCloseTo(2, 0);
 
     // Verify permanent dysonCellSails never decay even if no rockets/sails are launched
     const saved = engine.exportStateSnapshot(123456);
-    expect(saved.dysonStructurePoints).toBeGreaterThan(49);
-    expect(saved.dysonCellSails).toBeGreaterThan(17);
+    expect(saved.dysonStructurePoints).toBeGreaterThan(24);
+    expect(saved.dysonCellSails).toBeGreaterThan(8.2);
 
     const restored = new FixedTimestepEngine({ tickRateHz: 60 });
     restored.initFromSnapshot(
@@ -1720,9 +1723,9 @@ describe('FixedTimestepEngine (DSP-Studio V3 Endgame & Upgrade Chains)', () => {
     const feSummary = tel.nodes['dst-fe'].storageSummary ?? [];
     const cuSummary = tel.nodes['dst-cu'].storageSummary ?? [];
     // Dual outputs must never cross-contaminate
-    expect(feSummary.find((s) => s.itemId === 'iron_ingot')?.amount ?? 0).toBeGreaterThan(50);
+    expect(feSummary.find((s) => s.itemId === 'iron_ingot')?.amount ?? 0).toBeGreaterThan(25);
     expect(feSummary.find((s) => s.itemId === 'copper_ingot')).toBeUndefined();
-    expect(cuSummary.find((s) => s.itemId === 'copper_ingot')?.amount ?? 0).toBeGreaterThan(50);
+    expect(cuSummary.find((s) => s.itemId === 'copper_ingot')?.amount ?? 0).toBeGreaterThan(25);
     expect(cuSummary.find((s) => s.itemId === 'iron_ingot')).toBeUndefined();
 
     // storageSyncMaterials routes incoming building material (titanium_glass) into backpack/materials
@@ -1791,10 +1794,10 @@ describe('FixedTimestepEngine (DSP-Studio V3 Endgame & Upgrade Chains)', () => {
     expect(mid.nodes.ch2.status).toBe('RUN');
     expect(mid.nodes.ch2.powerKw).toBeCloseTo(-2160, 0);
     expect(mid.nodes.ch2.throughputPerMin).toBeGreaterThan(mid.nodes.ch1.throughputPerMin * 1.8);
-    expect(mid.nodes.ch2.throughputPerMin).toBeCloseTo(80, -1);
+    expect(mid.nodes.ch2.throughputPerMin).toBeCloseTo(40, -1);
 
-    // Run another 15 seconds (900 ticks): hydrogen out-1 on particle_collider hits capacity -> BLOCKED!
-    for (let i = 0; i < 900; i++) engine.stepOnce(1 / 60);
+    // Run another 30 seconds (1800 ticks): hydrogen out-1 on particle_collider hits capacity -> BLOCKED!
+    for (let i = 0; i < 1800; i++) engine.stepOnce(1 / 60);
     const blocked = engine.getTelemetrySnapshot();
     expect(blocked.nodes.col.status).toBe('BLOCKED');
 
@@ -1814,8 +1817,8 @@ describe('FixedTimestepEngine (DSP-Studio V3 Endgame & Upgrade Chains)', () => {
     for (let i = 0; i < 300; i++) engine.stepOnce(1 / 60);
     const recovered = engine.getTelemetrySnapshot();
     expect(recovered.nodes.col.status).toBe('RUN');
-    expect(recovered.nodes['tnk-h2'].storageSummary?.find((s) => s.itemId === 'hydrogen')?.amount ?? 0).toBeGreaterThan(10);
-    expect(recovered.nodes['str-ant'].storageSummary?.find((s) => s.itemId === 'antimatter')?.amount ?? 0).toBeGreaterThan(15);
+    expect(recovered.nodes['tnk-h2'].storageSummary?.find((s) => s.itemId === 'hydrogen')?.amount ?? 0).toBeGreaterThan(6.5);
+    expect(recovered.nodes['str-ant'].storageSummary?.find((s) => s.itemId === 'antimatter')?.amount ?? 0).toBeGreaterThan(12);
   });
 
   it('supports ray_receiver photon mode critical_photon generation and graviton_lens 2.0x boost without starving without lenses', () => {
@@ -1878,24 +1881,26 @@ describe('FixedTimestepEngine (DSP-Studio V3 Endgame & Upgrade Chains)', () => {
     for (let i = 0; i < 3600; i++) engine.stepOnce(1 / 60);
 
     const tel = engine.getTelemetrySnapshot();
-    // Base photon receiver works at 1x (6/min) with zero lenses and NEVER reports STARVED
+    // Base photon receiver works at 1x (3/min) with zero lenses and NEVER reports STARVED
     expect(tel.nodes['ray-p-base'].status).toBe('RUN');
     expect(tel.nodes['ray-p-base'].powerKw).toBe(0);
-    expect(tel.nodes['ray-p-base'].throughputPerMin).toBeCloseTo(6, 0);
+    expect(tel.nodes['ray-p-base'].throughputPerMin).toBeCloseTo(3, 0);
     const basePhotons =
       (tel.nodes['str-p-base'].storageSummary?.find((s) => s.itemId === 'critical_photon')?.amount ?? 0) +
       (tel.nodes['ray-p-base'].outputBuffers[0]?.amount ?? 0);
-    expect(basePhotons).toBeCloseTo(6, 0);
+    expect(basePhotons).toBeCloseTo(3, 0);
 
-    // Lens-boosted photon receiver produces 2.0x (12/min) and consumes ~0.10 lens/min
+    // Lens-boosted photon receiver produces 2.0x (6/min) and consumes ~0.05 lens/min
     expect(tel.nodes['ray-p-lens'].status).toBe('RUN');
     expect(tel.nodes['ray-p-lens'].powerKw).toBe(0);
-    expect(tel.nodes['ray-p-lens'].throughputPerMin).toBeCloseTo(12, 0);
+    expect(tel.nodes['ray-p-lens'].throughputPerMin).toBeCloseTo(6, 0);
     const boostedPhotons =
       (tel.nodes['str-p-lens'].storageSummary?.find((s) => s.itemId === 'critical_photon')?.amount ?? 0) +
       (tel.nodes['ray-p-lens'].outputBuffers[0]?.amount ?? 0);
-    expect(boostedPhotons).toBeCloseTo(12, 0);
-    expect(tel.nodes['ray-p-lens'].inputBuffers[0]?.amount ?? 2).toBeCloseTo(1.9, 1);
+    expect(boostedPhotons).toBeCloseTo(6, 0);
+    expect(
+      engine.exportStateSnapshot().nodeStates['ray-p-lens']?.inputs['in-0']?.amount ?? 2,
+    ).toBeCloseTo(1.95, 2);
 
     // Power mode: base +15 MW, lens-boosted +30 MW
     expect(tel.nodes['ray-e-base'].status).toBe('RUN');
@@ -1928,18 +1933,18 @@ describe('FixedTimestepEngine (DSP-Studio V3 Endgame & Upgrade Chains)', () => {
       1,
     );
 
-    // Run 60 seconds (3600 ticks): consumes 1.0 rod, outputs +72000 kW, satisfaction = 1.0
+    // Run 60 seconds (3600 ticks): consumes 0.5 rod, outputs +72000 kW, satisfaction = 1.0
     for (let i = 0; i < 3600; i++) engine.stepOnce(1 / 60);
     const mid = engine.getTelemetrySnapshot();
     expect(mid.nodes.sun.status).toBe('RUN');
     expect(mid.nodes.sun.powerKw).toBeCloseTo(72000, 0);
     expect(mid.global.powerGenKw).toBeCloseTo(72000, 0);
     expect(mid.global.powerSatisfaction).toBe(1);
-    expect(mid.nodes.sun.inputBuffers[0]?.amount).toBeCloseTo(1, 1);
-    expect(mid.global.itemRates.antimatter_fuel_rod?.consPerMin).toBeCloseTo(1.0, 1);
+    expect(mid.nodes.sun.inputBuffers[0]?.amount).toBeCloseTo(1.5, 1);
+    expect(mid.global.itemRates.antimatter_fuel_rod?.consPerMin).toBeCloseTo(0.5, 1);
 
-    // Run another 70 seconds: fuel depletes -> STARVED and 0 kW
-    for (let i = 0; i < 4200; i++) engine.stepOnce(1 / 60);
+    // Run another 190 seconds: remaining 1.5 fuel depletes -> STARVED and 0 kW
+    for (let i = 0; i < 11400; i++) engine.stepOnce(1 / 60);
     const depleted = engine.getTelemetrySnapshot();
     expect(depleted.nodes.sun.status).toBe('STARVED');
     expect(depleted.nodes.sun.powerKw).toBe(0);
@@ -1987,7 +1992,7 @@ describe('FixedTimestepEngine (DSP-Studio V3 Endgame & Upgrade Chains)', () => {
           mission_accomplished: {
             em_matrix: 0,
             energy_matrix: 0,
-            universe_matrix: 3975,
+            universe_matrix: 11990,
           },
         },
         nodeStates: {
@@ -2016,8 +2021,8 @@ describe('FixedTimestepEngine (DSP-Studio V3 Endgame & Upgrade Chains)', () => {
       1,
     );
 
-    // 4-layer matrix_lab_mk2 researches at 4 * 20 * 2.5 = 200/min -> 25 white matrices takes 7.5s (450 ticks)
-    for (let i = 0; i < 600; i++) engine.stepOnce(1 / 60);
+    // 4-layer matrix_lab_mk2 researches at 4 * 5 * 2.5 = 50/min -> 10 white matrices takes 12s (720 ticks)
+    for (let i = 0; i < 960; i++) engine.stepOnce(1 / 60);
 
     const notices = engine.drainTechUnlockNotices();
     expect(notices.some((n) => n.techId === 'mission_accomplished')).toBe(true);
@@ -2026,10 +2031,10 @@ describe('FixedTimestepEngine (DSP-Studio V3 Endgame & Upgrade Chains)', () => {
     expect(getLogisticsBonusMultiplier(engine.getUnlockedTechIds())).toBe(2.0);
 
     const tel = engine.getTelemetrySnapshot();
-    // matrix_green: 24s -> 2 green * 2.5x = 12.5/min
-    expect(tel.global.greenRatePerMin).toBeCloseTo(12.5, 0);
-    // matrix_white: 15s -> 1 white * 2.5x = 10.0/min
-    expect(tel.global.whiteRatePerMin).toBeCloseTo(10.0, 0);
+    // matrix_green: 48s -> 2 green * 2.5x = 6.25/min
+    expect(tel.global.greenRatePerMin).toBeCloseTo(6.25, 0);
+    // matrix_white: 30s -> 1 white * 2.5x = 5.0/min
+    expect(tel.global.whiteRatePerMin).toBeCloseTo(5.0, 0);
   });
 
   it('enforces BUILDING_UPGRADE_CHAINS (strictly excludes PLS & ILS) and computes exact material deltas', () => {
@@ -2054,15 +2059,15 @@ describe('FixedTimestepEngine (DSP-Studio V3 Endgame & Upgrade Chains)', () => {
     expect(getNextBuildingTier('storage_mk1')).toBe('storage_mk2');
     expect(getNextBuildingTier('matrix_lab')).toBe('matrix_lab_mk2');
 
-    // storage_mk1 ({ iron_ingot: 4, stone_brick: 4 }) -> storage_mk2 ({ steel: 8, stone_brick: 8 }) × 3 stacks
+    // storage_mk1 ({ iron_ingot: 8, stone_brick: 8 }) -> storage_mk2 ({ steel: 16, stone_brick: 16 }) × 3 stacks
     const upDelta = computeBuildingTransitionDelta('storage_mk1', 'storage_mk2', 3);
-    expect(upDelta.spend).toEqual({ steel: 24, stone_brick: 12 });
-    expect(upDelta.refund).toEqual({ iron_ingot: 12 });
+    expect(upDelta.spend).toEqual({ steel: 48, stone_brick: 24 });
+    expect(upDelta.refund).toEqual({ iron_ingot: 24 });
 
     // Downgrade swaps spend and refund exactly
     const downDelta = computeBuildingTransitionDelta('storage_mk2', 'storage_mk1', 3);
-    expect(downDelta.spend).toEqual({ iron_ingot: 12 });
-    expect(downDelta.refund).toEqual({ steel: 24, stone_brick: 12 });
+    expect(downDelta.spend).toEqual({ iron_ingot: 24 });
+    expect(downDelta.refund).toEqual({ steel: 48, stone_brick: 24 });
 
     // Same building -> zero delta
     expect(computeBuildingTransitionDelta('matrix_lab', 'matrix_lab', 5)).toEqual({
@@ -2086,11 +2091,11 @@ describe('FixedTimestepEngine (DSP-Studio V4 Vanilla Sync Research & Queue)', ()
 
     // Required matrices strictly ordered in-0..in-5 with cost > 0
     expect(getRequiredTechMatrices(TECH_BY_ID.vertical_logistics_1)).toEqual([
-      { itemId: 'em_matrix', handleId: 'in-0', cost: 400 },
-      { itemId: 'energy_matrix', handleId: 'in-1', cost: 200 },
+      { itemId: 'em_matrix', handleId: 'in-0', cost: 800 },
+      { itemId: 'energy_matrix', handleId: 'in-1', cost: 400 },
     ]);
     expect(getRequiredTechMatrices(TECH_BY_ID.mission_accomplished)).toEqual([
-      { itemId: 'universe_matrix', handleId: 'in-5', cost: 4000 },
+      { itemId: 'universe_matrix', handleId: 'in-5', cost: 12000 },
     ]);
 
     // Multi-tier prerequisite chain in topological + ascending order
@@ -2249,9 +2254,9 @@ describe('FixedTimestepEngine (DSP-Studio V4 Vanilla Sync Research & Queue)', ()
         unlockedTechIds: unlocked,
         researchQueue: ['vertical_logistics_1'],
         activeTechId: 'vertical_logistics_1',
-        // Almost done: 380/400 blue (20 left) and 190/200 red (10 left) -> exact 2:1 ratio
+        // Almost done: 790/800 blue (10 left) and 395/400 red (5 left) -> exact 2:1 ratio
         techProgress: {
-          vertical_logistics_1: { em_matrix: 380, energy_matrix: 190 },
+          vertical_logistics_1: { em_matrix: 790, energy_matrix: 395 },
         },
         nodeStates: {
           // Only blue matrices present; red storage & slot are EMPTY
@@ -2271,15 +2276,15 @@ describe('FixedTimestepEngine (DSP-Studio V4 Vanilla Sync Research & Queue)', ()
     const starvedTel = engine.getTelemetrySnapshot();
     expect(starvedTel.nodes.lab.status).toBe('STARVED');
     expect(starvedTel.nodes.lab.missingResearchMatrices).toEqual(['energy_matrix']);
-    expect(starvedTel.global.techProgress.vertical_logistics_1.em_matrix).toBe(380);
-    expect(starvedTel.global.techProgress.vertical_logistics_1.energy_matrix).toBe(190);
+    expect(starvedTel.global.techProgress.vertical_logistics_1.em_matrix).toBe(790);
+    expect(starvedTel.global.techProgress.vertical_logistics_1.energy_matrix).toBe(395);
     // Required slots are in-0 (20/20 = 1.0) and in-1 (0/20 = 0.0) -> bufferRatio = 0.50 (not diluted by in-2..in-5!)
     expect(starvedTel.nodes.lab.bufferRatio).toBeCloseTo(0.5, 2);
     const blueInLab =
       starvedTel.nodes.lab.inputBuffers.find((b) => b.handleId === 'in-0')?.amount ?? 0;
     expect(blueInLab).toBe(20);
 
-    // Phase 2: Deliver red matrices via belt to in-1 -> synchronized 20/m blue + 10/m red consumption!
+    // Phase 2: Deliver red matrices via belt to in-1 -> synchronized 5/m blue + 2.5/m red consumption!
     engine.initFromSnapshot(
       graph,
       makeEngineState({
@@ -2287,7 +2292,7 @@ describe('FixedTimestepEngine (DSP-Studio V4 Vanilla Sync Research & Queue)', ()
         researchQueue: ['vertical_logistics_1'],
         activeTechId: 'vertical_logistics_1',
         techProgress: {
-          vertical_logistics_1: { em_matrix: 380, energy_matrix: 190 },
+          vertical_logistics_1: { em_matrix: 790, energy_matrix: 395 },
         },
         nodeStates: {
           'str-b': { inputs: {}, outputs: {}, storage: { em_matrix: 50 } },
@@ -2304,22 +2309,22 @@ describe('FixedTimestepEngine (DSP-Studio V4 Vanilla Sync Research & Queue)', ()
       1,
     );
 
-    // After 30 seconds (1800 ticks): 1-layer lab consumes exactly 10 blue (20/m) and 5 red (10/m)
-    for (let i = 0; i < 1800; i++) engine.stepOnce(1 / 60);
+    // After 60 seconds (3600 ticks): 1-layer lab consumes exactly 5 blue (5/m) and 2.5 red (2.5/m)
+    for (let i = 0; i < 3600; i++) engine.stepOnce(1 / 60);
     const midTel = engine.getTelemetrySnapshot();
     expect(midTel.nodes.lab.status).toBe('RUN');
     expect(midTel.nodes.lab.missingResearchMatrices).toBeUndefined();
-    expect(midTel.global.techProgress.vertical_logistics_1.em_matrix).toBeCloseTo(390, 1);
-    expect(midTel.global.techProgress.vertical_logistics_1.energy_matrix).toBeCloseTo(195, 1);
-    expect(midTel.global.itemRates.em_matrix?.consPerMin).toBeCloseTo(20, 0);
-    expect(midTel.global.itemRates.energy_matrix?.consPerMin).toBeCloseTo(10, 0);
+    expect(midTel.global.techProgress.vertical_logistics_1.em_matrix).toBeCloseTo(795, 1);
+    expect(midTel.global.techProgress.vertical_logistics_1.energy_matrix).toBeCloseTo(397.5, 1);
+    expect(midTel.global.itemRates.em_matrix?.consPerMin).toBeCloseTo(5, 0);
+    expect(midTel.global.itemRates.energy_matrix?.consPerMin).toBeCloseTo(2.5, 0);
 
-    // After another 32 seconds (1920 ticks): both reach 400 and 200 together and unlock!
-    for (let i = 0; i < 1920; i++) engine.stepOnce(1 / 60);
+    // After another 64 seconds (3840 ticks): both reach 800 and 400 together and unlock!
+    for (let i = 0; i < 3840; i++) engine.stepOnce(1 / 60);
     expect(engine.getUnlockedTechIds()).toContain('vertical_logistics_1');
     const doneTel = engine.getTelemetrySnapshot();
-    expect(doneTel.global.techProgress.vertical_logistics_1.em_matrix).toBe(400);
-    expect(doneTel.global.techProgress.vertical_logistics_1.energy_matrix).toBe(200);
+    expect(doneTel.global.techProgress.vertical_logistics_1.em_matrix).toBe(800);
+    expect(doneTel.global.techProgress.vertical_logistics_1.energy_matrix).toBe(400);
   });
 
   it('accepts any research matrix color on any matrix_lab research input handle (color-agnostic ports, including unfiltered PLS/storage)', () => {
@@ -2367,7 +2372,7 @@ describe('FixedTimestepEngine (DSP-Studio V4 Vanilla Sync Research & Queue)', ()
         researchQueue: ['vertical_logistics_1'],
         activeTechId: 'vertical_logistics_1',
         techProgress: {
-          vertical_logistics_1: { em_matrix: 390, energy_matrix: 195 },
+          vertical_logistics_1: { em_matrix: 795, energy_matrix: 397.5 },
         },
         nodeStates: {
           'str-r': { inputs: {}, outputs: {}, storage: { energy_matrix: 30 } },
@@ -2377,12 +2382,12 @@ describe('FixedTimestepEngine (DSP-Studio V4 Vanilla Sync Research & Queue)', ()
       1,
     );
 
-    // 2-layer lab uploads 40/m blue + 20/m red -> 10 blue + 5 red completes within ~16s (1200 ticks = 20s)
-    for (let i = 0; i < 1200; i++) engine.stepOnce(1 / 60);
+    // 2-layer lab uploads 10/m blue + 5/m red -> 5 blue + 2.5 red completes within ~31s (2100 ticks = 35s)
+    for (let i = 0; i < 2100; i++) engine.stepOnce(1 / 60);
     expect(engine.getUnlockedTechIds()).toContain('vertical_logistics_1');
     const tel = engine.getTelemetrySnapshot();
-    expect(tel.global.techProgress.vertical_logistics_1.em_matrix).toBe(400);
-    expect(tel.global.techProgress.vertical_logistics_1.energy_matrix).toBe(200);
+    expect(tel.global.techProgress.vertical_logistics_1.em_matrix).toBe(800);
+    expect(tel.global.techProgress.vertical_logistics_1.energy_matrix).toBe(400);
   });
 
   it('strictly forbids wireless matrix pulling from unconnected storage_mk1, storage_mk2, or backpack warehouse', () => {
@@ -2449,9 +2454,9 @@ describe('FixedTimestepEngine (DSP-Studio V4 Vanilla Sync Research & Queue)', ()
       makeEngineState({
         unlockedTechIds: ['basic_industry'],
         activeTechId: 'thermal_power',
-        // thermal_power almost complete: only 5 em_matrix remaining
+        // thermal_power almost complete: only 2 em_matrix remaining (118 / 120)
         techProgress: {
-          thermal_power: { em_matrix: 75, energy_matrix: 0 },
+          thermal_power: { em_matrix: 118, energy_matrix: 0 },
         },
         nodeStates: {
           'str-b': { inputs: {}, outputs: {}, storage: { em_matrix: 100 } },
@@ -2496,8 +2501,8 @@ describe('FixedTimestepEngine (DSP-Studio V4 Vanilla Sync Research & Queue)', ()
 
     const tel = engine.getTelemetrySnapshot();
     expect(tel.global.researchQueue).toEqual(['fluid_optics', 'plasma_refining']);
-    // ~12.5 seconds spent on fluid_optics at 40/min => ~8.3 em_matrix already researched!
-    expect(tel.global.techProgress.fluid_optics.em_matrix).toBeGreaterThan(7);
+    // ~8 seconds spent on fluid_optics at 10/min => ~1.33 em_matrix already researched!
+    expect(tel.global.techProgress.fluid_optics.em_matrix).toBeGreaterThan(1.1);
 
     // Removing fluid_optics cascades removal of dependent plasma_refining
     const rem = engine.removeTechFromQueue('fluid_optics');
@@ -2858,7 +2863,7 @@ describe('Audit Hardening (Tech Tree DAG Closure & Engine Edge Cases)', () => {
       1,
     );
 
-    for (let i = 0; i < 360; i++) engine.stepOnce(1 / 60);
+    for (let i = 0; i < 420; i++) engine.stepOnce(1 / 60);
     const tel = engine.getTelemetrySnapshot();
     expect(tel.nodes['lab-default'].status).toBe('RUN');
     expect(tel.nodes['lab-default'].outputBuffers[0]?.itemId).toBe('em_matrix');
@@ -2921,7 +2926,9 @@ describe('Audit Hardening (Tech Tree DAG Closure & Engine Edge Cases)', () => {
     expect(
       lowSaved.nodeStates['ray-photon']?.outputs['out-0']?.amount ?? 0,
     ).toBeGreaterThan(0);
-    expect(lowTel.nodes['ray-photon'].inputBuffers[0]?.amount ?? 1).toBeCloseTo(0.9, 1);
+    expect(
+      lowSaved.nodeStates['ray-photon']?.inputs['in-0']?.amount ?? 1,
+    ).toBeCloseTo(0.95, 2);
 
     // Case 3: power mode with lens at half capacity (18.75 MW orbit -> 15 MW out out of 30 MW max) -> bufferRatio = 0.5
     const halfEngine = new FixedTimestepEngine({ tickRateHz: 60 });
@@ -3149,7 +3156,7 @@ describe('Audit Hardening (Tech Tree DAG Closure & Engine Edge Cases)', () => {
       }),
       1,
     );
-    for (let i = 0; i < 180; i++) engine.stepOnce(1 / 60);
+    for (let i = 0; i < 300; i++) engine.stepOnce(1 / 60);
     expect(engine.getBackpackTotals().frame_material).toBeGreaterThanOrEqual(11);
   });
 
@@ -3209,7 +3216,7 @@ describe('Audit Hardening (Tech Tree DAG Closure & Engine Edge Cases)', () => {
       undefined,
       1,
     );
-    for (let i = 0; i < 60; i++) extEngine.stepOnce(1 / 60);
+    for (let i = 0; i < 120; i++) extEngine.stepOnce(1 / 60);
     expect(extEngine.getTelemetrySnapshot().nodes.m.outputBuffers[0]?.itemId).toBe('iron_ore');
     expect(extEngine.getTelemetrySnapshot().nodes.m.outputBuffers[0]?.amount ?? 0).toBeGreaterThan(2);
 
@@ -3311,8 +3318,8 @@ describe('Audit Hardening (Tech Tree DAG Closure & Engine Edge Cases)', () => {
       1,
     );
     for (let i = 0; i < 240; i++) bpEngine.stepOnce(1 / 60);
-    // refine_plasma: 4s -> 2 refined_oil + 1 hydrogen = 45 items/min total (NOT 90/min double-counted!)
-    expect(bpEngine.getTelemetrySnapshot().nodes.bp.throughputPerMin).toBeCloseTo(45, -1);
+    // refine_plasma: 8s -> 2 refined_oil + 1 hydrogen = 22.5 items/min total (NOT 45/min double-counted!)
+    expect(bpEngine.getTelemetrySnapshot().nodes.bp.throughputPerMin).toBeCloseTo(22.5, -1);
 
     // 5. Unfiltered storage_mk1 feeding a FULL downstream storage_mk1 marks belt blocked = true
     const blockEngine = new FixedTimestepEngine({ tickRateHz: 60 });
@@ -3357,7 +3364,7 @@ describe('Audit Hardening (Tech Tree DAG Closure & Engine Edge Cases)', () => {
         unlockedTechIds: ['basic_industry'],
         researchQueue: ['thermal_power'],
         activeTechId: 'thermal_power',
-        techProgress: { thermal_power: { em_matrix: 79.99, energy_matrix: 0 } },
+        techProgress: { thermal_power: { em_matrix: 119.999, energy_matrix: 0 } },
         nodeStates: {
           'lab-finisher': {
             inputs: { 'in-0': { itemId: 'em_matrix', amount: 5 } },
@@ -3517,7 +3524,7 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
       }),
       1,
     );
-    for (let i = 0; i < 360; i++) warperEng.stepOnce(1 / 60); // 6s (> 5s sped up, < 10s base)
+    for (let i = 0; i < 720; i++) warperEng.stepOnce(1 / 60); // 12s (> 10s sped up, < 20s base)
     const warpCount =
       warperEng.getTelemetrySnapshot().nodes.dst.storageSummary?.find((s) => s.itemId === 'space_warper')?.amount ?? 0;
     expect(warpCount).toBeCloseTo(8, 0);
@@ -3546,7 +3553,7 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
     expect(recEng.getTelemetrySnapshot().nodes.rec.powerKw).toBeCloseTo(45000, 0);
   });
 
-  it('unlocks belt stacking via proliferator_tech_2/3 and boosts Mk.III throughput up to 7200/min with automatic_piler', () => {
+  it('unlocks belt stacking via proliferator_tech_2/3 and boosts Mk.III throughput up to 3600/min with automatic_piler', () => {
     expect(getMaxBeltStack(['basic_industry'])).toBe(1);
     expect(getMaxBeltStack(['basic_industry', 'proliferator_tech_2'])).toBe(2);
     expect(getMaxBeltStack(['basic_industry', 'proliferator_tech_3'])).toBe(4);
@@ -3584,9 +3591,9 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
     const tel = eng.getTelemetrySnapshot();
     expect(tel.global.maxBeltStack).toBe(4);
     expect(tel.edges['e-out'].stackLayers).toBe(4);
-    expect(tel.edges['e-out'].capacityPerMin).toBe(7200);
-    // Two Mk.III inputs feeding 1800+1800 = 3600/min -> single piled Mk.III output carries ~3600/min (> 1800 base cap!)
-    expect(tel.edges['e-out'].flowRatePerMin).toBeGreaterThan(3000);
+    expect(tel.edges['e-out'].capacityPerMin).toBe(3600);
+    // Two Mk.III inputs feeding 900+900 = 1800/min -> single piled Mk.III output carries ~1800/min (> 900 base cap!)
+    expect(tel.edges['e-out'].flowRatePerMin).toBeGreaterThan(1500);
   });
 
   it('drops idle/starved/blocked consumers to 5% standby power and restores 100% power when working', () => {
@@ -3646,13 +3653,13 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
       1,
     );
 
-    // 2 stacked silos fire at 10 rockets/min -> in 18s launches 3 rockets (+30 structure pts)
+    // 2 stacked silos fire at 5 rockets/min -> in 36s launches 3 rockets (+30 structure pts)
     // Layer 1 finishes 90->100, then Layer 2 receives the remaining ~20 structure pts
-    for (let i = 0; i < 1080; i++) eng.stepOnce(1 / 60);
+    for (let i = 0; i < 2160; i++) eng.stepOnce(1 / 60);
     const tel1 = eng.getTelemetrySnapshot();
     expect(tel1.global.dysonLayers[0].structurePoints).toBeGreaterThanOrEqual(100);
     expect(tel1.global.dysonLayers[1].structurePoints).toBeGreaterThan(10);
-    const expectedAbsorb = 15 + 0.15 * tel1.global.dysonStructurePoints;
+    const expectedAbsorb = 7.5 + 0.075 * tel1.global.dysonStructurePoints;
     expect(tel1.global.dysonAbsorbRatePerMin).toBeCloseTo(expectedAbsorb, 0);
 
     const orbitPowerBase = tel1.global.dysonOrbitPowerKw;
@@ -3713,10 +3720,10 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
     expect(Math.abs(balRes.in0Left - balRes.in1Left)).toBeLessThan(0.5);
   });
 
-  it('runs refine_reforming, calibrated thermal fuel burn rates (HFR 3/m, crude 40/m, refined 36/m), and stacked generators', () => {
-    expect(ITEMS_BY_ID.hydrogen_fuel_rod.fuelBurnRatePerMin).toBe(3);
-    expect(ITEMS_BY_ID.crude_oil.fuelBurnRatePerMin).toBe(40);
-    expect(ITEMS_BY_ID.refined_oil.fuelBurnRatePerMin).toBe(36);
+  it('runs refine_reforming, calibrated thermal fuel burn rates (HFR 1.5/m, crude 20/m, refined 18/m), and stacked generators', () => {
+    expect(ITEMS_BY_ID.hydrogen_fuel_rod.fuelBurnRatePerMin).toBe(1.5);
+    expect(ITEMS_BY_ID.crude_oil.fuelBurnRatePerMin).toBe(20);
+    expect(ITEMS_BY_ID.refined_oil.fuelBurnRatePerMin).toBe(18);
     expect(BUILDINGS_BY_ID.thermal_power_plant.stackKind).toBe('generator');
     expect(BUILDINGS_BY_ID.mini_fusion_plant.stackKind).toBe('generator');
     expect(BUILDINGS_BY_ID.artificial_star.stackKind).toBe('generator');
@@ -3752,13 +3759,13 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
     );
     for (let i = 0; i < 600; i++) eng.stepOnce(1 / 60); // 10 seconds
     const tel = eng.getTelemetrySnapshot();
-    // 2x stacked thermal power plant -> 2 * 2160 = 4320 kW, burning 2 * 3 = 6 HFR/min
+    // 2x stacked thermal power plant -> 2 * 2160 = 4320 kW, burning 2 * 1.5 = 3 HFR/min
     expect(tel.nodes.therm.powerKw).toBeCloseTo(4320, 0);
-    expect(tel.global.itemRates.hydrogen_fuel_rod?.consPerMin).toBeCloseTo(6, 0);
-    // refine_reforming: 4s cycle yields 3 refined_oil -> 10s => ~7.5 refined_oil produced
+    expect(tel.global.itemRates.hydrogen_fuel_rod?.consPerMin).toBeCloseTo(3, 0);
+    // refine_reforming: 8s cycle yields 3 refined_oil -> 10s => ~3.75 refined_oil produced
     expect(
       tel.nodes.dst.storageSummary?.find((s) => s.itemId === 'refined_oil')?.amount ?? 0,
-    ).toBeGreaterThan(6);
+    ).toBeGreaterThan(3);
   });
 
   it('supports lava_acid sulfuric_acid pumping, same-system free ILS vs cross-system space_warper consumption, warpStarved, and warper refund', () => {
@@ -3939,14 +3946,14 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
   });
 
   it('supports repeatable Tier 10 infinite techs with scaling white matrix costs, totalUniverseMatrixUploaded, bonuses, and full V5 snapshot round-trip', () => {
-    // Check helper math (base 800 * (1 + 0.5 * level) => 800, 1200, 1600)
-    expect(getTechCostForLevel('inf_vein_utilization', {}).universe_matrix).toBe(800);
+    // Check helper math (base 2000 * (1 + 0.5 * level) => 2000, 3000, 4000)
+    expect(getTechCostForLevel('inf_vein_utilization', {}).universe_matrix).toBe(2000);
     expect(
       getTechCostForLevel('inf_vein_utilization', { inf_vein_utilization: 1 }).universe_matrix,
-    ).toBe(1200);
+    ).toBe(3000);
     expect(
       getTechCostForLevel('inf_vein_utilization', { inf_vein_utilization: 2 }).universe_matrix,
-    ).toBe(1600);
+    ).toBe(4000);
     expect(getEffectiveMiningMultiplier(allNonInfiniteTechs, { inf_vein_utilization: 3 })).toBeCloseTo(
       getMiningBonusMultiplier(allNonInfiniteTechs) * 1.3,
       4,
@@ -3977,7 +3984,7 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
         researchQueue: ['inf_vein_utilization'],
         activeTechId: 'inf_vein_utilization',
         techProgress: {
-          inf_vein_utilization: { em_matrix: 0, energy_matrix: 0, universe_matrix: 795 },
+          inf_vein_utilization: { em_matrix: 0, energy_matrix: 0, universe_matrix: 1995 },
         },
         nodeStates: {
           star: { inputs: { 'in-0': { itemId: 'antimatter_fuel_rod', amount: 10 } }, outputs: {} },
@@ -4024,17 +4031,17 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
     expect(getMaxSorterTier(['basic_industry', 'proliferator_tech_2'])).toBe(4);
 
     // 2. Port distance decay math & direct-belt exemptions
-    expect(getEffectivePortSorterRatePerMin(1, 'assembler_mk1', 'in', 'in-0')).toBe(90);
-    expect(getEffectivePortSorterRatePerMin(1, 'assembler_mk1', 'in', 'in-1')).toBe(45);
-    expect(getEffectivePortSorterRatePerMin(1, 'assembler_mk1', 'in', 'in-2')).toBe(30);
-    expect(getEffectivePortSorterRatePerMin(2, 'assembler_mk2', 'in', 'in-0')).toBe(180);
-    expect(getEffectivePortSorterRatePerMin(2, 'assembler_mk2', 'in', 'in-1')).toBe(90);
-    expect(getEffectivePortSorterRatePerMin(2, 'assembler_mk2', 'in', 'in-2')).toBe(60);
+    expect(getEffectivePortSorterRatePerMin(1, 'assembler_mk1', 'in', 'in-0')).toBe(45);
+    expect(getEffectivePortSorterRatePerMin(1, 'assembler_mk1', 'in', 'in-1')).toBe(22.5);
+    expect(getEffectivePortSorterRatePerMin(1, 'assembler_mk1', 'in', 'in-2')).toBe(15);
+    expect(getEffectivePortSorterRatePerMin(2, 'assembler_mk2', 'in', 'in-0')).toBe(90);
+    expect(getEffectivePortSorterRatePerMin(2, 'assembler_mk2', 'in', 'in-1')).toBe(45);
+    expect(getEffectivePortSorterRatePerMin(2, 'assembler_mk2', 'in', 'in-2')).toBe(30);
     // Mk.III & Mk.IV ignore multi-input distance decay
-    expect(getEffectivePortSorterRatePerMin(3, 'assembler_mk3', 'in', 'in-2')).toBe(360);
-    expect(getEffectivePortSorterRatePerMin(4, 'assembler_mk3', 'in', 'in-2', undefined, 4)).toBe(7200);
+    expect(getEffectivePortSorterRatePerMin(3, 'assembler_mk3', 'in', 'in-2')).toBe(180);
+    expect(getEffectivePortSorterRatePerMin(4, 'assembler_mk3', 'in', 'in-2', undefined, 4)).toBe(3600);
     // Research mode labs do not decay far matrix channels
-    expect(getEffectivePortSorterRatePerMin(1, 'matrix_lab', 'in', 'in-5', 'research')).toBe(90);
+    expect(getEffectivePortSorterRatePerMin(1, 'matrix_lab', 'in', 'in-5', 'research')).toBe(45);
     // Direct-belt buildings never require sorters
     expect(getEffectivePortSorterRatePerMin(1, 'miner_mk1', 'out', 'out-0')).toBe(Number.POSITIVE_INFINITY);
     expect(getEffectivePortSorterRatePerMin(1, 'splitter', 'in', 'in-0')).toBe(Number.POSITIVE_INFINITY);
@@ -4073,11 +4080,11 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
     );
     for (let i = 0; i < 600; i++) decayEng.stepOnce(1 / 60);
     const dTel1 = decayEng.getTelemetrySnapshot();
-    expect(dTel1.edges.e2.sorterCapPerMin).toBe(30);
-    expect(dTel1.edges.e2.flowRatePerMin).toBeCloseTo(30, 0);
+    expect(dTel1.edges.e2.sorterCapPerMin).toBe(15);
+    expect(dTel1.edges.e2.flowRatePerMin).toBeCloseTo(15, 0);
     expect(dTel1.edges.e2.sorterBottlenecked).toBe(true);
 
-    // 4. Physical Belt Transit Delay (8 segments on Mk.I belt = 4.0s transit time) + Snapshot Round-Trip + In-Flight Refund
+    // 4. Physical Belt Transit Delay (8 segments on Mk.I belt = 8.0s transit time) + Snapshot Round-Trip + In-Flight Refund
     const transitGraph: EngineGraphSnapshot = {
       activeBoardId: 'b1',
       nodes: [
@@ -4095,8 +4102,8 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
     const transitEng = new FixedTimestepEngine({ tickRateHz: 60 });
     transitEng.initFromSnapshot(transitGraph, undefined, 1);
 
-    // Step 2.0s (120 ticks < 4.0s transit time): cargo is halfway down belt, 0 delivered to dst!
-    for (let i = 0; i < 120; i++) transitEng.stepOnce(1 / 60);
+    // Step 4.0s (240 ticks < 8.0s transit time): cargo is halfway down belt, 0 delivered to dst!
+    for (let i = 0; i < 240; i++) transitEng.stepOnce(1 / 60);
     const midTransit = transitEng.getTelemetrySnapshot();
     expect(midTransit.edges.eb.fillProgress).toBeGreaterThan(0.45);
     expect(midTransit.edges.eb.fillProgress).toBeLessThan(0.55);
@@ -4109,8 +4116,8 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
     const transitRestored = new FixedTimestepEngine({ tickRateHz: 60 });
     transitRestored.initFromSnapshot(transitGraph, midSaved, 1);
 
-    // Step another 3.0s (180 ticks -> total 5.0s > 4.0s): leading front arrives at dst!
-    for (let i = 0; i < 180; i++) transitRestored.stepOnce(1 / 60);
+    // Step another 6.0s (360 ticks -> total 10.0s > 8.0s): leading front arrives at dst!
+    for (let i = 0; i < 360; i++) transitRestored.stepOnce(1 / 60);
     const arrivedTel = transitRestored.getTelemetrySnapshot();
     expect(arrivedTel.edges.eb.fillProgress).toBe(1);
     const arrivedOre = arrivedTel.nodes.dst.storageSummary?.find((s) => s.itemId === 'iron_ore')?.amount ?? 0;
@@ -4258,7 +4265,7 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
       }),
       1,
     );
-    for (let i = 0; i < 600; i++) engine.stepOnce(1 / 60);
+    for (let i = 0; i < 960; i++) engine.stepOnce(1 / 60);
     const tel = engine.getTelemetrySnapshot();
     expect(tel.nodes.dst0.storageSummary).toEqual([{ itemId: 'iron_ingot', amount: 20 }]);
     expect(tel.nodes.dst1.storageSummary).toEqual([{ itemId: 'copper_ingot', amount: 20 }]);

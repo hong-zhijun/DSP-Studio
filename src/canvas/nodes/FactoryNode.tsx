@@ -775,7 +775,7 @@ export const FactoryNode = memo(function FactoryNode({
     headerMetaTone = 'muted';
   } else if (data.buildingId === 'ray_receiver') {
     if (rayReceiverIsPhoton) {
-      headerMeta = rayReceiverHasLens ? '透镜×2 · 12/m' : '光子 · 6/m';
+      headerMeta = rayReceiverHasLens ? '透镜×2 · 6/m' : '光子 · 3/m';
       headerMetaTone = 'orange';
     } else {
       headerMeta = rayReceiverHasLens ? '透镜×2 · +30M' : '效率 80% · +15M';
@@ -1710,13 +1710,13 @@ export const FactoryNode = memo(function FactoryNode({
       );
     }
 
-    // 5d. Orbital Collector (md: 210px, H2 240/m + D2 40/m scaled by mining bonus + built-in interstellar supply)
+    // 5d. Orbital Collector (md: 210px, H2 120/m + D2 20/m scaled by mining bonus + built-in interstellar supply)
     if (data.buildingId === 'orbital_collector') {
       const h2Stock = Math.floor(runtime?.logisticsStorage?.hydrogen ?? 0);
       const d2Stock = Math.floor(runtime?.logisticsStorage?.deuterium ?? 0);
       const miningBonus = getMiningBonusMultiplier(unlockedTechIds);
-      const h2Rate = Math.round(240 * miningBonus);
-      const d2Rate = Math.round(40 * miningBonus);
+      const h2Rate = Math.round(120 * miningBonus);
+      const d2Rate = Math.round(20 * miningBonus);
       const isOrbitalStarved = status === 'STARVED';
       return (
         <div className="flex w-full flex-col gap-1.5">
@@ -2388,7 +2388,7 @@ export const FactoryNode = memo(function FactoryNode({
       const activeTech = activeTechId ? TECH_BY_ID[activeTechId] : null;
       const missingList = runtime?.missingResearchMatrices ?? [];
       const missingSet = new Set<ItemId>(missingList);
-      const perStackRate = Math.round(20 * buildingDef.speedMultiplier);
+      const perStackRate = Number((5 * buildingDef.speedMultiplier).toFixed(1));
       const isSyncStarved =
         (runtime?.status === 'STARVED' || runtime?.status === 'IDLE') &&
         missingList.length > 0;

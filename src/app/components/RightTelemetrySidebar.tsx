@@ -235,9 +235,9 @@ const RESEARCH_MATRIX_PORTS: Array<{
 function getBuildingTierMetric(buildingId: BuildingId): string {
   switch (buildingId) {
     case 'miner_mk1':
-      return '180/m · -420kW';
+      return '90/m · -420kW';
     case 'miner_mk2':
-      return '360/m · -1.20MW';
+      return '180/m · -1.20MW';
     case 'arc_smelter':
       return '1.00× · -360kW';
     case 'plane_smelter':
@@ -257,9 +257,9 @@ function getBuildingTierMetric(buildingId: BuildingId): string {
     case 'storage_mk2':
       return `${STORAGE_MK2_SLOTS_PER_STACK}格/层 · 6进6出`;
     case 'matrix_lab':
-      return '1.00× · 20/m/层';
+      return '1.00× · 5/m/层';
     case 'matrix_lab_mk2':
-      return '2.50× · 50/m/层';
+      return '2.50× · 12.5/m/层';
     default: {
       const def = BUILDINGS_BY_ID[buildingId];
       return `${def.speedMultiplier.toFixed(2)}×`;
@@ -1455,7 +1455,7 @@ function SelectedNodeInspector({
           </div>
           <KvRow
             label="当前解锁集装层数"
-            value={`${maxBeltStack} 层（蓝带最高 ${1800 * maxBeltStack}/m）`}
+            value={`${maxBeltStack} 层（蓝带最高 ${900 * maxBeltStack}/m）`}
             tone="teal"
           />
           <KvRow
@@ -1464,7 +1464,7 @@ function SelectedNodeInspector({
             tone="blue"
           />
           <p className="rounded-[2px] border border-subtle bg-header px-2 py-1 text-[10px] leading-snug text-fg-secondary">
-            支持双口汇流或单带自动叠层；解锁「增产剂 Mk.III 与集装物流整合」后最高支持 4 层集装（7200/m）。
+            支持双口汇流或单带自动叠层；解锁「增产剂 Mk.III 与集装物流整合」后最高支持 4 层集装（3600/m）。
           </p>
         </div>
       ) : null}
@@ -1659,7 +1659,7 @@ function SelectedNodeInspector({
             {data.storageSyncMaterials ? (
               currentBots > 0 ? (
                 <div className="text-[10px] text-teal tabular-nums">
-                  配送运力上限 {currentBots * 60}/m · 功耗 30~90 kW
+                  配送运力上限 {currentBots * 30}/m · 功耗 30~90 kW
                 </div>
               ) : (
                 <div className="text-[10px] font-semibold text-amber">
@@ -1869,7 +1869,7 @@ function SelectedNodeInspector({
             {data.storageSyncMaterials ? (
               currentBots > 0 ? (
                 <div className="text-[10px] text-teal tabular-nums">
-                  配送运力上限 {currentBots * 60}/m · 功耗 30~90 kW
+                  配送运力上限 {currentBots * 30}/m · 功耗 30~90 kW
                 </div>
               ) : (
                 <div className="text-[10px] font-semibold text-amber">
@@ -2638,7 +2638,7 @@ function SelectedNodeInspector({
             <span>气巨赤道轨道采集 · 星际直供</span>
             <StateTag tone="purple">0 kW</StateTag>
           </div>
-          <KvRow label="额定采集速率" value="氢 240/m · 重氢 40/m" tone="teal" />
+          <KvRow label="额定采集速率" value="氢 120/m · 重氢 20/m" tone="teal" />
           <div className="space-y-1 border-t border-subtle pt-1">
             <KvRow
               label="星际氢供应池"
@@ -2694,7 +2694,7 @@ function SelectedNodeInspector({
           />
           <KvRow
             label="燃料消耗上限"
-            value={`${(2 * data.stackCount).toFixed(1)} /m 氘核燃料棒 (×${data.stackCount})`}
+            value={`${(1 * data.stackCount).toFixed(1)} /m 氘核燃料棒 (×${data.stackCount})`}
             tone="blue"
           />
         </div>
@@ -2738,7 +2738,7 @@ function SelectedNodeInspector({
                   disabled={isVisitor || !photonUnlocked}
                   title={
                     photonUnlocked
-                      ? '切换为临界光子凝聚模式 (6 光子/m)'
+                      ? '切换为临界光子凝聚模式 (3 光子/m)'
                       : '需先研究 [T28] 引力矩阵与狄拉克逆变 解锁'
                   }
                   onClick={() =>
@@ -2754,7 +2754,7 @@ function SelectedNodeInspector({
                     )}
                     <span>光子生成</span>
                   </span>
-                  <span className="text-[9.5px] text-fg-muted">6 光子/m</span>
+                  <span className="text-[9.5px] text-fg-muted">3 光子/m</span>
                 </AppButton>
               </div>
               {!photonUnlocked ? (
@@ -2799,7 +2799,7 @@ function SelectedNodeInspector({
               />
               <p className="text-[10px] leading-snug text-fg-secondary">
                 {hasLens
-                  ? '透镜催化 2.0x (+30MW / 12光子/m，消耗 0.10/m 引力透镜)'
+                  ? '透镜催化 2.0x (+30MW / 6光子/m，消耗 0.05/m 引力透镜)'
                   : '常规接收 1.0x（可选输入引力透镜触发 2.0x 催化，无透镜不报缺料）'}
               </p>
             </div>
@@ -2911,7 +2911,7 @@ function SelectedNodeInspector({
             />
             <KvRow
               label="满载燃料消耗"
-              value={`${(1 * data.stackCount).toFixed(1)} /min 反物质燃料棒 (×${data.stackCount})`}
+              value={`${(0.5 * data.stackCount).toFixed(1)} /min 反物质燃料棒 (×${data.stackCount})`}
               tone="red"
             />
             <div className="space-y-1 border-t border-subtle pt-1">
@@ -2949,7 +2949,7 @@ function SelectedNodeInspector({
               <span>戴森壳火箭发射井</span>
             </span>
             <StateTag tone="orange">
-              {5 * data.stackCount} 枚/m
+              {Number((2.5 * data.stackCount).toFixed(1))} 枚/m
             </StateTag>
           </div>
           <KvRow
@@ -3015,7 +3015,7 @@ function SelectedNodeInspector({
             <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-sky">
               <span>六色矩阵科研缓冲槽</span>
               <span className="shrink-0 text-[10px] text-fg-muted tabular-nums">
-                上传 {Math.round(20 * buildingDef.speedMultiplier * data.stackCount)}/m
+                上传 {Number((5 * buildingDef.speedMultiplier * data.stackCount).toFixed(1))}/m
               </span>
             </div>
 

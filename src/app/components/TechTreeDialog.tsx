@@ -764,7 +764,7 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
                             <span className="inline-flex items-center gap-1 rounded-[2px] border border-sky/50 bg-sky-soft px-1.5 py-[1px] text-[10px] font-semibold text-sky tabular-nums">
                               <Layers className="h-3 w-3 shrink-0" />
                               <span>
-                                集装上限 ×{tech.beltStackCap}（蓝带 {1800 * tech.beltStackCap}/m）
+                                集装上限 ×{tech.beltStackCap}（蓝带 {900 * tech.beltStackCap}/m）
                               </span>
                             </span>
                           ) : null}
@@ -821,7 +821,7 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
                             <span className="inline-flex items-center rounded-[2px] border border-quantum/40 bg-quantum-soft px-1.5 py-[1px] text-[10px] font-semibold text-quantum">
                               {SORTER_SPECS[tech.unlockSorterTier].shortLabel} (
                               {SORTER_SPECS[tech.unlockSorterTier].scalesWithStack
-                                ? '1800×集装/m'
+                                ? '900×集装/m'
                                 : `${SORTER_SPECS[tech.unlockSorterTier].ratePerMin}/m`}
                               )
                             </span>

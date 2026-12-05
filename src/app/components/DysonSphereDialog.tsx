@@ -523,9 +523,9 @@ export function DysonSphereDialog({
                   tone="orange"
                 />
                 <div className="rounded-[2px] border border-subtle bg-panel px-2 py-1 text-[10px] text-fg-muted tabular-nums">
-                  公式：15 + 0.15 × {totalStructure.toLocaleString()} 结构点 ={' '}
+                  公式：7.5 + 0.075 × {totalStructure.toLocaleString()} 结构点 ={' '}
                   <strong className="text-amber">
-                    {(15 + 0.15 * totalStructure).toFixed(1)} /m
+                    {(7.5 + 0.075 * totalStructure).toFixed(1)} /m
                   </strong>
                 </div>
                 <div className="space-y-1 border-t border-subtle pt-1.5">

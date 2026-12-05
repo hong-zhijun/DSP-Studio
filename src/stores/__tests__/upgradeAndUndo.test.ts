@@ -366,13 +366,13 @@ describe('V3 Same-Family In-Place Building Upgrade/Downgrade (tryUpgradeNodeBuil
     const activeBoardId = useGraphStore.getState().activeBoardId;
     const storage = useGraphStore
       .getState()
-      .addBuildingNode('storage_mk1', { x: 460, y: 200 });
+      .addBuildingNode('storage_mk1', { x: 2460, y: 200 });
     const smelterA = useGraphStore
       .getState()
-      .addBuildingNode('arc_smelter', { x: 160, y: 200 });
+      .addBuildingNode('arc_smelter', { x: 2160, y: 200 });
     const smelterB = useGraphStore
       .getState()
-      .addBuildingNode('arc_smelter', { x: 160, y: 360 });
+      .addBuildingNode('arc_smelter', { x: 2160, y: 360 });
     useGraphStore
       .getState()
       .updateNodeData(storage.id, { storageOutFilter: 'iron_ingot' });

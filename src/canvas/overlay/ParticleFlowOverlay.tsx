@@ -206,20 +206,20 @@ function getTierVisualStyle(
       return {
         rail: palette.beltRailMk3,
         arrow: palette.beltArrowMk3,
-        speedPxPerSec: 120,
+        speedPxPerSec: 64,
       };
     case 2:
       return {
         rail: palette.beltRailMk2,
         arrow: palette.beltArrowMk2,
-        speedPxPerSec: 74,
+        speedPxPerSec: 40,
       };
     case 1:
     default:
       return {
         rail: palette.beltRailMk1,
         arrow: palette.beltArrowMk1,
-        speedPxPerSec: 38,
+        speedPxPerSec: 20,
       };
   }
 }

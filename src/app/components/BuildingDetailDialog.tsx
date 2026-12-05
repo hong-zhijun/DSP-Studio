@@ -88,8 +88,8 @@ interface BuildingChainStep {
 }
 
 const MINER_CHAIN: BuildingChainStep[] = [
-  { buildingId: 'miner_mk1', metric: '180/m 基准' },
-  { buildingId: 'miner_mk2', metric: '360/m 大型' },
+  { buildingId: 'miner_mk1', metric: '90/m 基准' },
+  { buildingId: 'miner_mk2', metric: '180/m 大型' },
 ];
 
 const SMELTER_CHAIN: BuildingChainStep[] = [
@@ -114,8 +114,8 @@ const STORAGE_CHAIN: BuildingChainStep[] = [
 ];
 
 const MATRIX_LAB_CHAIN: BuildingChainStep[] = [
-  { buildingId: 'matrix_lab', metric: '1.00× · 20/m/层' },
-  { buildingId: 'matrix_lab_mk2', metric: '2.50× · 50/m/层' },
+  { buildingId: 'matrix_lab', metric: '1.00× · 5/m/层' },
+  { buildingId: 'matrix_lab_mk2', metric: '2.50× · 12.5/m/层' },
 ];
 
 const INDEPENDENT_LOGISTICS_STATIONS: BuildingChainStep[] = [
@@ -138,9 +138,9 @@ const ACCUMULATOR_CHAIN: BuildingChainStep[] = [
 ];
 
 const DYSON_CHAIN: BuildingChainStep[] = [
-  { buildingId: 'em_rail_ejector', metric: '20 帆/m 弹射' },
-  { buildingId: 'vertical_launching_silo', metric: '5 箭/m 构壳' },
-  { buildingId: 'ray_receiver', metric: '+15MW / 6光子/m' },
+  { buildingId: 'em_rail_ejector', metric: '10 帆/m 弹射' },
+  { buildingId: 'vertical_launching_silo', metric: '2.5 箭/m 构壳' },
+  { buildingId: 'ray_receiver', metric: '+15MW / 3光子/m' },
 ];
 
 const COLLIDER_CHAIN: BuildingChainStep[] = [
@@ -151,7 +151,7 @@ const COLLIDER_CHAIN: BuildingChainStep[] = [
 const LOGISTICS_ENHANCE_CHAIN: BuildingChainStep[] = [
   { buildingId: 'splitter', metric: '输入/输出双优先' },
   { buildingId: 'spray_coater', metric: '增产喷涂 Mk.I~III' },
-  { buildingId: 'automatic_piler', metric: '2~4 层集装 (7200/m)' },
+  { buildingId: 'automatic_piler', metric: '2~4 层集装 (3600/m)' },
 ];
 
 const BUILDING_FAMILY_CHAINS: Partial<Record<BuildingId, BuildingChainStep[]>> = {
@@ -268,7 +268,7 @@ function buildTechUpgradeSteps(building: BuildingDef): TechUpgradeStep[] {
       tech.beltStackCap > 1
     ) {
       effects.push(
-        `集装叠层上限提升至 ×${tech.beltStackCap} 层（蓝带最高 ${1800 * tech.beltStackCap}/m）`,
+        `集装叠层上限提升至 ×${tech.beltStackCap} 层（蓝带最高 ${900 * tech.beltStackCap}/m）`,
       );
     }
 
@@ -285,7 +285,7 @@ function buildTechUpgradeSteps(building: BuildingDef): TechUpgradeStep[] {
 
     if (building.id === 'ray_receiver' && tech.unlockReceiverPhoton) {
       effects.push(
-        '解锁「光子生成模式」(6 临界光子/m) 与引力透镜 2.0× 催化 (+30 MW / 12 光子/m)',
+        '解锁「光子生成模式」(3 临界光子/m) 与引力透镜 2.0× 催化 (+30 MW / 6 光子/m)',
       );
     }
 
@@ -296,13 +296,13 @@ function buildTechUpgradeSteps(building: BuildingDef): TechUpgradeStep[] {
     ) {
       effects.push(
         tech.unlockBeltTier === 2
-          ? '配套高速绿带 Mk.II (720/m)'
-          : '配套极速蓝带 Mk.III (1800/m)',
+          ? '配套高速绿带 Mk.II (360/m)'
+          : '配套极速蓝带 Mk.III (900/m)',
       );
     }
 
     if (building.id === 'miner_mk1' && tech.unlockBuildings.includes('miner_mk2')) {
-      effects.push('开放同系原地升级：大型采矿机 (360/m)');
+      effects.push('开放同系原地升级：大型采矿机 (180/m)');
     }
 
     if (building.id === 'arc_smelter' && tech.unlockBuildings.includes('plane_smelter')) {
@@ -338,7 +338,7 @@ function buildTechUpgradeSteps(building: BuildingDef): TechUpgradeStep[] {
       building.id === 'matrix_lab' &&
       tech.unlockBuildings.includes('matrix_lab_mk2')
     ) {
-      effects.push('开放同系原地升级：自演化研究站 (2.50× · 50/m/层)');
+      effects.push('开放同系原地升级：自演化研究站 (2.50× · 12.5/m/层)');
     }
 
     if (building.id === 'em_rail_ejector' && tech.unlockBuildings.includes('ray_receiver')) {
@@ -798,11 +798,11 @@ export function BuildingDetailDialog({
                   <div>
                     科研上传模式提供左侧 6 个通用矩阵输入口（<span className="font-semibold text-fg-primary">in-0 ~ in-5</span>，不限定接口颜色，输入何种矩阵即自动接收归槽），每层基准速率{' '}
                     <strong className="text-sky">
-                      {Math.round(20 * building.speedMultiplier)}/m
+                      {Number((5 * building.speedMultiplier).toFixed(1))}/m
                     </strong>
                     （当前最高堆叠 ×{maxStack} 层 ={' '}
                     <strong className="text-teal">
-                      {Math.round(20 * building.speedMultiplier * maxStack)}/m
+                      {Number((5 * building.speedMultiplier * maxStack).toFixed(1))}/m
                     </strong>
                     ）。
                   </div>
@@ -913,7 +913,7 @@ export function BuildingDetailDialog({
             <div className="flex flex-wrap gap-1.5">
               {MINABLE_SOLID_VEIN_IDS.map((oreId) => {
                 const ore = ITEMS_BY_ID[oreId];
-                const baseRate = building.id === 'miner_mk2' ? 360 : 180;
+                const baseRate = building.id === 'miner_mk2' ? 180 : 90;
                 return (
                   <div
                     key={oreId}
@@ -977,12 +977,12 @@ export function BuildingDetailDialog({
               <div className="flex flex-wrap items-center gap-2">
                 <StateTag tone="blue">当前集装上限 ×{maxBeltStack} 层</StateTag>
                 <StateTag tone="teal">
-                  蓝带等效吞吐 {1800 * maxBeltStack}/m
+                  蓝带等效吞吐 {900 * maxBeltStack}/m
                 </StateTag>
-                <StateTag tone="purple">最高支持 4 层 (7200/m)</StateTag>
+                <StateTag tone="purple">最高支持 4 层 (3600/m)</StateTag>
               </div>
               <p className="text-[11px] leading-relaxed text-fg-secondary">
-                支持 [in-0] 与 [in-1] 双路同种货物汇流或单带自动叠层；研究「增产剂 Mk.II 与自动集装」开放 2 层（3600/m），研究「增产剂 Mk.III 与集装物流整合」开放 4 层（7200/m）。
+                支持 [in-0] 与 [in-1] 双路同种货物汇流或单带自动叠层；研究「增产剂 Mk.II 与自动集装」开放 2 层（1800/m），研究「增产剂 Mk.III 与集装物流整合」开放 4 层（3600/m）。
               </p>
             </div>
           ) : building.id === 'orbital_collector' ? (
@@ -999,7 +999,7 @@ export function BuildingDetailDialog({
                   />
                   <span className="font-semibold text-fg-primary">氢</span>
                   <span className="font-bold text-sky">
-                    {(240 * miningBonus).toFixed(0)}/m
+                    {(120 * miningBonus).toFixed(0)}/m
                   </span>
                 </div>
                 <div className="inline-flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
@@ -1013,7 +1013,7 @@ export function BuildingDetailDialog({
                   />
                   <span className="font-semibold text-fg-primary">重氢</span>
                   <span className="font-bold text-quantum">
-                    {(40 * miningBonus).toFixed(0)}/m
+                    {(20 * miningBonus).toFixed(0)}/m
                   </span>
                 </div>
               </div>
@@ -1032,7 +1032,7 @@ export function BuildingDetailDialog({
                   fallbackCode="H2"
                   fallbackTone="blue"
                 />
-                <span className="font-semibold text-fg-primary">氢 (最高 1800/m)</span>
+                <span className="font-semibold text-fg-primary">氢 (最高 900/m)</span>
               </span>
               <ArrowRight className="h-3.5 w-3.5 text-quantum" />
               <span className="inline-flex items-center gap-1">
@@ -1119,7 +1119,7 @@ export function BuildingDetailDialog({
                   />
                   <span className="font-semibold text-fg-primary">物流运输机</span>
                   <span className="font-bold text-teal">
-                    最多 50 架 ({(24 * logisticsBonus).toFixed(0)}/m·架)
+                    最多 50 架 ({(12 * logisticsBonus).toFixed(0)}/m·架)
                   </span>
                 </div>
                 {building.id === 'interstellar_logistics_station' ? (
@@ -1135,7 +1135,7 @@ export function BuildingDetailDialog({
                       />
                       <span className="font-semibold text-fg-primary">星际运输船</span>
                       <span className="font-bold text-quantum">
-                        最多 10 艘 ({(180 * logisticsBonus).toFixed(0)}/m·艘)
+                        最多 10 艘 ({(90 * logisticsBonus).toFixed(0)}/m·艘)
                       </span>
                     </div>
                     <div className="inline-flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
@@ -1228,7 +1228,7 @@ export function BuildingDetailDialog({
                 fallbackCode="DFR"
                 fallbackTone="blue"
               />
-              <span className="font-semibold text-fg-primary">氘核燃料棒 ×2.0/m</span>
+              <span className="font-semibold text-fg-primary">氘核燃料棒 ×1.0/m</span>
               <ArrowRight className="h-3.5 w-3.5 text-teal" />
               <span className="font-bold text-teal">稳定清洁发电 +15.00 MW</span>
             </div>
@@ -1242,7 +1242,7 @@ export function BuildingDetailDialog({
                 fallbackCode="AFR"
                 fallbackTone="red"
               />
-              <span className="font-semibold text-fg-primary">反物质燃料棒 ×1.0/m</span>
+              <span className="font-semibold text-fg-primary">反物质燃料棒 ×0.5/m</span>
               <ArrowRight className="h-3.5 w-3.5 text-amber" />
               <span className="font-bold text-amber">终极稳定发电 +72.00 MW</span>
             </div>
@@ -1268,7 +1268,7 @@ export function BuildingDetailDialog({
                     <span>☀ 光子生成模式 [T28]</span>
                   </div>
                   <div className="text-[10.5px] text-fg-secondary">
-                    请求 60 MW 戴森功率 → 凝聚 6.0/m 临界光子（透镜催化 12.0/m）
+                    请求 60 MW 戴森功率 → 凝聚 3.0/m 临界光子（透镜催化 6.0/m）
                   </div>
                 </div>
               </div>
@@ -1282,7 +1282,7 @@ export function BuildingDetailDialog({
                   fallbackTone="teal"
                 />
                 <span>
-                  可选在 [in-0] 输入引力透镜（仅耗 0.10/m）触发 <strong className="text-teal">2.0× 催化翻倍</strong>；无透镜亦可常规运行。
+                  可选在 [in-0] 输入引力透镜（仅耗 0.05/m）触发 <strong className="text-teal">2.0× 催化翻倍</strong>；无透镜亦可常规运行。
                 </span>
               </div>
             </div>
@@ -1296,7 +1296,7 @@ export function BuildingDetailDialog({
                 fallbackCode="RKT"
                 fallbackTone="orange"
               />
-              <span className="font-semibold text-fg-primary">小型运载火箭 ×5.0/m</span>
+              <span className="font-semibold text-fg-primary">小型运载火箭 ×2.5/m</span>
               <ArrowRight className="h-3.5 w-3.5 text-quantum" />
               <span className="font-bold text-quantum">永久戴森壳结构点 (+96 kW · 吸收 20 永久壳帆)</span>
             </div>
@@ -1314,7 +1314,7 @@ export function BuildingDetailDialog({
                   />
                   <span className="font-semibold text-fg-primary">水（海岸水源）</span>
                   <span className="font-bold text-teal">
-                    {(50 * miningBonus).toFixed(1)}/m
+                    {(25 * miningBonus).toFixed(1)}/m
                   </span>
                 </div>
                 <div className="inline-flex items-center gap-1.5 rounded-[3px] border border-amber/40 bg-panel px-2.5 py-1.5">
@@ -1328,7 +1328,7 @@ export function BuildingDetailDialog({
                   />
                   <span className="font-semibold text-fg-primary">硫酸（[05] 硫酸海直抽）</span>
                   <span className="font-bold text-amber">
-                    {(50 * miningBonus).toFixed(1)}/m
+                    {(25 * miningBonus).toFixed(1)}/m
                   </span>
                 </div>
               </div>
@@ -1348,7 +1348,7 @@ export function BuildingDetailDialog({
               />
               <span className="font-semibold text-fg-primary">原油</span>
               <span className="font-bold text-amber">
-                {(120 * miningBonus).toFixed(0)}~{(180 * miningBonus).toFixed(0)}/m（随油井丰度）
+                {(60 * miningBonus).toFixed(0)}~{(90 * miningBonus).toFixed(0)}/m（随油井丰度）
               </span>
             </div>
           ) : building.id === 'thermal_power_plant' ? (
@@ -1390,7 +1390,7 @@ export function BuildingDetailDialog({
                 fallbackCode="SAL"
                 fallbackTone="orange"
               />
-              <span className="font-semibold text-fg-primary">太阳帆 ×20/m</span>
+              <span className="font-semibold text-fg-primary">太阳帆 ×10/m</span>
               <ArrowRight className="h-3.5 w-3.5 text-amber" />
               <span className="font-bold text-amber">在轨戴森云 (+36 kW/枚)</span>
             </div>

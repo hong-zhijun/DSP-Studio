@@ -326,7 +326,7 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
       stackCount: 1,
       veinResource: 'crude_oil',
       veinPorts: 1,
-      veinYieldRate: 180,
+      veinYieldRate: 90,
     },
   },
   {
@@ -341,7 +341,7 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
       stackCount: 1,
       veinResource: 'crude_oil',
       veinPorts: 1,
-      veinYieldRate: 120,
+      veinYieldRate: 60,
     },
   },
 ];
@@ -1256,7 +1256,7 @@ export function createExpansionPlanetGraph(
         stackCount: 1,
         veinResource: 'crude_oil',
         veinPorts: 1,
-        veinYieldRate: 150,
+        veinYieldRate: 75,
       },
     },
   ];
@@ -1437,7 +1437,7 @@ export function normalizeTerrainBoardGraph(
       node.data.buildingId === 'ore_vein' &&
       node.data.veinResource === 'crude_oil' &&
       typeof node.data.veinYieldRate === 'number' &&
-      (node.data.veinYieldRate <= 60 || node.data.veinYieldRate > 200);
+      (node.data.veinYieldRate <= 45 || node.data.veinYieldRate > 100);
 
     if (!needsDraggableLock && !posChanged && !needsYieldRebalance) {
       return node;
@@ -1445,13 +1445,17 @@ export function normalizeTerrainBoardGraph(
 
     const oldYield = node.data.veinYieldRate ?? 36;
     const nextYield =
-      oldYield > 200
-        ? 180
+      oldYield > 100
+        ? oldYield >= 170
+          ? 90
+          : oldYield >= 140
+            ? 75
+            : 60
         : oldYield >= 40
-          ? 180
+          ? 90
           : oldYield >= 34
-            ? 150
-            : 120;
+            ? 75
+            : 60;
 
     changed = true;
     return {

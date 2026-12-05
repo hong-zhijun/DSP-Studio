@@ -158,7 +158,7 @@ export const ITEMS_LIST: ItemDef[] = [
     state: 'solid',
     tone: 'muted',
     stackSize: 100,
-    fuelBurnRatePerMin: 60,
+    fuelBurnRatePerMin: 30,
   },
   {
     id: 'silicon_ore',
@@ -249,7 +249,7 @@ export const ITEMS_LIST: ItemDef[] = [
     state: 'fluid',
     tone: 'orange',
     stackSize: 100,
-    fuelBurnRatePerMin: 40,
+    fuelBurnRatePerMin: 20,
   },
 
   // Primary smelting
@@ -309,7 +309,7 @@ export const ITEMS_LIST: ItemDef[] = [
     state: 'solid',
     tone: 'orange',
     stackSize: 100,
-    fuelBurnRatePerMin: 24,
+    fuelBurnRatePerMin: 12,
   },
   {
     id: 'steel',
@@ -379,7 +379,7 @@ export const ITEMS_LIST: ItemDef[] = [
     state: 'fluid',
     tone: 'orange',
     stackSize: 100,
-    fuelBurnRatePerMin: 36,
+    fuelBurnRatePerMin: 18,
   },
   {
     id: 'hydrogen',
@@ -389,7 +389,7 @@ export const ITEMS_LIST: ItemDef[] = [
     state: 'fluid',
     tone: 'blue',
     stackSize: 100,
-    fuelBurnRatePerMin: 18,
+    fuelBurnRatePerMin: 9,
   },
   {
     id: 'deuterium',
@@ -587,7 +587,7 @@ export const ITEMS_LIST: ItemDef[] = [
     state: 'solid',
     tone: 'blue',
     stackSize: 100,
-    fuelBurnRatePerMin: 3,
+    fuelBurnRatePerMin: 1.5,
   },
 
   // Chemicals
@@ -894,12 +894,12 @@ export type BuildingMaterialId = (typeof BUILDING_MATERIAL_IDS)[number];
 export type MaterialPool = Record<BuildingMaterialId, number>;
 
 export const STARTER_MATERIALS: MaterialPool = {
-  iron_ingot: 100,
-  copper_ingot: 60,
-  stone_brick: 40,
-  gear: 40,
-  magnetic_coil: 30,
-  circuit_board: 30,
+  iron_ingot: 64,
+  copper_ingot: 32,
+  stone_brick: 24,
+  gear: 20,
+  magnetic_coil: 22,
+  circuit_board: 18,
   steel: 0,
   high_purity_silicon: 0,
   titanium_ingot: 0,

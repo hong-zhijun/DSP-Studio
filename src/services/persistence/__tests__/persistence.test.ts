@@ -198,7 +198,7 @@ describe('Persistence SaveEnvelope & Migration Pipeline', () => {
       .map((n) => n.position.x);
     expect(Math.max(...migVeinXs) - Math.min(...migVeinXs)).toBeGreaterThan(500);
     const migOil = migrated.nodes.find((n) => n.id === 'vein-oil-01');
-    expect(migOil?.data.veinYieldRate).toBe(180);
+    expect(migOil?.data.veinYieldRate).toBe(90);
 
     // Expansion planet generates board-scoped locked irregular veins
     const exp = createExpansionPlanetGraph('board-exp-2', 2, 99);

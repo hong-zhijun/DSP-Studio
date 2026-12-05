@@ -33,8 +33,8 @@ export const SORTER_SPECS: Record<SorterTier, SorterSpec> = {
     code: '爪I',
     shortLabel: '黄爪 Mk.I',
     name: '分拣器 Mk.I (黄爪)',
-    ratePerMin: 90,
-    ratePerSec: 1.5,
+    ratePerMin: 45,
+    ratePerSec: 0.75,
     hasDistanceDecay: true,
     scalesWithStack: false,
     tone: 'orange',
@@ -46,8 +46,8 @@ export const SORTER_SPECS: Record<SorterTier, SorterSpec> = {
     code: '爪II',
     shortLabel: '绿爪 Mk.II',
     name: '高速分拣器 Mk.II (绿爪)',
-    ratePerMin: 180,
-    ratePerSec: 3,
+    ratePerMin: 90,
+    ratePerSec: 1.5,
     hasDistanceDecay: true,
     scalesWithStack: false,
     tone: 'teal',
@@ -59,8 +59,8 @@ export const SORTER_SPECS: Record<SorterTier, SorterSpec> = {
     code: '爪III',
     shortLabel: '蓝爪 Mk.III',
     name: '极速分拣器 Mk.III (蓝爪)',
-    ratePerMin: 360,
-    ratePerSec: 6,
+    ratePerMin: 180,
+    ratePerSec: 3,
     hasDistanceDecay: false,
     scalesWithStack: false,
     tone: 'blue',
@@ -77,8 +77,8 @@ export const SORTER_SPECS: Record<SorterTier, SorterSpec> = {
     code: '爪IV',
     shortLabel: '集装爪 Mk.IV',
     name: '集装分拣器 Mk.IV',
-    ratePerMin: 1800,
-    ratePerSec: 30,
+    ratePerMin: 900,
+    ratePerSec: 15,
     hasDistanceDecay: false,
     scalesWithStack: true,
     tone: 'purple',
@@ -262,7 +262,7 @@ export function parsePortIndex(handleId: string | null | undefined): number {
 /**
  * Computes the effective Sorter transfer rate (/min) for a specific building port,
  * modeling DSP's multi-input belt distance decay (÷1, ÷2, ÷3 on Mk.I & Mk.II)
- * and Pile Sorter Mk.IV cargo stack scaling (1800 × stackLayers, up to 7200/m).
+ * and Pile Sorter Mk.IV cargo stack scaling (900 × stackLayers, up to 3600/m).
  * Returns `Infinity` if the port is a direct-belt connection requiring no Sorter.
  */
 export function getEffectivePortSorterRatePerMin(
