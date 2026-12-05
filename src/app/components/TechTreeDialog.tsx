@@ -30,6 +30,7 @@ import { BELT_SPECS } from '@/data/belts';
 import { BUILDINGS_BY_ID } from '@/data/buildings';
 import { ITEMS_BY_ID } from '@/data/items';
 import { RECIPES_BY_ID } from '@/data/recipes';
+import { SORTER_SPECS } from '@/data/sorters';
 import { getSolarSystemPlanetTemplate } from '@/data/starterPlanet';
 import {
   MAX_RESEARCH_QUEUE,
@@ -814,6 +815,15 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
                             <span className="inline-flex items-center rounded-[2px] border border-teal/40 bg-teal-soft px-1.5 py-[1px] text-[10px] font-semibold text-teal">
                               {BELT_SPECS[tech.unlockBeltTier].name} (
                               {BELT_SPECS[tech.unlockBeltTier].ratePerMin}/m)
+                            </span>
+                          ) : null}
+                          {tech.unlockSorterTier && tech.unlockSorterTier > 1 ? (
+                            <span className="inline-flex items-center rounded-[2px] border border-quantum/40 bg-quantum-soft px-1.5 py-[1px] text-[10px] font-semibold text-quantum">
+                              {SORTER_SPECS[tech.unlockSorterTier].shortLabel} (
+                              {SORTER_SPECS[tech.unlockSorterTier].scalesWithStack
+                                ? '1800×集装/m'
+                                : `${SORTER_SPECS[tech.unlockSorterTier].ratePerMin}/m`}
+                              )
                             </span>
                           ) : null}
                           {tech.processorStackCap && tech.processorStackCap > 1 ? (

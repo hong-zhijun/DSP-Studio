@@ -60,16 +60,26 @@ import {
 } from '@/data/items';
 import { getNodePorts, isVeinCouplingBuildingPair } from '@/data/ports';
 import {
+  SORTER_SPECS,
+  SORTER_TIER_LIST,
+  type SorterTier,
+} from '@/data/sorters';
+import {
   GAS_GIANT_BOARD_ID,
   STARTER_DEFAULT_VIEWPORT,
   isFixedTerrainBuilding,
 } from '@/data/starterPlanet';
-import { getMaxBeltTier, getUnlockedBuildings } from '@/data/techTree';
+import {
+  getMaxBeltTier,
+  getMaxSorterTier,
+  getUnlockedBuildings,
+} from '@/data/techTree';
 import { cn } from '@/lib/cn';
 import {
   demolishEdgeWithRefund,
   demolishEdgesWithRefund,
   demolishNodesWithRefund,
+  resolveEdgeSorterEndpoints,
   tryBatchRotateNodes,
   tryConnectBelt,
   tryConvertEdgeToTunnel,
@@ -83,6 +93,7 @@ import {
   tryUndoGraphAction,
   tryUpdateNodeConfig,
   tryUpgradeEdgeBeltTier,
+  tryUpgradeEdgeSorterTier,
 } from '@/services/factoryActions';
 import {
   useAuthStore,
@@ -189,8 +200,10 @@ function EdgeQuickPopover({
   onClose,
 }: EdgeQuickPopoverProps) {
   const edgeRuntime = useEdgeRuntime(edge.id);
+  const activeGraph = useGraphStore((s) => s.graphs[s.activeBoardId]);
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
   const maxUnlockedTier = getMaxBeltTier(unlockedTechIds);
+  const maxUnlockedSorterTier = getMaxSorterTier(unlockedTechIds);
 
   const tier: BeltTier = edge.data?.beltTier ?? 1;
   const beltSpec = BELT_SPECS[tier];
@@ -198,6 +211,17 @@ function EdgeQuickPopover({
   const isUnderground =
     edge.data?.isUnderground === true ||
     (edge.sourceHandle === 'ug-out' && edge.targetHandle === 'ug-in');
+
+  const sorterEndpoints = useMemo(
+    () => resolveEdgeSorterEndpoints(edge, activeGraph?.nodes ?? EMPTY_NODES),
+    [edge, activeGraph?.nodes],
+  );
+  const sorterCount = edgeRuntime?.sorterCount ?? sorterEndpoints.count;
+  const sorterTier: SorterTier =
+    edgeRuntime?.sorterTier ?? edge.data?.sorterTier ?? tier;
+  const sorterSpec = SORTER_SPECS[sorterTier] ?? SORTER_SPECS[1];
+  const sorterCapPerMin = edgeRuntime?.sorterCapPerMin ?? null;
+  const isSorterBottlenecked = Boolean(edgeRuntime?.sorterBottlenecked);
 
   const flowRate = edgeRuntime?.flowRatePerMin ?? 0;
   const capacityPerMin = edgeRuntime?.capacityPerMin ?? beltSpec.ratePerMin;
@@ -286,6 +310,32 @@ function EdgeQuickPopover({
                 className="text-[11px]"
               />
               <KvRow
+                label="端口分拣器"
+                value={
+                  isUnderground || sorterCount <= 0 ? (
+                    <span className="text-fg-muted">直连槽口 (免爪)</span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1">
+                      <span>
+                        {sorterSpec.shortLabel} ×{sorterCount}
+                        {sorterCapPerMin !== null ? ` (${sorterCapPerMin}/m)` : ''}
+                      </span>
+                      {isSorterBottlenecked ? (
+                        <StateTag tone="orange">爪限</StateTag>
+                      ) : null}
+                    </span>
+                  )
+                }
+                tone={
+                  isUnderground || sorterCount <= 0
+                    ? 'muted'
+                    : isSorterBottlenecked
+                      ? 'orange'
+                      : sorterSpec.tone
+                }
+                className="text-[11px]"
+              />
+              <KvRow
                 label="集装堆叠"
                 value={
                   <StateTag tone={stackLayers > 1 ? 'blue' : 'muted'}>
@@ -322,6 +372,28 @@ function EdgeQuickPopover({
                     );
                   })}
                 </div>
+                {!isUnderground && sorterCount > 0 ? (
+                  <div className="grid grid-cols-4 gap-1">
+                    {SORTER_TIER_LIST.map((spec) => {
+                      const unlocked = spec.tier <= maxUnlockedSorterTier;
+                      const active = sorterTier === spec.tier;
+                      return (
+                        <AppButton
+                          key={spec.tier}
+                          size="xs"
+                          variant={active ? 'primary' : 'default'}
+                          disabled={!unlocked}
+                          onClick={() =>
+                            tryUpgradeEdgeSorterTier(edge.id, spec.tier)
+                          }
+                          className="justify-center text-[10.5px]"
+                        >
+                          {spec.code}
+                        </AppButton>
+                      );
+                    })}
+                  </div>
+                ) : null}
                 <div className="flex items-center gap-1">
                   {!isUnderground ? (
                     <AppButton

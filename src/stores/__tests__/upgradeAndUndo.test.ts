@@ -8,6 +8,9 @@ import {
   computeBeltBuildCost,
   computeBeltTransitionDelta,
 } from '@/data/belts';
+import {
+  computeSorterBuildCost,
+} from '@/data/sorters';
 import type { ItemId } from '@/data/items';
 import { INITIAL_UNLOCKED_TECHS, TECH_TREE_LIST, type TechId } from '@/data/techTree';
 import type { EngineTelemetrySnapshot, NodeRuntimeMetrics } from '@/engine/protocol';
@@ -33,6 +36,7 @@ import {
   tryBatchRotateNodes,
   tryBatchUpgradeSelectedBelts,
   tryBatchUpgradeSelectedBuildings,
+  tryBatchUpgradeSelectedSorters,
   tryChangeNodeStackCount,
   tryConnectBelt,
   tryConvertEdgeToTunnel,
@@ -45,6 +49,7 @@ import {
   tryUndoGraphAction,
   tryUpdateNodeConfig,
   tryUpgradeEdgeBeltTier,
+  tryUpgradeEdgeSorterTier,
   tryUpgradeNodeBuilding,
   updateDysonSphereConfig,
 } from '@/services/factoryActions';
@@ -166,7 +171,7 @@ describe('V3 Pure Geometric Layout Undo/Redo (Ctrl+Z / Ctrl+Y)', () => {
     useGraphStore.getState().updateNodeData(smelter.id, { rotation: 90 });
 
     // Place another building AFTER drag/rotate, and demolish assembler
-    expect(tryPlaceBuilding('wind_turbine', { x: 900, y: 120 })).toBe(true);
+    expect(tryPlaceBuilding('wind_turbine', { x: 1020, y: 120 })).toBe(true);
     const windNode = useGraphStore
       .getState()
       .graphs[activeBoardId].nodes.find((n) => n.data.buildingId === 'wind_turbine');
@@ -1142,8 +1147,8 @@ describe('Security & Economy Fixes: Zero-Segment Belt, Tunnels, Vehicles, Bluepr
           powerKw: 0,
           inputBuffers: [],
           outputBuffers: [],
-          storageUsedSlots: 45,
-          storageSlotLimit: 60,
+          storageUsedSlots: 65,
+          storageSlotLimit: 90,
           activeTick: 1,
         },
       },
@@ -1471,5 +1476,106 @@ describe('V5 Store Actions, Persistence Migration & Blueprint Sanitization', () 
       // Legacy researchQueue undefined preserved!
       expect(payload.engineState?.researchQueue).toBeUndefined();
     }
+  });
+
+  it('bills endpoint sorters accurately on connect, upgrades/downgrades claws, splits sorters across tunnels, batch-upgrades node claws, and refunds 100% on demolish', () => {
+    const activeBoardId = useGraphStore.getState().activeBoardId;
+    const smelter = useGraphStore
+      .getState()
+      .addBuildingNode('arc_smelter', { x: 200, y: 200 });
+    const assembler = useGraphStore
+      .getState()
+      .addBuildingNode('assembler_mk1', { x: 520, y: 200 });
+    const spA = useGraphStore
+      .getState()
+      .addBuildingNode('splitter', { x: 200, y: 420 });
+    const spB = useGraphStore
+      .getState()
+      .addBuildingNode('splitter', { x: 520, y: 420 });
+
+    const whStart = { ...useRuntimeStore.getState().global.warehouse };
+
+    // 1. Direct-belt splitter -> splitter mounts 0 sorters (zero circuit_board cost)
+    expect(
+      tryConnectBelt({
+        source: spA.id,
+        sourceHandle: 'out-0',
+        target: spB.id,
+        targetHandle: 'in-0',
+      }),
+    ).toBe(true);
+    const directEdge = useGraphStore
+      .getState()
+      .graphs[activeBoardId].edges.find((e) => e.source === spA.id)!;
+    expect(directEdge.data?.sorterCount).toBe(0);
+    expect(directEdge.data?.sorterPaidCost).toEqual({});
+    expect(useRuntimeStore.getState().global.warehouse.circuit_board).toBe(
+      whStart.circuit_board,
+    );
+
+    // 2. Sorter-gated smelter -> assembler mounts 2 Mk.I sorters (2 iron_ingot + 2 circuit_board)
+    const whBeforeClawBelt = { ...useRuntimeStore.getState().global.warehouse };
+    expect(
+      tryConnectBelt({
+        source: smelter.id,
+        sourceHandle: 'out-0',
+        target: assembler.id,
+        targetHandle: 'in-0',
+      }),
+    ).toBe(true);
+    const clawEdge = useGraphStore
+      .getState()
+      .graphs[activeBoardId].edges.find((e) => e.source === smelter.id)!;
+    expect(clawEdge.data?.sorterCount).toBe(2);
+    expect(clawEdge.data?.sorterTier).toBe(1);
+    expect(clawEdge.data?.sorterPaidCost).toEqual(computeSorterBuildCost(1, 2));
+    expect(useRuntimeStore.getState().global.warehouse.circuit_board).toBe(
+      (whBeforeClawBelt.circuit_board ?? 0) - 2,
+    );
+
+    // 3. Upgrade edge sorters Mk.I -> Mk.III -> Mk.I with exact net settlement
+    expect(tryUpgradeEdgeSorterTier(clawEdge.id, 3)).toBe(true);
+    expect(useRuntimeStore.getState().global.warehouse.electric_motor).toBe(
+      (whBeforeClawBelt.electric_motor ?? 0) - 2,
+    );
+    expect(useRuntimeStore.getState().global.warehouse.electromagnetic_turbine).toBe(
+      (whBeforeClawBelt.electromagnetic_turbine ?? 0) - 2,
+    );
+    expect(tryUpgradeEdgeSorterTier(clawEdge.id, 1)).toBe(true);
+    expect(useRuntimeStore.getState().global.warehouse.electric_motor).toBe(
+      whBeforeClawBelt.electric_motor,
+    );
+
+    // 4. Select assembler node -> batch-upgrade attached port sorters to max unlocked (Mk.IV)
+    useGraphStore.getState().setSelectedNodeId(assembler.id);
+    const preview = getBatchUpgradePreview();
+    expect(preview.sorterEdgeCount).toBe(1);
+    expect(preview.sorterUnitCount).toBe(2);
+    expect(preview.sorterTargetTier).toBe(4);
+    expect(tryBatchUpgradeSelectedSorters()).toBe(1);
+
+    const upgradedClawEdge = useGraphStore
+      .getState()
+      .graphs[activeBoardId].edges.find((e) => e.id === clawEdge.id)!;
+    expect(upgradedClawEdge.data?.sorterTier).toBe(4);
+    expect(upgradedClawEdge.data?.sorterPaidCost).toEqual(computeSorterBuildCost(4, 2));
+
+    // 5. Convert 2-sorter edge to underground tunnel -> splits 1 sorter onto edgeIn, 0 on edgeUg, 1 on edgeOut, and demolishing refunds 100%!
+    expect(tryConvertEdgeToTunnel(clawEdge.id)).toBe(true);
+    const edgesAfterTun = useGraphStore.getState().graphs[activeBoardId].edges;
+    const tunEdgeUg = edgesAfterTun.find(
+      (e) => e.data?.isUnderground && e.id !== directEdge.id,
+    )!;
+    const tunEdgeIn = edgesAfterTun.find((e) => e.source === smelter.id)!;
+    const tunEdgeOut = edgesAfterTun.find((e) => e.target === assembler.id)!;
+    expect(tunEdgeIn.data?.sorterCount).toBe(1);
+    expect(tunEdgeUg.data?.sorterCount).toBe(0);
+    expect(tunEdgeOut.data?.sorterCount).toBe(1);
+    expect(tunEdgeIn.data?.sorterPaidCost).toEqual(computeSorterBuildCost(4, 1));
+    expect(tunEdgeOut.data?.sorterPaidCost).toEqual(computeSorterBuildCost(4, 1));
+
+    // Demolishing tunnel entry cascades exit + all 3 edges and restores exact pre-belt warehouse!
+    expect(demolishNodeWithRefund(tunEdgeUg.source)).toBe(true);
+    expect(useRuntimeStore.getState().global.warehouse).toEqual(whBeforeClawBelt);
   });
 });

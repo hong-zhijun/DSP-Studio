@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { BeltTier } from '@/data/belts';
+import type { SorterTier } from '@/data/sorters';
 import type { ResolvedTheme, SimulationSpeed, ThemeMode } from '@/types';
 
 function resolveSystemTheme(): ResolvedTheme {
@@ -26,6 +27,7 @@ export interface PreferencesState {
   showGrid: boolean;
   simulationSpeed: SimulationSpeed;
   activeBeltTier: BeltTier;
+  activeSorterTier: SorterTier;
   flightOverlayMode: FlightOverlayMode;
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
@@ -35,6 +37,7 @@ export interface PreferencesState {
   setShowGrid: (show: boolean) => void;
   setSimulationSpeed: (speed: SimulationSpeed) => void;
   setActiveBeltTier: (tier: BeltTier) => void;
+  setActiveSorterTier: (tier: SorterTier) => void;
   setFlightOverlayMode: (mode: FlightOverlayMode) => void;
   cycleFlightOverlayMode: () => void;
 }
@@ -55,6 +58,7 @@ export const usePreferencesStore = create<PreferencesState>()(
       showGrid: true,
       simulationSpeed: 1,
       activeBeltTier: 1,
+      activeSorterTier: 1,
       flightOverlayMode: 'all',
 
       setTheme: (theme) =>
@@ -88,6 +92,8 @@ export const usePreferencesStore = create<PreferencesState>()(
 
       setActiveBeltTier: (activeBeltTier) => set({ activeBeltTier }),
 
+      setActiveSorterTier: (activeSorterTier) => set({ activeSorterTier }),
+
       setFlightOverlayMode: (flightOverlayMode) => set({ flightOverlayMode }),
 
       cycleFlightOverlayMode: () => {
@@ -106,12 +112,21 @@ export const usePreferencesStore = create<PreferencesState>()(
         showGrid: state.showGrid,
         simulationSpeed: state.simulationSpeed,
         activeBeltTier: state.activeBeltTier,
+        activeSorterTier: state.activeSorterTier,
         flightOverlayMode: state.flightOverlayMode,
       }),
       onRehydrateStorage: () => (state) => {
         if (state) {
           state.resolvedTheme = resolveThemeMode(state.theme);
           state.simulationSpeed = 1;
+          if (
+            state.activeSorterTier !== 1 &&
+            state.activeSorterTier !== 2 &&
+            state.activeSorterTier !== 3 &&
+            state.activeSorterTier !== 4
+          ) {
+            state.activeSorterTier = 1;
+          }
           if (
             state.flightOverlayMode !== 'all' &&
             state.flightOverlayMode !== 'selected' &&

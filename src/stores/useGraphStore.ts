@@ -27,6 +27,11 @@ import {
 } from '@/data/ports';
 import { getDefaultRecipeForBuilding } from '@/data/recipes';
 import {
+  computeSorterBuildCost,
+  countEdgeSorters,
+  type SorterTier,
+} from '@/data/sorters';
+import {
   createExpansionPlanetGraph,
   createStarterPlanetWorkspace,
   ensureUnlockedPlanetBoards,
@@ -146,8 +151,43 @@ export function computeGraphTotalBuildCost(
     ...graph.nodes
       .filter((n) => BUILDINGS_BY_ID[n.data.buildingId]?.destructible !== false)
       .map((n) => computeNodeTotalBuildCost(n.data)),
-    ...graph.edges.map((e) => e.data?.paidCost),
+    ...graph.edges.map((e) =>
+      mergeMaterialCosts(e.data?.paidCost, e.data?.sorterPaidCost),
+    ),
   );
+}
+
+function splitEdgeSorterPaidCost(
+  totalSorterPaid: MaterialCost | undefined,
+  sorterTier: SorterTier | undefined,
+  srcNeedsSorter: boolean,
+  tgtNeedsSorter: boolean,
+): { srcSorterPaid: MaterialCost; tgtSorterPaid: MaterialCost } {
+  if (!totalSorterPaid || Object.keys(totalSorterPaid).length === 0) {
+    return { srcSorterPaid: {}, tgtSorterPaid: {} };
+  }
+  if (srcNeedsSorter && !tgtNeedsSorter) {
+    return { srcSorterPaid: { ...totalSorterPaid }, tgtSorterPaid: {} };
+  }
+  if (!srcNeedsSorter && tgtNeedsSorter) {
+    return { srcSorterPaid: {}, tgtSorterPaid: { ...totalSorterPaid } };
+  }
+  if (!srcNeedsSorter && !tgtNeedsSorter) {
+    return { srcSorterPaid: {}, tgtSorterPaid: {} };
+  }
+  const srcSorterPaid: MaterialCost = {};
+  const tgtSorterPaid: MaterialCost = {};
+  const idealSrc = computeSorterBuildCost(sorterTier ?? 1, 1);
+  for (const [k, rawTot] of Object.entries(totalSorterPaid)) {
+    const tot = typeof rawTot === 'number' ? rawTot : 0;
+    if (tot <= 0) continue;
+    const key = k as ItemId;
+    const takeSrc = Math.min(tot, idealSrc[key] ?? Math.floor(tot / 2));
+    const takeTgt = tot - takeSrc;
+    if (takeSrc > 0) srcSorterPaid[key] = takeSrc;
+    if (takeTgt > 0) tgtSorterPaid[key] = takeTgt;
+  }
+  return { srcSorterPaid, tgtSorterPaid };
 }
 
 export function computeSaveSummary(
@@ -306,6 +346,9 @@ export interface ConnectAttemptResult {
 
 export interface ConnectBeltOptions {
   beltTier?: BeltTier;
+  sorterTier?: SorterTier;
+  sorterCount?: number;
+  sorterPaidCost?: MaterialCost;
   billedSegments?: number;
   paidCost?: MaterialCost;
   isVeinCoupling?: boolean;
@@ -323,6 +366,9 @@ export interface MergeOntoEdgeParams {
   sideBeltTier: BeltTier;
   sideBilledSegments: number;
   sidePaidCost: MaterialCost;
+  sideSorterTier?: SorterTier;
+  sideSorterCount?: number;
+  sideSorterPaidCost?: MaterialCost;
   sideItemId?: ItemId;
 }
 
@@ -430,6 +476,20 @@ export interface GraphState {
       edgeId: string;
       beltTier: BeltTier;
       nextPaidCost?: MaterialCost;
+    }>,
+  ) => number;
+  updateEdgeSorterTier: (
+    edgeId: string,
+    sorterTier: SorterTier,
+    sorterCount?: number,
+    nextSorterPaidCost?: MaterialCost,
+  ) => void;
+  batchUpdateEdgeSorterTiers: (
+    updates: ReadonlyArray<{
+      edgeId: string;
+      sorterTier: SorterTier;
+      sorterCount?: number;
+      nextSorterPaidCost?: MaterialCost;
     }>,
   ) => number;
   batchRotateNodes: (
@@ -934,6 +994,15 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       type: 'engineering',
       data: {
         beltTier: options?.beltTier ?? 1,
+        ...(!isVeinCoupling && options?.sorterTier !== undefined
+          ? { sorterTier: options.sorterTier }
+          : {}),
+        ...(!isVeinCoupling && options?.sorterCount !== undefined
+          ? { sorterCount: options.sorterCount }
+          : {}),
+        ...(!isVeinCoupling && options?.sorterPaidCost !== undefined
+          ? { sorterPaidCost: options.sorterPaidCost }
+          : {}),
         itemId:
           matchedSrcPort?.itemId ??
           autoBindStorageItem ??
@@ -1346,8 +1415,24 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       },
     };
 
-    // Preserve exact original belt billedSegments & paidCost on the underground span
-    // so total material accounting remains 100% conserved on later upgrades or demolish.
+    // Preserve exact original belt billedSegments & paidCost on the underground span,
+    // and split endpoint sorters cleanly between edgeIn (source port) and edgeOut (target port).
+    const endpoints = countEdgeSorters({
+      sourceBuildingId: srcNode.data.buildingId,
+      targetBuildingId: tgtNode.data.buildingId,
+      sourceHandle: edge.sourceHandle,
+      targetHandle: edge.targetHandle,
+      sourceBlueprint: srcNode.data.blueprint,
+      targetBlueprint: tgtNode.data.blueprint,
+    });
+    const origSorterTier = edge.data?.sorterTier;
+    const { srcSorterPaid, tgtSorterPaid } = splitEdgeSorterPaidCost(
+      edge.data?.sorterPaidCost,
+      origSorterTier ?? beltTier,
+      endpoints.srcNeedsSorter,
+      endpoints.tgtNeedsSorter,
+    );
+
     const edgeIn: Edge<EngineeringEdgeData> = {
       id: nextId('edge'),
       source: edge.source,
@@ -1357,6 +1442,13 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       type: 'engineering',
       data: {
         beltTier,
+        ...(origSorterTier !== undefined ? { sorterTier: origSorterTier } : {}),
+        sorterCount: endpoints.srcNeedsSorter ? 1 : 0,
+        ...(Object.keys(srcSorterPaid).length > 0
+          ? { sorterPaidCost: srcSorterPaid }
+          : edge.data?.sorterPaidCost !== undefined
+            ? { sorterPaidCost: {} }
+            : {}),
         itemId: edge.data?.itemId,
         isVeinCoupling: false,
         billedSegments: 0,
@@ -1374,6 +1466,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       selected: true,
       data: {
         beltTier,
+        sorterCount: 0,
         itemId: edge.data?.itemId,
         isUnderground: true,
         isVeinCoupling: false,
@@ -1392,6 +1485,13 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       type: 'engineering',
       data: {
         beltTier,
+        ...(origSorterTier !== undefined ? { sorterTier: origSorterTier } : {}),
+        sorterCount: endpoints.tgtNeedsSorter ? 1 : 0,
+        ...(Object.keys(tgtSorterPaid).length > 0
+          ? { sorterPaidCost: tgtSorterPaid }
+          : edge.data?.sorterPaidCost !== undefined
+            ? { sorterPaidCost: {} }
+            : {}),
         itemId: edge.data?.itemId,
         isVeinCoupling: false,
         billedSegments: 0,
@@ -1486,6 +1586,25 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       },
     };
 
+    const mainSrcNode = current.nodes.find((n) => n.id === targetEdge.source);
+    const mainTgtNode = current.nodes.find((n) => n.id === targetEdge.target);
+    const mainEndpoints = countEdgeSorters({
+      sourceBuildingId: mainSrcNode?.data.buildingId,
+      targetBuildingId: mainTgtNode?.data.buildingId,
+      sourceHandle: targetEdge.sourceHandle,
+      targetHandle: targetEdge.targetHandle,
+      sourceBlueprint: mainSrcNode?.data.blueprint,
+      targetBlueprint: mainTgtNode?.data.blueprint,
+    });
+    const mainSorterTier = targetEdge.data?.sorterTier;
+    const { srcSorterPaid: upSorterPaid, tgtSorterPaid: downSorterPaid } =
+      splitEdgeSorterPaidCost(
+        targetEdge.data?.sorterPaidCost,
+        mainSorterTier ?? tier,
+        mainEndpoints.srcNeedsSorter,
+        mainEndpoints.tgtNeedsSorter,
+      );
+
     const edgeUp: Edge<EngineeringEdgeData> = {
       id: nextId('edge'),
       source: targetEdge.source,
@@ -1495,6 +1614,13 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       type: 'engineering',
       data: {
         beltTier: tier,
+        ...(mainSorterTier !== undefined ? { sorterTier: mainSorterTier } : {}),
+        sorterCount: mainEndpoints.srcNeedsSorter ? 1 : 0,
+        ...(Object.keys(upSorterPaid).length > 0
+          ? { sorterPaidCost: upSorterPaid }
+          : targetEdge.data?.sorterPaidCost !== undefined
+            ? { sorterPaidCost: {} }
+            : {}),
         itemId: targetEdge.data?.itemId,
         isVeinCoupling: false,
         billedSegments: upSeg,
@@ -1511,6 +1637,13 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       type: 'engineering',
       data: {
         beltTier: tier,
+        ...(mainSorterTier !== undefined ? { sorterTier: mainSorterTier } : {}),
+        sorterCount: mainEndpoints.tgtNeedsSorter ? 1 : 0,
+        ...(Object.keys(downSorterPaid).length > 0
+          ? { sorterPaidCost: downSorterPaid }
+          : targetEdge.data?.sorterPaidCost !== undefined
+            ? { sorterPaidCost: {} }
+            : {}),
         itemId: targetEdge.data?.itemId ?? params.sideItemId,
         isVeinCoupling: false,
         billedSegments: downSeg,
@@ -1527,6 +1660,15 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       type: 'engineering',
       data: {
         beltTier: params.sideBeltTier,
+        ...(params.sideSorterTier !== undefined
+          ? { sorterTier: params.sideSorterTier }
+          : {}),
+        ...(params.sideSorterCount !== undefined
+          ? { sorterCount: params.sideSorterCount }
+          : {}),
+        ...(params.sideSorterPaidCost !== undefined
+          ? { sorterPaidCost: params.sideSorterPaidCost }
+          : {}),
         itemId: params.sideItemId ?? targetEdge.data?.itemId,
         isVeinCoupling: false,
         billedSegments: params.sideBilledSegments,
@@ -1817,7 +1959,9 @@ export const useGraphStore = create<GraphState>((set, get) => ({
 
     const refund = mergeMaterialCosts(
       ...removedNodes.map((n) => computeNodeTotalBuildCost(n.data)),
-      ...removedEdges.map((e) => e.data?.paidCost),
+      ...removedEdges.map((e) =>
+        mergeMaterialCosts(e.data?.paidCost, e.data?.sorterPaidCost),
+      ),
     );
 
     set((s) => ({
@@ -1875,7 +2019,9 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     );
     const refund = mergeMaterialCosts(
       ...removedNodes.map((n) => computeNodeTotalBuildCost(n.data)),
-      ...removedEdges.map((e) => e.data?.paidCost),
+      ...removedEdges.map((e) =>
+        mergeMaterialCosts(e.data?.paidCost, e.data?.sorterPaidCost),
+      ),
     );
 
     set((s) => ({
@@ -1912,9 +2058,10 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const targetEdge = current.edges.find((e) => e.id === edgeId);
     if (!targetEdge) return null;
 
-    const refund: MaterialCost = targetEdge.data?.paidCost
-      ? { ...targetEdge.data.paidCost }
-      : {};
+    const refund: MaterialCost = mergeMaterialCosts(
+      targetEdge.data?.paidCost,
+      targetEdge.data?.sorterPaidCost,
+    );
 
     let nextNodes = current.nodes;
     let nextEdges = current.edges.filter((e) => e.id !== edgeId);
@@ -1939,10 +2086,24 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         outEdges.length === 1 &&
         (inEdges[0].data?.beltTier ?? 1) === (outEdges[0].data?.beltTier ?? 1) &&
         !inEdges[0].data?.isUnderground &&
-        !outEdges[0].data?.isUnderground
+        !outEdges[0].data?.isUnderground &&
+        ((inEdges[0].data?.sorterCount ?? 0) === 0 ||
+          (outEdges[0].data?.sorterCount ?? 0) === 0 ||
+          (inEdges[0].data?.sorterTier ?? inEdges[0].data?.beltTier ?? 1) ===
+            (outEdges[0].data?.sorterTier ?? outEdges[0].data?.beltTier ?? 1))
       ) {
         const up = inEdges[0];
         const down = outEdges[0];
+        const mergedSorterTier =
+          (up.data?.sorterCount ?? 0) > 0
+            ? up.data?.sorterTier
+            : (down.data?.sorterCount ?? 0) > 0
+              ? down.data?.sorterTier
+              : (up.data?.sorterTier ?? down.data?.sorterTier);
+        const mergedSorterPaid = mergeMaterialCosts(
+          up.data?.sorterPaidCost,
+          down.data?.sorterPaidCost,
+        );
         const mergedEdge: Edge<EngineeringEdgeData> = {
           id: nextId('edge'),
           source: up.source,
@@ -1952,6 +2113,21 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           type: 'engineering',
           data: {
             beltTier: up.data?.beltTier ?? 1,
+            ...(mergedSorterTier !== undefined
+              ? { sorterTier: mergedSorterTier }
+              : {}),
+            ...(up.data?.sorterCount !== undefined ||
+            down.data?.sorterCount !== undefined
+              ? {
+                  sorterCount:
+                    (up.data?.sorterCount ?? 0) + (down.data?.sorterCount ?? 0),
+                }
+              : {}),
+            ...(Object.keys(mergedSorterPaid).length > 0 ||
+            up.data?.sorterPaidCost !== undefined ||
+            down.data?.sorterPaidCost !== undefined
+              ? { sorterPaidCost: mergedSorterPaid }
+              : {}),
             itemId: up.data?.itemId ?? down.data?.itemId,
             isVeinCoupling: false,
             billedSegments:
@@ -2023,7 +2199,9 @@ export const useGraphStore = create<GraphState>((set, get) => ({
 
     const refund = mergeMaterialCosts(
       ...removedNodes.map((n) => computeNodeTotalBuildCost(n.data)),
-      ...allRemovedEdges.map((e) => e.data?.paidCost),
+      ...allRemovedEdges.map((e) =>
+        mergeMaterialCosts(e.data?.paidCost, e.data?.sorterPaidCost),
+      ),
     );
 
     let nextNodes = current.nodes.filter((n) => !ugNodeIds.has(n.id));
@@ -2050,10 +2228,24 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         outEdges.length === 1 &&
         (inEdges[0].data?.beltTier ?? 1) === (outEdges[0].data?.beltTier ?? 1) &&
         !inEdges[0].data?.isUnderground &&
-        !outEdges[0].data?.isUnderground
+        !outEdges[0].data?.isUnderground &&
+        ((inEdges[0].data?.sorterCount ?? 0) === 0 ||
+          (outEdges[0].data?.sorterCount ?? 0) === 0 ||
+          (inEdges[0].data?.sorterTier ?? inEdges[0].data?.beltTier ?? 1) ===
+            (outEdges[0].data?.sorterTier ?? outEdges[0].data?.beltTier ?? 1))
       ) {
         const up = inEdges[0];
         const down = outEdges[0];
+        const mergedSorterTier =
+          (up.data?.sorterCount ?? 0) > 0
+            ? up.data?.sorterTier
+            : (down.data?.sorterCount ?? 0) > 0
+              ? down.data?.sorterTier
+              : (up.data?.sorterTier ?? down.data?.sorterTier);
+        const mergedSorterPaid = mergeMaterialCosts(
+          up.data?.sorterPaidCost,
+          down.data?.sorterPaidCost,
+        );
         const mergedEdge: Edge<EngineeringEdgeData> = {
           id: nextId('edge'),
           source: up.source,
@@ -2063,6 +2255,21 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           type: 'engineering',
           data: {
             beltTier: up.data?.beltTier ?? 1,
+            ...(mergedSorterTier !== undefined
+              ? { sorterTier: mergedSorterTier }
+              : {}),
+            ...(up.data?.sorterCount !== undefined ||
+            down.data?.sorterCount !== undefined
+              ? {
+                  sorterCount:
+                    (up.data?.sorterCount ?? 0) + (down.data?.sorterCount ?? 0),
+                }
+              : {}),
+            ...(Object.keys(mergedSorterPaid).length > 0 ||
+            up.data?.sorterPaidCost !== undefined ||
+            down.data?.sorterPaidCost !== undefined
+              ? { sorterPaidCost: mergedSorterPaid }
+              : {}),
             itemId: up.data?.itemId ?? down.data?.itemId,
             isVeinCoupling: false,
             billedSegments:
@@ -2388,6 +2595,82 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     return updatedCount;
   },
 
+  updateEdgeSorterTier: (edgeId, sorterTier, sorterCount, nextSorterPaidCost) => {
+    const state = get();
+    const boardId = state.activeBoardId;
+    const current = state.graphs[boardId];
+    if (!current) return;
+
+    set((s) => ({
+      graphs: {
+        ...s.graphs,
+        [boardId]: {
+          ...current,
+          edges: current.edges.map((e) =>
+            e.id === edgeId
+              ? {
+                  ...e,
+                  data: {
+                    ...(e.data ?? { beltTier: 1 }),
+                    sorterTier,
+                    ...(sorterCount !== undefined ? { sorterCount } : {}),
+                    ...(nextSorterPaidCost !== undefined
+                      ? { sorterPaidCost: nextSorterPaidCost }
+                      : {}),
+                  },
+                }
+              : e,
+          ),
+        },
+      },
+      revision: s.revision + 1,
+    }));
+  },
+
+  batchUpdateEdgeSorterTiers: (updates) => {
+    const state = get();
+    const boardId = state.activeBoardId;
+    const current = state.graphs[boardId];
+    if (!current || updates.length === 0) return 0;
+
+    const updateMap = new Map(updates.map((u) => [u.edgeId, u]));
+    let updatedCount = 0;
+
+    const nextEdges = current.edges.map((e) => {
+      const req = updateMap.get(e.id);
+      if (!req) return e;
+      updatedCount += 1;
+      return {
+        ...e,
+        data: {
+          ...(e.data ?? { beltTier: 1 }),
+          sorterTier: req.sorterTier,
+          ...(req.sorterCount !== undefined
+            ? { sorterCount: req.sorterCount }
+            : {}),
+          ...(req.nextSorterPaidCost !== undefined
+            ? { sorterPaidCost: req.nextSorterPaidCost }
+            : {}),
+        },
+      };
+    });
+
+    if (updatedCount === 0) return 0;
+
+    set((s) => ({
+      graphs: {
+        ...s.graphs,
+        [boardId]: {
+          ...current,
+          edges: nextEdges,
+        },
+      },
+      revision: s.revision + 1,
+    }));
+
+    return updatedCount;
+  },
+
   batchRotateNodes: (nodeIds, stepClockwise = true) => {
     const state = get();
     const boardId = state.activeBoardId;
@@ -2520,6 +2803,15 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           target: edge.target,
           targetHandle: edge.targetHandle ?? 'in-0',
           beltTier,
+          ...(edge.data?.sorterTier !== undefined
+            ? { sorterTier: edge.data.sorterTier }
+            : {}),
+          ...(edge.data?.sorterCount !== undefined
+            ? { sorterCount: edge.data.sorterCount }
+            : {}),
+          ...(edge.data?.sorterPaidCost
+            ? { sorterPaidCost: structuredClone(edge.data.sorterPaidCost) }
+            : {}),
           ...(edge.data?.isUnderground ? { isUnderground: true } : {}),
           billedSegments,
           paidCost,
@@ -2591,6 +2883,9 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     for (const ie of internalEdges) {
       if (ie.paidCost) {
         buildCost = mergeMaterialCosts(buildCost, ie.paidCost);
+      }
+      if (ie.sorterPaidCost) {
+        buildCost = mergeMaterialCosts(buildCost, ie.sorterPaidCost);
       }
     }
 
@@ -2794,6 +3089,11 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           type: 'engineering',
           data: {
             beltTier,
+            ...(ie.sorterTier !== undefined ? { sorterTier: ie.sorterTier } : {}),
+            ...(ie.sorterCount !== undefined ? { sorterCount: ie.sorterCount } : {}),
+            ...(ie.sorterPaidCost
+              ? { sorterPaidCost: structuredClone(ie.sorterPaidCost) }
+              : {}),
             isVeinCoupling: false,
             ...(ie.isUnderground
               ? {
@@ -2882,7 +3182,9 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       ...current.nodes
         .filter((n) => BUILDINGS_BY_ID[n.data.buildingId]?.destructible !== false)
         .map((n) => computeNodeTotalBuildCost(n.data)),
-      ...current.edges.map((e) => e.data?.paidCost),
+      ...current.edges.map((e) =>
+        mergeMaterialCosts(e.data?.paidCost, e.data?.sorterPaidCost),
+      ),
     );
 
     set((s) => ({
@@ -2964,6 +3266,8 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           target: e.target,
           targetHandle: e.targetHandle ?? 'in-0',
           beltTier: e.data?.beltTier ?? 1,
+          sorterTier: e.data?.sorterTier,
+          billedSegments: e.data?.billedSegments,
           isUnderground: e.data?.isUnderground,
           isVeinCoupling: e.data?.isVeinCoupling,
         });

@@ -2,6 +2,7 @@ import type { BeltTier } from '@/data/belts';
 import type { BuildingId, MaterialCost } from '@/data/buildings';
 import type { ItemId } from '@/data/items';
 import type { RecipeId } from '@/data/recipes';
+import type { SorterTier } from '@/data/sorters';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
@@ -81,6 +82,9 @@ export interface BlueprintInternalEdge {
   target: string;
   targetHandle?: string | null;
   beltTier: BeltTier;
+  sorterTier?: SorterTier;
+  sorterCount?: number;
+  sorterPaidCost?: MaterialCost;
   isUnderground?: boolean;
   billedSegments?: number;
   paidCost?: MaterialCost;
@@ -152,6 +156,12 @@ export interface FactoryNodeData extends Record<string, unknown> {
 
 export interface EngineeringEdgeData extends Record<string, unknown> {
   beltTier: BeltTier;
+  /** Sorter (claw) tier mounted on sorter-gated endpoint ports (1..4) */
+  sorterTier?: SorterTier;
+  /** Number of sorter-gated endpoints on this edge (0, 1, or 2) */
+  sorterCount?: number;
+  /** Exact material cost paid for endpoint sorters (100% refunded on demolish) */
+  sorterPaidCost?: MaterialCost;
   itemId?: ItemId;
   label?: string;
   tone?: SemanticTone;

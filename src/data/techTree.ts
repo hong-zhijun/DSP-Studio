@@ -3,6 +3,7 @@ import type { BuildingId } from './buildings';
 import { BUILDINGS_BY_ID } from './buildings';
 import { BACKPACK_SLOT_LIMIT } from './items';
 import type { RecipeId } from './recipes';
+import type { SorterTier } from './sorters';
 
 export type TechId =
   | 'basic_industry'
@@ -71,6 +72,7 @@ export interface TechDef {
   unlockBuildings: BuildingId[];
   unlockRecipes: RecipeId[];
   unlockBeltTier?: BeltTier;
+  unlockSorterTier?: SorterTier;
   beltStackCap?: 1 | 2 | 4;
   unlockPlanetSlot?: 2 | 3 | 4 | 5 | 6;
   backpackSlotCap?: number;
@@ -90,7 +92,7 @@ export const TECH_TREE_LIST: TechDef[] = [
     tier: 1,
     name: '基础工业与电磁学',
     code: 'T01',
-    description: '初始科技：开放基础采矿、冶炼、组装、分流缓冲、地下隧道、风电、研究站、黄带 Mk.I (360/m) 与蓝糖合成。',
+    description: '初始科技：开放基础采矿、冶炼、组装、分流缓冲、地下隧道、风电、研究站、黄带 Mk.I (360/m)、黄爪 Mk.I (90/m) 与蓝糖合成。',
     prerequisites: [],
     cost: { em_matrix: 0, energy_matrix: 0 },
     unlockBuildings: [
@@ -115,6 +117,7 @@ export const TECH_TREE_LIST: TechDef[] = [
       'matrix_blue',
     ],
     unlockBeltTier: 1,
+    unlockSorterTier: 1,
     processorStackCap: 1,
     verticalStackCap: 2,
   },
@@ -172,7 +175,7 @@ export const TECH_TREE_LIST: TechDef[] = [
     tier: 3,
     name: '高速物流与垂直建造 I',
     code: 'T06',
-    description: '解锁绿带 Mk.II (720/m)、核心组件「电动机」「电磁涡轮」及「配送运输机」（装入储物仓即可按配额自动补给背包）；堆叠升至 4 层，加工阵列升至 ×3。',
+    description: '解锁绿带 Mk.II (720/m)、绿爪 Mk.II (180/m)、核心组件「电动机」「电磁涡轮」及「配送运输机」（装入储物仓即可按配额自动补给背包）；堆叠升至 4 层，加工阵列升至 ×3。',
     prerequisites: ['energy_matrix_tech'],
     cost: { em_matrix: 400, energy_matrix: 200 },
     unlockBuildings: [],
@@ -182,6 +185,7 @@ export const TECH_TREE_LIST: TechDef[] = [
       'craft_logistics_bot',
     ],
     unlockBeltTier: 2,
+    unlockSorterTier: 2,
     processorStackCap: 3,
     verticalStackCap: 4,
   },
@@ -251,12 +255,13 @@ export const TECH_TREE_LIST: TechDef[] = [
     tier: 4,
     name: '极速物流与集装阵列 II',
     code: 'T12',
-    description: '解锁蓝带 Mk.III (1800/m) 及「超级磁场环」；堆叠升至 10 层，加工阵列升至 ×6，采矿机、抽水站、原油萃取站与轨道采集器产出效率 +25%。',
+    description: '解锁蓝带 Mk.III (1800/m)、蓝爪 Mk.III (360/m，免远带衰减) 及「超级磁场环」；堆叠升至 10 层，加工阵列升至 ×6，采矿机、抽水站、原油萃取站与轨道采集器产出效率 +25%。',
     prerequisites: ['vertical_logistics_1', 'graphene_mk2'],
     cost: { em_matrix: 1600, energy_matrix: 1200 },
     unlockBuildings: [],
     unlockRecipes: ['craft_super_magnetic_ring'],
     unlockBeltTier: 3,
+    unlockSorterTier: 3,
     processorStackCap: 6,
     verticalStackCap: 10,
     miningBonusMultiplier: 1.25,
@@ -373,7 +378,7 @@ export const TECH_TREE_LIST: TechDef[] = [
     tier: 6,
     name: '增产剂 Mk.II 与自动集装',
     code: 'T20',
-    description: '解锁 [PIL] 自动集装机与增产剂 Mk.II（+20% 额外产出 / +50% 加速）；传送带集装上限升至 2 层（蓝带 3600/m）。',
+    description: '解锁 [PIL] 自动集装机、集装分拣器 Mk.IV (1800×集装/m，最高 7200/m) 与增产剂 Mk.II（+20% 额外产出 / +50% 加速）；传送带集装上限升至 2 层（蓝带 3600/m）。',
     prerequisites: [
       'proliferator_tech_1',
       'semiconductor_processor',
@@ -383,6 +388,7 @@ export const TECH_TREE_LIST: TechDef[] = [
     cost: { em_matrix: 1200, energy_matrix: 900, structure_matrix: 500 },
     unlockBuildings: ['automatic_piler'],
     unlockRecipes: ['chem_proliferator_mk2'],
+    unlockSorterTier: 4,
     beltStackCap: 2,
   },
   {
@@ -830,6 +836,17 @@ export function getMaxBeltTier(unlockedTechIds: readonly TechId[]): BeltTier {
   let maxTier: BeltTier = 1;
   for (const techId of unlockedTechIds) {
     const tier = TECH_BY_ID[techId]?.unlockBeltTier;
+    if (tier && tier > maxTier) {
+      maxTier = tier;
+    }
+  }
+  return maxTier;
+}
+
+export function getMaxSorterTier(unlockedTechIds: readonly TechId[]): SorterTier {
+  let maxTier: SorterTier = 1;
+  for (const techId of unlockedTechIds) {
+    const tier = TECH_BY_ID[techId]?.unlockSorterTier;
     if (tier && tier > maxTier) {
       maxTier = tier;
     }

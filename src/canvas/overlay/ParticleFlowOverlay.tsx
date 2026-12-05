@@ -9,6 +9,11 @@ import {
 import type { BeltTier } from '@/data/belts';
 import { ITEMS_BY_ID, type ItemId } from '@/data/items';
 import { isVeinCouplingBuildingPair } from '@/data/ports';
+import {
+  SORTER_SPECS,
+  countEdgeSorters,
+  type SorterTier,
+} from '@/data/sorters';
 import { useGraphStore, usePreferencesStore, useRuntimeStore } from '@/stores';
 import { getCanvasPalette, type CanvasPalette } from '@/styles/canvasPalette';
 import type {
@@ -155,6 +160,36 @@ function drawStackedPulseSquare(
     ctx.strokeStyle = sprayColor;
     ctx.strokeRect(x - 3.5, y - 3.5, 7, 7);
   }
+}
+
+function drawSorterCollar(
+  ctx: CanvasRenderingContext2D,
+  geom: PolylineGeometry,
+  dist: number,
+  clawColor: string,
+  bottlenecked: boolean,
+  palette: CanvasPalette,
+): void {
+  const pt = sampleGeometryAtDistance(geom, dist);
+  ctx.save();
+  ctx.translate(pt.x, pt.y);
+  ctx.rotate(pt.angle);
+
+  // Outer CAD mechanical jaw housing (square geometry)
+  ctx.globalAlpha = 0.96;
+  ctx.fillStyle = palette.beltTrayBg;
+  ctx.fillRect(-4.5, -6.5, 9, 13);
+
+  ctx.lineWidth = bottlenecked ? 1.6 : 1.25;
+  ctx.strokeStyle = bottlenecked ? palette.orange : clawColor;
+  ctx.strokeRect(-4.5, -6.5, 9, 13);
+
+  // Twin side claw rails indicating sorter tier color
+  ctx.fillStyle = clawColor;
+  ctx.fillRect(-3, -6.5, 6, 2.4);
+  ctx.fillRect(-3, 4.1, 6, 2.4);
+
+  ctx.restore();
 }
 
 function getTierVisualStyle(
@@ -707,8 +742,49 @@ export function ParticleFlowOverlay() {
             showChevrons,
           );
 
-          // Draw flowing cargo items / pulses along belt (freeze in place when paused)
-          if (!hasCargo && !isBlocked) continue;
+          // Draw square mechanical Sorter (claw) collars on sorter-gated endpoint ports
+          if (geom.totalLen >= 24 && zoom >= 0.35) {
+            const sorterEndpoints = countEdgeSorters({
+              sourceBuildingId: srcData?.buildingId,
+              targetBuildingId: tgtData?.buildingId,
+              sourceHandle: edge.sourceHandle,
+              targetHandle: edge.targetHandle,
+              sourceBlueprint: srcData?.blueprint,
+              targetBlueprint: tgtData?.blueprint,
+            });
+            if (sorterEndpoints.count > 0) {
+              const sorterTier: SorterTier =
+                edgeMetric?.sorterTier ?? edgeData?.sorterTier ?? beltTier;
+              const sorterTone = SORTER_SPECS[sorterTier]?.tone ?? 'orange';
+              const clawColor = toneToColor(sorterTone, palette);
+              const isClawBottleneck = Boolean(edgeMetric?.sorterBottlenecked);
+              if (sorterEndpoints.srcNeedsSorter) {
+                drawSorterCollar(
+                  ctx,
+                  geom,
+                  9,
+                  clawColor,
+                  isClawBottleneck,
+                  palette,
+                );
+              }
+              if (sorterEndpoints.tgtNeedsSorter) {
+                drawSorterCollar(
+                  ctx,
+                  geom,
+                  geom.totalLen - 9,
+                  clawColor,
+                  isClawBottleneck,
+                  palette,
+                );
+              }
+            }
+          }
+
+          // Draw flowing cargo items / pulses along belt up to physical fillProgress front
+          const fillProgress =
+            edgeMetric?.fillProgress ?? (hasCargo || isBlocked ? 1 : 0);
+          if ((!hasCargo && !isBlocked) || fillProgress <= 0.01) continue;
 
           // Cargo spacing tightens subtly under higher utilization or jam
           const spacing = isBlocked
@@ -722,8 +798,12 @@ export function ParticleFlowOverlay() {
 
           const icon =
             iconAlpha > 0.01 && itemId ? getPredecodedItemIcon(itemId) : null;
+          const maxCargoDist = Math.min(
+            geom.totalLen - 10,
+            Math.max(10, geom.totalLen * fillProgress),
+          );
 
-          for (let d = cargoOffset; d < geom.totalLen - 10; d += spacing) {
+          for (let d = cargoOffset; d < maxCargoDist; d += spacing) {
             if (d < 10) continue;
             const pt = sampleGeometryAtDistance(geom, d);
 

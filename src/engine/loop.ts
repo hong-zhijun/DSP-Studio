@@ -14,6 +14,7 @@ import {
   STARTER_MATERIALS,
   calcInventoryUsedSlots,
   calcSlotHeadroom,
+  getItemStackSize,
   getProliferatorTierForItem,
   getStorageSlotsPerStack,
   isFluidItem,
@@ -32,6 +33,11 @@ import {
   getHandCraftDurationSec,
   type RecipeId,
 } from '@/data/recipes';
+import {
+  doesBuildingPortRequireSorter,
+  getEffectivePortSorterRatePerMin,
+  type SorterTier,
+} from '@/data/sorters';
 import {
   INITIAL_UNLOCKED_TECHS,
   TECH_BY_ID,
@@ -75,6 +81,7 @@ import type {
   ManualCraftJob,
   NodeRuntimeMetrics,
   PortBufferSnapshot,
+  SerializedEdgeState,
   SerializedNodeState,
   TechProgressEntry,
   TechUnlockedNotice,
@@ -139,6 +146,14 @@ interface EdgeSimState {
   active: boolean;
   stackLayers: 1 | 2 | 4;
   sprayLevel: ProliferatorTier;
+  inFlightItemId: ItemId | null;
+  inFlightAmount: number;
+  inFlightSprayPoints: number;
+  leadProgress: number;
+  sorterTier: SorterTier;
+  sorterCount: number;
+  sorterCapPerMin: number | null;
+  sorterBottlenecked: boolean;
 }
 
 interface SmoothedRatePair {
@@ -1245,6 +1260,38 @@ export class FixedTimestepEngine {
       }
     }
 
+    if (engineState?.edgeStates) {
+      for (const [edgeId, savedEdge] of Object.entries(engineState.edgeStates)) {
+        const eState = this.edgeStates.get(edgeId);
+        if (!eState || !savedEdge) continue;
+        if (
+          savedEdge.inFlightItemId &&
+          ITEMS_BY_ID[savedEdge.inFlightItemId] &&
+          typeof savedEdge.inFlightAmount === 'number' &&
+          Number.isFinite(savedEdge.inFlightAmount) &&
+          savedEdge.inFlightAmount > 1e-5
+        ) {
+          eState.inFlightItemId = savedEdge.inFlightItemId;
+          eState.lastItemId = savedEdge.inFlightItemId;
+          eState.inFlightAmount = Math.max(0, savedEdge.inFlightAmount);
+          const rawPts = Number(savedEdge.inFlightSprayPoints);
+          eState.inFlightSprayPoints =
+            Number.isFinite(rawPts) && rawPts > 0
+              ? Math.min(rawPts, eState.inFlightAmount * 4)
+              : 0;
+          eState.sprayLevel = sprayPointsToTier(
+            eState.inFlightSprayPoints / eState.inFlightAmount,
+          );
+        }
+        if (
+          typeof savedEdge.leadProgress === 'number' &&
+          Number.isFinite(savedEdge.leadProgress)
+        ) {
+          eState.leadProgress = Math.max(0, Math.min(1, savedEdge.leadProgress));
+        }
+      }
+    }
+
     // Offline production is disabled: closing the tab halts production and
     // reopening resumes from the exact saved state without settling elapsed time.
     void nowMs;
@@ -1348,6 +1395,8 @@ export class FixedTimestepEngine {
             target: `${node.id}::${innerEdge.target}`,
             targetHandle: innerEdge.targetHandle ?? 'in-0',
             beltTier: innerEdge.beltTier ?? 1,
+            sorterTier: innerEdge.sorterTier,
+            billedSegments: innerEdge.billedSegments,
             isUnderground: innerEdge.isUnderground,
           });
         }
@@ -1486,7 +1535,9 @@ export class FixedTimestepEngine {
     // Reconcile edgeStates and adjacency maps
     const activeEdgeIds = new Set<string>(this.simEdges.keys());
     for (const [id, edge] of this.simEdges.entries()) {
-      if (!this.edgeStates.has(id)) {
+      const nextSorterTier: SorterTier = edge.sorterTier ?? edge.beltTier ?? 1;
+      const existingEdgeState = this.edgeStates.get(id);
+      if (!existingEdgeState) {
         this.edgeStates.set(id, {
           smoothedFlowPerMin: 0,
           lastItemId: null,
@@ -1494,7 +1545,17 @@ export class FixedTimestepEngine {
           active: false,
           stackLayers: 1,
           sprayLevel: 0,
+          inFlightItemId: null,
+          inFlightAmount: 0,
+          inFlightSprayPoints: 0,
+          leadProgress: 0,
+          sorterTier: nextSorterTier,
+          sorterCount: 0,
+          sorterCapPerMin: null,
+          sorterBottlenecked: false,
         });
+      } else {
+        existingEdgeState.sorterTier = nextSorterTier;
       }
       const inList = this.incomingEdgesByTarget.get(edge.target) ?? [];
       inList.push(edge);
@@ -1504,8 +1565,18 @@ export class FixedTimestepEngine {
       outList.push(edge);
       this.outgoingEdgesBySource.set(edge.source, outList);
     }
-    for (const id of this.edgeStates.keys()) {
+    for (const [id, removedEdge] of Array.from(this.edgeStates.entries())) {
       if (!activeEdgeIds.has(id)) {
+        if (
+          refundRemovedNodes &&
+          removedEdge.inFlightItemId &&
+          removedEdge.inFlightAmount > 0
+        ) {
+          this.refundItemToWarehouse(
+            removedEdge.inFlightItemId,
+            removedEdge.inFlightAmount,
+          );
+        }
         this.edgeStates.delete(id);
       }
     }
@@ -2922,7 +2993,7 @@ export class FixedTimestepEngine {
     this.stepLogisticsNetwork(dtSec, emaAlpha, recordCons);
 
     // ---------------------------------------------------------
-    // Stage 3: Belt transport pass (non-vein edges, with stackLayers & sprayPoints)
+    // Stage 3: Belt transport pass (Sorter rate limit + Belt transit delay + stackLayers + sprayPoints)
     // ---------------------------------------------------------
     for (const edge of this.simEdges.values()) {
       const eState = this.edgeStates.get(edge.id);
@@ -2933,6 +3004,7 @@ export class FixedTimestepEngine {
       if (!src || !tgt || !src.enabled || !tgt.enabled) {
         eState.active = false;
         eState.blocked = false;
+        eState.sorterBottlenecked = false;
         eState.stackLayers = 1;
         eState.sprayLevel = 0;
         eState.smoothedFlowPerMin += (0 - eState.smoothedFlowPerMin) * emaAlpha;
@@ -2941,6 +3013,9 @@ export class FixedTimestepEngine {
 
       // Vein -> Extractor coupling handled in Stage 4
       if (src.buildingId === 'ore_vein') {
+        eState.sorterCount = 0;
+        eState.sorterCapPerMin = null;
+        eState.sorterBottlenecked = false;
         continue;
       }
 
@@ -2948,27 +3023,78 @@ export class FixedTimestepEngine {
       const tgtState = this.nodeStates.get(tgt.id);
       if (!srcState || !tgtState) continue;
 
+      const effectiveSorterTier: SorterTier =
+        edge.sorterTier ?? edge.beltTier ?? 1;
       const stackLayers = this.resolveEdgeStackLayers(
         edge,
         maxBeltStack,
         new Set<string>(),
       );
       eState.stackLayers = stackLayers;
+      eState.sorterTier = effectiveSorterTier;
 
-      const beltCapPerSec = (BELT_SPECS[edge.beltTier]?.ratePerSec ?? 6) * stackLayers;
-      const maxMove = beltCapPerSec * dtSec;
       const srcHandle = edge.sourceHandle ?? 'out-0';
       const tgtHandle = edge.targetHandle ?? 'in-0';
+
+      const srcNeedsSorter =
+        !edge.isUnderground && doesBuildingPortRequireSorter(src.buildingId, 'out');
+      const tgtNeedsSorter =
+        !edge.isUnderground && doesBuildingPortRequireSorter(tgt.buildingId, 'in');
+      const sorterCount = (srcNeedsSorter ? 1 : 0) + (tgtNeedsSorter ? 1 : 0);
+      eState.sorterCount = sorterCount;
+
+      const srcSorterCapPerMin = srcNeedsSorter
+        ? getEffectivePortSorterRatePerMin(
+            effectiveSorterTier,
+            src.buildingId,
+            'out',
+            srcHandle,
+            src.labMode,
+            stackLayers,
+          )
+        : Number.POSITIVE_INFINITY;
+      const tgtSorterCapPerMin = tgtNeedsSorter
+        ? getEffectivePortSorterRatePerMin(
+            effectiveSorterTier,
+            tgt.buildingId,
+            'in',
+            tgtHandle,
+            tgt.labMode,
+            stackLayers,
+          )
+        : Number.POSITIVE_INFINITY;
+
+      const minSorterCapPerMin = Math.min(srcSorterCapPerMin, tgtSorterCapPerMin);
+      eState.sorterCapPerMin = Number.isFinite(minSorterCapPerMin)
+        ? Number(minSorterCapPerMin.toFixed(1))
+        : null;
+
+      const beltCapPerSec = (BELT_SPECS[edge.beltTier]?.ratePerSec ?? 6) * stackLayers;
+      const beltCapPerMin = beltCapPerSec * 60;
+      const srcMaxMove =
+        Math.min(beltCapPerSec, srcSorterCapPerMin / 60) * dtSec;
+      const tgtMaxMove =
+        Math.min(beltCapPerSec, tgtSorterCapPerMin / 60) * dtSec;
 
       // Determine candidate item & available quantity at source
       let itemId: ItemId | null = null;
       let available = 0;
       let sourceUsesStorage = false;
+      const lockedBeltItem =
+        eState.inFlightAmount > 1e-5 ? eState.inFlightItemId : null;
 
       if (src.buildingId === 'storage_mk1') {
         sourceUsesStorage = true;
         const filterItem = src.storageOutFilter ?? null;
-        if (filterItem) {
+        if (lockedBeltItem) {
+          if (!filterItem || filterItem === lockedBeltItem) {
+            const qty = srcState.storage[lockedBeltItem] ?? 0;
+            if (qty > 0.00001) {
+              itemId = lockedBeltItem;
+              available = qty;
+            }
+          }
+        } else if (filterItem) {
           const qty = srcState.storage[filterItem] ?? 0;
           if (qty > 0.00001) {
             itemId = filterItem;
@@ -3002,7 +3128,15 @@ export class FixedTimestepEngine {
       } else if (src.buildingId === 'storage_mk2' || src.buildingId === 'fluid_tank') {
         sourceUsesStorage = true;
         const filterItem = src.portOutFilters?.[srcHandle] ?? null;
-        if (filterItem) {
+        if (lockedBeltItem) {
+          if (!filterItem || filterItem === lockedBeltItem) {
+            const qty = srcState.storage[lockedBeltItem] ?? 0;
+            if (qty > 0.00001) {
+              itemId = lockedBeltItem;
+              available = qty;
+            }
+          }
+        } else if (filterItem) {
           const qty = srcState.storage[filterItem] ?? 0;
           if (qty > 0.00001) {
             itemId = filterItem;
@@ -3039,21 +3173,16 @@ export class FixedTimestepEngine {
       ) {
         sourceUsesStorage = true;
         const filterItem = src.portOutFilters?.[srcHandle] ?? null;
-        if (filterItem) {
-          const qty = srcState.storage[filterItem] ?? 0;
+        const desiredItem =
+          filterItem ??
+          lockedBeltItem ??
+          tgtState.inputs[tgtHandle]?.itemId ??
+          null;
+        if (desiredItem && (!lockedBeltItem || desiredItem === lockedBeltItem)) {
+          const qty = srcState.storage[desiredItem] ?? 0;
           if (qty > 0.00001) {
-            itemId = filterItem;
+            itemId = desiredItem;
             available = qty;
-          }
-        } else {
-          // Auto-match only when target port requires a concrete itemId
-          const concreteTargetItem = tgtState.inputs[tgtHandle]?.itemId ?? null;
-          if (concreteTargetItem) {
-            const qty = srcState.storage[concreteTargetItem] ?? 0;
-            if (qty > 0.00001) {
-              itemId = concreteTargetItem;
-              available = qty;
-            }
           }
         }
       } else if (src.buildingId === 'orbital_collector') {
@@ -3064,7 +3193,7 @@ export class FixedTimestepEngine {
             : srcHandle === 'out-1'
               ? 'deuterium'
               : null;
-        if (fixedOutItem) {
+        if (fixedOutItem && (!lockedBeltItem || fixedOutItem === lockedBeltItem)) {
           const qty = srcState.storage[fixedOutItem] ?? 0;
           if (qty > 0.00001) {
             itemId = fixedOutItem;
@@ -3073,15 +3202,190 @@ export class FixedTimestepEngine {
         }
       } else {
         const outSlot = srcState.outputs[srcHandle];
-        if (outSlot && outSlot.itemId && outSlot.amount > 0.00001) {
+        if (
+          outSlot &&
+          outSlot.itemId &&
+          outSlot.amount > 0.00001 &&
+          (!lockedBeltItem || outSlot.itemId === lockedBeltItem)
+        ) {
           itemId = outSlot.itemId;
           available = outSlot.amount;
         }
       }
 
+      const takeFromSource = (
+        takeItem: ItemId,
+        qty: number,
+      ): { taken: number; avgSprayPoints: number } => {
+        if (sourceUsesStorage) {
+          return takeFromStorage(srcState, takeItem, qty);
+        }
+        const outSlot = srcState.outputs[srcHandle];
+        if (!outSlot) return { taken: 0, avgSprayPoints: 0 };
+        const clearEmpty =
+          src.buildingId === 'splitter' ||
+          src.buildingId === 'belt_junction' ||
+          src.buildingId === 'underground_tunnel' ||
+          src.buildingId === 'spray_coater' ||
+          src.buildingId === 'automatic_piler';
+        return takeFromSlot(outSlot, qty, clearEmpty);
+      };
+
+      const billedSegs =
+        edge.billedSegments !== undefined &&
+        edge.billedSegments > 0 &&
+        !edge.isVeinCoupling
+          ? Math.max(1, Math.floor(edge.billedSegments))
+          : 0;
+
+      if (billedSegs >= 1) {
+        const secPerSeg =
+          edge.beltTier === 3 ? 0.1 : edge.beltTier === 2 ? 0.25 : 0.5;
+        const transitSec = billedSegs * secPerSeg;
+        const beltHoldCap = Math.max(2, billedSegs * 3 * stackLayers);
+
+        let pulled = 0;
+        let delivered = 0;
+        let targetBlocked = false;
+
+        // 1. Pull cargo from source onto belt tail (governed by source sorter & belt capacity)
+        if (
+          itemId &&
+          available > 0.00001 &&
+          (lockedBeltItem !== null ||
+            this.isTargetPortCompatibleWithItem(tgt, tgtState, tgtHandle, itemId))
+        ) {
+          const beltRoom = Math.max(0, beltHoldCap - eState.inFlightAmount);
+          const wantPull = Math.min(available, beltRoom, srcMaxMove);
+          if (wantPull > 0.000001) {
+            const res = takeFromSource(itemId, wantPull);
+            if (res.taken > 0) {
+              pulled = res.taken;
+              eState.inFlightItemId = itemId;
+              eState.inFlightAmount += pulled;
+              eState.inFlightSprayPoints += pulled * res.avgSprayPoints;
+              eState.lastItemId = itemId;
+              eState.sprayLevel = sprayPointsToTier(
+                eState.inFlightSprayPoints / Math.max(1e-6, eState.inFlightAmount),
+              );
+            }
+          }
+        }
+
+        // 2. Advance leading cargo front toward target port
+        if (eState.inFlightAmount > 0.00001 && eState.inFlightItemId) {
+          eState.leadProgress =
+            transitSec <= 1e-4
+              ? 1
+              : Math.min(1, eState.leadProgress + dtSec / transitSec);
+        }
+
+        // 3. Once leading front reaches target (leadProgress >= 1), deliver governed by target sorter & belt cap
+        if (
+          eState.inFlightAmount > 0.00001 &&
+          eState.inFlightItemId &&
+          eState.leadProgress >= 1 - 1e-6
+        ) {
+          const cargoItem = eState.inFlightItemId;
+          const headroom = this.getTargetHeadroom(
+            tgt,
+            tgtState,
+            tgtHandle,
+            cargoItem,
+          );
+          if (headroom <= 0.00001) {
+            targetBlocked = true;
+          } else {
+            const wantDeliver = Math.min(
+              eState.inFlightAmount,
+              headroom,
+              tgtMaxMove,
+            );
+            if (wantDeliver > 0.000001) {
+              const avgSpray =
+                eState.inFlightAmount > 1e-6
+                  ? Math.max(0, eState.inFlightSprayPoints / eState.inFlightAmount)
+                  : 0;
+              this.depositToTarget(
+                tgt,
+                tgtState,
+                tgtHandle,
+                cargoItem,
+                wantDeliver,
+                avgSpray,
+              );
+              delivered = wantDeliver;
+              eState.inFlightAmount = Math.max(
+                0,
+                eState.inFlightAmount - wantDeliver,
+              );
+              eState.inFlightSprayPoints = Math.max(
+                0,
+                eState.inFlightSprayPoints - wantDeliver * avgSpray,
+              );
+              eState.lastItemId = cargoItem;
+              eState.sprayLevel = sprayPointsToTier(avgSpray);
+              if (eState.inFlightAmount <= 0.00001) {
+                eState.inFlightAmount = 0;
+                eState.inFlightSprayPoints = 0;
+              }
+            }
+          }
+        }
+
+        // 4. Update belt state & bottleneck flags
+        if (
+          pulled <= 0.000001 &&
+          delivered <= 0.000001 &&
+          eState.inFlightAmount <= 0.00001
+        ) {
+          if (itemId && available > 0.00001) {
+            // Incompatible item waiting at source
+            eState.active = false;
+            eState.blocked = true;
+            eState.lastItemId = itemId;
+          } else {
+            eState.leadProgress =
+              transitSec <= 1e-4
+                ? 0
+                : Math.max(0, eState.leadProgress - dtSec / transitSec);
+            if (eState.leadProgress <= 1e-5) {
+              eState.leadProgress = 0;
+              eState.inFlightItemId = null;
+            }
+            eState.active = false;
+            eState.blocked = false;
+          }
+          eState.smoothedFlowPerMin += (0 - eState.smoothedFlowPerMin) * emaAlpha;
+        } else if (targetBlocked && pulled <= 0.000001) {
+          eState.active = false;
+          eState.blocked = true;
+          eState.smoothedFlowPerMin += (0 - eState.smoothedFlowPerMin) * emaAlpha;
+        } else {
+          const flowMoved = delivered > 0.000001 ? delivered : pulled;
+          const instPerMin = (flowMoved / dtSec) * 60;
+          eState.smoothedFlowPerMin +=
+            (instPerMin - eState.smoothedFlowPerMin) * emaAlpha;
+          eState.active =
+            flowMoved > 0.000001 ||
+            (eState.inFlightAmount > 0.00001 && eState.leadProgress < 1 - 1e-6);
+          eState.blocked = false;
+        }
+
+        eState.sorterBottlenecked =
+          Number.isFinite(minSorterCapPerMin) &&
+          minSorterCapPerMin < beltCapPerMin - 0.1 &&
+          !eState.blocked &&
+          eState.smoothedFlowPerMin >= minSorterCapPerMin * 0.92;
+        continue;
+      }
+
+      // Direct / 0-segment transfer path (still strictly enforces Sorter & Belt rate caps)
       if (!itemId || available <= 0.00001) {
         eState.active = false;
         eState.blocked = false;
+        eState.leadProgress = 0;
+        eState.sorterBottlenecked = false;
         eState.smoothedFlowPerMin += (0 - eState.smoothedFlowPerMin) * emaAlpha;
         continue;
       }
@@ -3090,47 +3394,41 @@ export class FixedTimestepEngine {
       if (headroom <= 0.00001) {
         eState.active = false;
         eState.blocked = true;
+        eState.leadProgress = 1;
+        eState.sorterBottlenecked = false;
         eState.lastItemId = itemId;
         eState.smoothedFlowPerMin += (0 - eState.smoothedFlowPerMin) * emaAlpha;
         continue;
       }
 
+      const maxMove = Math.min(srcMaxMove, tgtMaxMove);
       const moved = Math.min(available, headroom, maxMove);
       if (moved > 0) {
-        let movedAvgSprayPoints = 0;
-        if (sourceUsesStorage) {
-          const res = takeFromStorage(srcState, itemId, moved);
-          movedAvgSprayPoints = res.avgSprayPoints;
-        } else {
-          const outSlot = srcState.outputs[srcHandle];
-          if (outSlot) {
-            const clearEmpty =
-              src.buildingId === 'splitter' ||
-              src.buildingId === 'belt_junction' ||
-              src.buildingId === 'underground_tunnel' ||
-              src.buildingId === 'spray_coater' ||
-              src.buildingId === 'automatic_piler';
-            const res = takeFromSlot(outSlot, moved, clearEmpty);
-            movedAvgSprayPoints = res.avgSprayPoints;
-          }
-        }
+        const res = takeFromSource(itemId, moved);
+        const actualMoved = res.taken;
+        const movedAvgSprayPoints = res.avgSprayPoints;
 
         this.depositToTarget(
           tgt,
           tgtState,
           tgtHandle,
           itemId,
-          moved,
+          actualMoved,
           movedAvgSprayPoints,
         );
 
-        const instPerMin = (moved / dtSec) * 60;
+        const instPerMin = (actualMoved / dtSec) * 60;
         eState.smoothedFlowPerMin +=
           (instPerMin - eState.smoothedFlowPerMin) * emaAlpha;
         eState.lastItemId = itemId;
         eState.sprayLevel = sprayPointsToTier(movedAvgSprayPoints);
         eState.active = true;
         eState.blocked = false;
+        eState.leadProgress = 1;
+        eState.sorterBottlenecked =
+          Number.isFinite(minSorterCapPerMin) &&
+          minSorterCapPerMin < beltCapPerMin - 0.1 &&
+          eState.smoothedFlowPerMin >= minSorterCapPerMin * 0.92;
       }
     }
 
@@ -3646,7 +3944,10 @@ export class FixedTimestepEngine {
       src.buildingId === 'interstellar_logistics_station' ||
       src.buildingId === 'orbital_collector' ||
       src.buildingId === 'miner_mk2' ||
-      src.stackCount >= 4
+      src.stackCount >= 4 ||
+      (!edge.isUnderground &&
+        edge.sorterTier === 4 &&
+        doesBuildingPortRequireSorter(src.buildingId, 'out'))
     ) {
       return maxBeltStack;
     }
@@ -5426,8 +5727,13 @@ export class FixedTimestepEngine {
       node.buildingId === 'fluid_tank'
     ) {
       const totalSlots = this.getStorageTotalSlots(node);
-      const usedSlots = calcInventoryUsedSlots(state.storage);
-      return Math.min(1, usedSlots / Math.max(1, totalSlots));
+      let fractionalSlots = 0;
+      for (const [id, qty] of Object.entries(state.storage)) {
+        if (typeof qty === 'number' && qty > 0.0001) {
+          fractionalSlots += qty / getItemStackSize(id as ItemId);
+        }
+      }
+      return Math.min(1, fractionalSlots / Math.max(1, totalSlots));
     }
     if (
       node.buildingId === 'planetary_logistics_station' ||
@@ -5766,8 +6072,28 @@ export class FixedTimestepEngine {
       const utilization = Math.min(1, flowPerMin / Math.max(1, capacityPerMin));
       const itemId = eState?.lastItemId ?? null;
       const itemTone = itemId ? ITEMS_BY_ID[itemId]?.tone ?? beltSpec.tone : beltSpec.tone;
-      const active = Boolean(this.speed > 0 && eState?.active && flowPerMin > 0.05);
+      const active = Boolean(
+        this.speed > 0 &&
+          eState?.active &&
+          (flowPerMin > 0.05 ||
+            (eState.inFlightAmount > 0.01 && eState.leadProgress < 1)),
+      );
       const sprayLevel = eState?.sprayLevel ?? 0;
+      const sorterTier = eState?.sorterTier ?? edge.sorterTier ?? edge.beltTier ?? 1;
+      const sorterCount = eState?.sorterCount ?? 0;
+      const sorterCapPerMin = eState?.sorterCapPerMin ?? null;
+      const sorterBottlenecked = Boolean(eState?.sorterBottlenecked);
+      const hasTransitModel =
+        (edge.billedSegments ?? 0) > 0 && !edge.isVeinCoupling;
+      const fillProgress = hasTransitModel
+        ? Number(Math.max(0, Math.min(1, eState?.leadProgress ?? 0)).toFixed(3))
+        : active || Boolean(eState?.blocked)
+          ? 1
+          : 0;
+      const inFlightAmount =
+        eState && eState.inFlightAmount > 0.05
+          ? Number(eState.inFlightAmount.toFixed(1))
+          : undefined;
 
       edgeMetrics[edge.id] = {
         edgeId: edge.id,
@@ -5783,6 +6109,12 @@ export class FixedTimestepEngine {
         itemTone,
         stackLayers,
         ...(sprayLevel > 0 ? { sprayLevel } : {}),
+        sorterTier,
+        sorterCount,
+        sorterCapPerMin,
+        ...(sorterBottlenecked ? { sorterBottlenecked: true } : {}),
+        fillProgress,
+        ...(inFlightAmount !== undefined ? { inFlightAmount } : {}),
       };
     }
 
@@ -6024,6 +6356,23 @@ export class FixedTimestepEngine {
       }
     }
 
+    const serializedEdges: Record<string, SerializedEdgeState> = {};
+    for (const [id, est] of this.edgeStates.entries()) {
+      if (
+        (est.inFlightItemId && est.inFlightAmount > 0.001) ||
+        est.leadProgress > 0.001
+      ) {
+        serializedEdges[id] = {
+          inFlightItemId: est.inFlightAmount > 0.001 ? est.inFlightItemId : null,
+          inFlightAmount: Number(est.inFlightAmount.toFixed(3)),
+          ...(est.inFlightSprayPoints > 0.001
+            ? { inFlightSprayPoints: Number(est.inFlightSprayPoints.toFixed(3)) }
+            : {}),
+          leadProgress: Number(est.leadProgress.toFixed(4)),
+        };
+      }
+    }
+
     return {
       tickCount: this.tickCount,
       simTimeSec: Number(this.simTimeSec.toFixed(4)),
@@ -6062,6 +6411,9 @@ export class FixedTimestepEngine {
       })),
       dysonLuminosityMultiplier: this.dysonLuminosityMultiplier,
       nodeStates: serializedNodes,
+      ...(Object.keys(serializedEdges).length > 0
+        ? { edgeStates: serializedEdges }
+        : {}),
     };
   }
 

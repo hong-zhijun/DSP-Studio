@@ -9,6 +9,7 @@ import { memo } from 'react';
 import { GameIcon } from '@/components/ui';
 import { BELT_SPECS } from '@/data/belts';
 import { ITEMS_BY_ID } from '@/data/items';
+import { SORTER_SPECS } from '@/data/sorters';
 import { cn } from '@/lib/cn';
 import { useEdgeRuntime } from '@/stores';
 import type { EngineeringEdgeData, ProliferatorTier, SemanticTone } from '@/types';
@@ -81,8 +82,14 @@ export const EngineeringEdge = memo(function EngineeringEdge({
   const stackLayers = runtime?.stackLayers ?? 1;
   const sprayLevel: ProliferatorTier = runtime?.sprayLevel ?? 0;
   const isBlocked = Boolean(runtime?.blocked);
+  const isSorterBottlenecked =
+    !isBlocked && !isVeinCoupling && Boolean(runtime?.sorterBottlenecked);
   const isOverloaded = !isBlocked && !isVeinCoupling && utilization > 0.92;
   const isActive = Boolean(runtime?.active);
+  const sorterCount = runtime?.sorterCount ?? data?.sorterCount ?? 0;
+  const sorterTier = runtime?.sorterTier ?? data?.sorterTier ?? beltTier;
+  const sorterSpec = SORTER_SPECS[sorterTier] ?? SORTER_SPECS[1];
+  const sorterCapPerMin = runtime?.sorterCapPerMin ?? null;
 
   const carriedItemId = runtime?.itemId ?? data?.itemId ?? null;
   const carriedItem = carriedItemId ? ITEMS_BY_ID[carriedItemId] : null;
@@ -123,15 +130,15 @@ export const EngineeringEdge = memo(function EngineeringEdge({
 
   const labelTone: SemanticTone = isBlocked
     ? 'red'
-    : isOverloaded
+    : isOverloaded || isSorterBottlenecked
       ? 'orange'
       : !isActive
         ? 'muted'
         : (runtime?.itemTone ?? beltSpec.tone);
 
-  // Keep canvas crisp: show label pill when selected, blocked, overloaded, or underground
+  // Keep canvas crisp: show label pill when selected, blocked, overloaded, sorter-bottlenecked, or underground
   const showLabel =
-    selected || isBlocked || isOverloaded || isUnderground;
+    selected || isBlocked || isOverloaded || isSorterBottlenecked || isUnderground;
 
   return (
     <>
@@ -173,17 +180,22 @@ export const EngineeringEdge = memo(function EngineeringEdge({
             ) : isVeinCoupling ? (
               <span>矿脉耦合</span>
             ) : (
-              <span>{beltSpec.code}</span>
+              <span>
+                {beltSpec.code}
+                {sorterCount > 0 ? `/${sorterSpec.code}` : ''}
+              </span>
             )}
             <span>·</span>
             <span>
               {isBlocked
                 ? 'BLOCKED'
-                : selected && !isVeinCoupling
-                  ? `${flowRate.toFixed(0)} / ${capacityPerMin.toFixed(0)} /m`
-                  : isOverloaded
-                    ? `FULL ${flowRate.toFixed(0)}/${capacityPerMin.toFixed(0)}/m`
-                    : `${flowRate.toFixed(0)}/m`}
+                : isSorterBottlenecked && sorterCapPerMin !== null
+                  ? `爪限 ${flowRate.toFixed(0)}/${sorterCapPerMin.toFixed(0)}/m`
+                  : selected && !isVeinCoupling
+                    ? `${flowRate.toFixed(0)} / ${capacityPerMin.toFixed(0)} /m`
+                    : isOverloaded
+                      ? `FULL ${flowRate.toFixed(0)}/${capacityPerMin.toFixed(0)}/m`
+                      : `${flowRate.toFixed(0)}/m`}
             </span>
             {!isVeinCoupling && stackLayers > 1 ? (
               <>

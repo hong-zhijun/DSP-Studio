@@ -75,9 +75,16 @@ import {
 import { getNodePorts } from '@/data/ports';
 import { RECIPES_BY_ID, getRecipesForBuilding } from '@/data/recipes';
 import {
+  SORTER_SPECS,
+  SORTER_TIER_LIST,
+  computeSorterTransitionDelta,
+  type SorterTier,
+} from '@/data/sorters';
+import {
   TECH_BY_ID,
   getInfiniteTechLevel,
   getMaxBeltTier,
+  getMaxSorterTier,
   getMaxStackCount,
   getRequiredTechForBuilding,
   getRequiredTechMatrices,
@@ -93,6 +100,7 @@ import {
   demolishEdgeWithRefund,
   demolishNodeWithRefund,
   handMineResource,
+  resolveEdgeSorterEndpoints,
   setNodeProliferatorMode,
   setSplitterInputPriority,
   tryChangeNodeStackCount,
@@ -101,6 +109,7 @@ import {
   trySetStorageBotCount,
   tryUpdateNodeConfig,
   tryUpgradeEdgeBeltTier,
+  tryUpgradeEdgeSorterTier,
   tryUpgradeNodeBuilding,
 } from '@/services/factoryActions';
 import {
@@ -3144,16 +3153,33 @@ function SelectedEdgeInspector({
   data: EngineeringEdgeData | undefined;
 }) {
   const runtime = useEdgeRuntime(edgeId);
+  const activeGraph = useGraphStore((s) => s.graphs[s.activeBoardId]);
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
+  const maxBeltStack = useRuntimeStore((s) => s.global.maxBeltStack);
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
 
   const currentTier: BeltTier = data?.beltTier ?? 1;
   const maxUnlockedTier = getMaxBeltTier(unlockedTechIds);
+  const maxUnlockedSorterTier = getMaxSorterTier(unlockedTechIds);
   const item = runtime?.itemId ? ITEMS_BY_ID[runtime.itemId] : null;
   const isVeinCoupling = data?.isVeinCoupling === true;
   const isUnderground = data?.isUnderground === true;
   const segments = Math.max(1, data?.billedSegments ?? 1);
   const currentSpec = BELT_SPECS[currentTier];
+
+  const edgeObj = activeGraph?.edges.find((e) => e.id === edgeId);
+  const sorterEndpoints = edgeObj
+    ? resolveEdgeSorterEndpoints(edgeObj, activeGraph?.nodes ?? [])
+    : { srcNeedsSorter: false, tgtNeedsSorter: false, count: 0 };
+  const sorterCount = runtime?.sorterCount ?? data?.sorterCount ?? sorterEndpoints.count;
+  const currentSorterTier: SorterTier =
+    runtime?.sorterTier ?? data?.sorterTier ?? currentTier;
+  const currentSorterSpec = SORTER_SPECS[currentSorterTier] ?? SORTER_SPECS[1];
+  const sorterCapPerMin = runtime?.sorterCapPerMin ?? null;
+  const isSorterBottlenecked = Boolean(runtime?.sorterBottlenecked);
+  const transitSecPerSeg =
+    currentTier === 3 ? 0.1 : currentTier === 2 ? 0.25 : 0.5;
+  const transitTotalSec = segments * transitSecPerSeg;
 
   return (
     <div className="space-y-2.5">
@@ -3209,8 +3235,54 @@ function SelectedEdgeInspector({
               ? `${(runtime?.flowRatePerMin ?? 0).toFixed(1)} /m`
               : `${(runtime?.flowRatePerMin ?? 0).toFixed(1)} / ${runtime?.capacityPerMin ?? currentSpec.ratePerMin} /m`
           }
-          tone={runtime?.blocked ? 'red' : 'teal'}
+          tone={
+            runtime?.blocked
+              ? 'red'
+              : isSorterBottlenecked
+                ? 'orange'
+                : 'teal'
+          }
         />
+        {!isVeinCoupling ? (
+          <>
+            <KvRow
+              label="端口分拣器"
+              value={
+                isUnderground || sorterCount <= 0 ? (
+                  <span className="text-fg-muted">直连槽口 (免爪)</span>
+                ) : (
+                  <span className="inline-flex items-center gap-1">
+                    <span>
+                      {currentSorterSpec.shortLabel} ×{sorterCount}
+                      {sorterCapPerMin !== null
+                        ? ` (上限 ${sorterCapPerMin}/m)`
+                        : ''}
+                    </span>
+                    {isSorterBottlenecked ? (
+                      <StateTag tone="orange">爪限瓶颈</StateTag>
+                    ) : null}
+                  </span>
+                )
+              }
+              tone={
+                isUnderground || sorterCount <= 0
+                  ? 'muted'
+                  : isSorterBottlenecked
+                    ? 'orange'
+                    : currentSorterSpec.tone
+              }
+            />
+            <KvRow
+              label="单程渡越 / 在途"
+              value={
+                runtime?.inFlightAmount !== undefined && runtime.inFlightAmount > 0
+                  ? `${transitTotalSec.toFixed(1)}s · 在途 ${runtime.inFlightAmount.toFixed(1)} 件`
+                  : `${transitTotalSec.toFixed(1)}s (${segments} 组)`
+              }
+              tone="muted"
+            />
+          </>
+        ) : null}
         {!isVeinCoupling && ((runtime?.stackLayers ?? 1) > 1 || (runtime?.sprayLevel ?? 0) > 0) ? (
           <div className="flex flex-wrap items-center gap-1 pt-0.5">
             {(runtime?.stackLayers ?? 1) > 1 ? (
@@ -3290,6 +3362,70 @@ function SelectedEdgeInspector({
                     <div className="flex w-full justify-between text-[9.5px] tabular-nums">
                       <span className="text-fg-muted">
                         {spendLabel ? '补差价' : '降级退料'}
+                      </span>
+                      <span className={spendLabel ? 'text-amber' : 'text-teal'}>
+                        {spendLabel ? `-${spendLabel}` : `+${refundLabel}`}
+                      </span>
+                    </div>
+                  ) : null}
+                </AppButton>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      {!isVeinCoupling && !isUnderground && sorterCount > 0 ? (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[10.5px] text-fg-muted">
+            <span>升级 / 切换端口分拣器</span>
+            <span className="tabular-nums">共 {sorterCount} 只端口爪</span>
+          </div>
+          <div className="space-y-1">
+            {SORTER_TIER_LIST.map((spec) => {
+              const unlocked = spec.tier <= maxUnlockedSorterTier;
+              const reqTech = TECH_BY_ID[spec.requiredTechId];
+              const isCurrent = currentSorterTier === spec.tier;
+              const { spend, refund } = computeSorterTransitionDelta(
+                currentSorterTier,
+                spec.tier,
+                sorterCount,
+              );
+              const spendLabel = formatCostCompact(spend);
+              const refundLabel =
+                data?.sorterPaidCost !== undefined
+                  ? formatCostCompact(refund)
+                  : '';
+              const effRate = spec.scalesWithStack
+                ? spec.ratePerMin * maxBeltStack
+                : spec.ratePerMin;
+
+              return (
+                <AppButton
+                  key={spec.tier}
+                  size="xs"
+                  active={isCurrent}
+                  disabled={isVisitor || !unlocked || isCurrent}
+                  onClick={() => tryUpgradeEdgeSorterTier(edgeId, spec.tier)}
+                  className="h-auto w-full flex-col items-stretch gap-0.5 py-1.5"
+                >
+                  <div className="flex w-full items-center justify-between gap-1">
+                    <span className="inline-flex items-center gap-1.5">
+                      <StateTag tone={unlocked ? spec.tone : 'muted'}>
+                        {spec.code}
+                      </StateTag>
+                      <span>{spec.shortLabel}</span>
+                    </span>
+                    <span className="text-[10px] text-fg-muted tabular-nums">
+                      {unlocked
+                        ? `${effRate}/m${spec.hasDistanceDecay ? ' (远口÷2/÷3)' : ' (免衰减)'}`
+                        : `需 ${reqTech.name}`}
+                    </span>
+                  </div>
+                  {unlocked && !isCurrent && (spendLabel || refundLabel) ? (
+                    <div className="flex w-full justify-between text-[9.5px] tabular-nums">
+                      <span className="text-fg-muted">
+                        {spendLabel ? `补差价 (${sorterCount} 只)` : '降级退料'}
                       </span>
                       <span className={spendLabel ? 'text-amber' : 'text-teal'}>
                         {spendLabel ? `-${spendLabel}` : `+${refundLabel}`}

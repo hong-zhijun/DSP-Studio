@@ -7,6 +7,7 @@ import type { BeltTier } from '@/data/belts';
 import type { BuildingId } from '@/data/buildings';
 import type { BuildingMaterialId, ItemId, MaterialPool } from '@/data/items';
 import type { RecipeId } from '@/data/recipes';
+import type { SorterTier } from '@/data/sorters';
 import type { TechId } from '@/data/techTree';
 import type {
   BlueprintModuleSpec,
@@ -80,6 +81,8 @@ export interface EngineEdgeDescriptor {
   target: string;
   targetHandle?: string | null;
   beltTier: BeltTier;
+  sorterTier?: SorterTier;
+  billedSegments?: number;
   isUnderground?: boolean;
   isVeinCoupling?: boolean;
 }
@@ -145,6 +148,12 @@ export interface EdgeRuntimeMetrics {
   itemTone: SemanticTone;
   stackLayers?: 1 | 2 | 4;
   sprayLevel?: ProliferatorTier;
+  sorterTier?: SorterTier;
+  sorterCount?: number;
+  sorterCapPerMin?: number | null;
+  sorterBottlenecked?: boolean;
+  fillProgress?: number;
+  inFlightAmount?: number;
 }
 
 export interface BoardPowerMetrics {
@@ -266,6 +275,13 @@ export interface SerializedNodeState {
   proliferatorTier?: ProliferatorTier;
 }
 
+export interface SerializedEdgeState {
+  inFlightItemId: ItemId | null;
+  inFlightAmount: number;
+  inFlightSprayPoints?: number;
+  leadProgress: number;
+}
+
 export interface EngineStateSnapshot {
   tickCount: number;
   simTimeSec: number;
@@ -287,6 +303,7 @@ export interface EngineStateSnapshot {
   dysonLayers?: DysonShellLayerConfig[];
   dysonLuminosityMultiplier?: number;
   nodeStates: Record<string, SerializedNodeState>;
+  edgeStates?: Record<string, SerializedEdgeState>;
 }
 
 export interface TechUnlockedNotice {

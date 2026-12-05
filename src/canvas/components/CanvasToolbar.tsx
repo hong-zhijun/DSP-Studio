@@ -27,12 +27,14 @@ import {
 } from '@/components/ui';
 import { BELT_SPECS, BELT_TIER_LIST, type BeltTier } from '@/data/belts';
 import { ITEMS_BY_ID, type ItemId } from '@/data/items';
-import { TECH_BY_ID, getMaxBeltTier } from '@/data/techTree';
+import { SORTER_SPECS, SORTER_TIER_LIST, type SorterTier } from '@/data/sorters';
+import { TECH_BY_ID, getMaxBeltTier, getMaxSorterTier } from '@/data/techTree';
 import { cn } from '@/lib/cn';
 import {
   computeBatchUpgradePreview,
   tryBatchUpgradeSelectedBelts,
   tryBatchUpgradeSelectedBuildings,
+  tryBatchUpgradeSelectedSorters,
   tryRedoGraphAction,
   tryUndoGraphAction,
 } from '@/services/factoryActions';
@@ -64,6 +66,8 @@ export function CanvasToolbar() {
   const setShowGrid = usePreferencesStore((s) => s.setShowGrid);
   const activeBeltTier = usePreferencesStore((s) => s.activeBeltTier);
   const setActiveBeltTier = usePreferencesStore((s) => s.setActiveBeltTier);
+  const activeSorterTier = usePreferencesStore((s) => s.activeSorterTier);
+  const setActiveSorterTier = usePreferencesStore((s) => s.setActiveSorterTier);
   const flightOverlayMode = usePreferencesStore((s) => s.flightOverlayMode);
   const cycleFlightOverlayMode = usePreferencesStore(
     (s) => s.cycleFlightOverlayMode,
@@ -74,6 +78,11 @@ export function CanvasToolbar() {
 
   const maxUnlockedTier = getMaxBeltTier(unlockedTechIds);
   const effectiveBeltTier = Math.min(activeBeltTier, maxUnlockedTier) as BeltTier;
+  const maxUnlockedSorterTier = getMaxSorterTier(unlockedTechIds);
+  const effectiveSorterTier = Math.min(
+    activeSorterTier,
+    maxUnlockedSorterTier,
+  ) as SorterTier;
 
   const activeBoardId = useGraphStore((s) => s.activeBoardId);
   const activeGraph = useGraphStore((s) => s.graphs[s.activeBoardId]);
@@ -222,6 +231,18 @@ export function CanvasToolbar() {
     setActiveBeltTier(tier);
   };
 
+  const handleSelectSorterTier = (tier: SorterTier) => {
+    if (tier > maxUnlockedSorterTier) {
+      const spec = SORTER_SPECS[tier];
+      const reqTech = TECH_BY_ID[spec.requiredTechId];
+      toast.warning(`尚未解锁 ${spec.name}`, {
+        description: `请先在科技树研究：${reqTech.name}`,
+      });
+      return;
+    }
+    setActiveSorterTier(tier);
+  };
+
   /* 暂时注释掉页面上封装子模块按钮触发方法
   const handleOpenPack = () => {
     setPackInitialTab(selectedNodeIds.length >= 2 ? 'pack' : 'share');
@@ -325,6 +346,73 @@ export function CanvasToolbar() {
               </StateTag>
             </AppTooltip>
           ) : null}
+        </div>
+
+        {/* Active Sorter (Claw) Tier Selector (爪I / 爪II / 爪III / 爪IV) */}
+        <div className="flex items-center gap-0.5 rounded-[3px] border border-subtle bg-base p-0.5">
+          {SORTER_TIER_LIST.map((spec) => {
+            const unlocked = spec.tier <= maxUnlockedSorterTier;
+            const selected = unlocked && effectiveSorterTier === spec.tier;
+            const reqTech = TECH_BY_ID[spec.requiredTechId];
+            const effRate = spec.scalesWithStack
+              ? spec.ratePerMin * maxBeltStack
+              : spec.ratePerMin;
+            return (
+              <AppTooltip
+                key={spec.tier}
+                side="top"
+                content={
+                  <div className="space-y-1 text-[11px] tabular-nums">
+                    <div className="font-bold text-fg-primary">
+                      {spec.name} · {effRate}/m ({(effRate / 60).toFixed(1)}/s)
+                    </div>
+                    <div className="text-fg-secondary">
+                      {spec.hasDistanceDecay
+                        ? `多输入远带衰减：#1 口 ${spec.ratePerMin}/m · #2 口 ${spec.ratePerMin / 2}/m · #3+ 口 ${spec.ratePerMin / 3}/m`
+                        : spec.scalesWithStack
+                          ? `免远带衰减 · 自动集装出仓 ×${maxBeltStack}（最高 7200/m）`
+                          : '货叠补偿免远带衰减 · 全输入口满速 360/m'}
+                    </div>
+                    <div className="text-fg-secondary">
+                      单只造价：{formatUnitCost(spec.unitBuildCost)}
+                    </div>
+                    {!unlocked ? (
+                      <div className="font-semibold text-amber">
+                        需先解锁科技：{reqTech.name}
+                      </div>
+                    ) : (
+                      <div className="text-fg-muted">
+                        新建连线时，需爪子的机器/储物仓端口将默认挂载此分拣器
+                      </div>
+                    )}
+                  </div>
+                }
+              >
+                <AppButton
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => handleSelectSorterTier(spec.tier)}
+                  className={cn(
+                    'h-auto rounded-[2px] px-1.5 py-0.5 text-[10.5px] font-bold leading-none tabular-nums',
+                    selected
+                      ? spec.tier === 4
+                        ? 'border-quantum bg-quantum-soft text-quantum hover:bg-quantum-soft'
+                        : spec.tier === 3
+                          ? 'border-sky bg-sky-soft text-sky hover:bg-sky-soft'
+                          : spec.tier === 2
+                            ? 'border-teal bg-teal-soft text-teal hover:bg-teal-soft'
+                            : 'border-amber bg-amber-soft text-amber hover:bg-amber-soft'
+                      : unlocked
+                        ? 'border-transparent text-fg-secondary hover:border-subtle hover:bg-hover hover:text-fg-primary'
+                        : 'border-transparent text-fg-muted opacity-55 hover:opacity-80',
+                  )}
+                >
+                  <span>{spec.code}</span>
+                  {!unlocked ? <Lock className="h-2.5 w-2.5" /> : null}
+                </AppButton>
+              </AppTooltip>
+            );
+          })}
         </div>
 
         <div className="mx-0.5 h-4 w-px bg-subtle" />
@@ -626,7 +714,9 @@ export function CanvasToolbar() {
         */}
 
         {!isVisitor &&
-        (batchPreview.beltCount > 0 || batchPreview.buildingCount > 0) ? (
+        (batchPreview.beltCount > 0 ||
+          batchPreview.sorterEdgeCount > 0 ||
+          batchPreview.buildingCount > 0) ? (
           <>
             <div className="mx-0.5 h-4 w-px bg-subtle" />
 
@@ -661,6 +751,36 @@ export function CanvasToolbar() {
                   className="gap-1 tabular-nums"
                 >
                   <span>[⬆ 升带 · {batchPreview.beltCount}]</span>
+                </AppButton>
+              </AppTooltip>
+            ) : null}
+
+            {batchPreview.sorterEdgeCount > 0 ? (
+              <AppTooltip
+                side="top"
+                content={
+                  <div className="space-y-1 text-[11px] tabular-nums">
+                    <div className="font-bold text-fg-primary">
+                      一键升爪 · {batchPreview.sorterUnitCount} 只 ({batchPreview.sorterEdgeCount} 条线) →{' '}
+                      {SORTER_SPECS[batchPreview.sorterTargetTier].shortLabel}
+                    </div>
+                    {Object.keys(batchPreview.sorterSpend).length > 0 ? (
+                      <div className="text-amber">
+                        预计补扣：{formatUnitCost(batchPreview.sorterSpend)}
+                      </div>
+                    ) : (
+                      <div className="text-teal">无需额外材料</div>
+                    )}
+                  </div>
+                }
+              >
+                <AppButton
+                  size="xs"
+                  variant="primary"
+                  onClick={() => tryBatchUpgradeSelectedSorters()}
+                  className="gap-1 tabular-nums"
+                >
+                  <span>[⬆ 升爪 · {batchPreview.sorterUnitCount}]</span>
                 </AppButton>
               </AppTooltip>
             ) : null}

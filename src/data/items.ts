@@ -111,7 +111,7 @@ export interface ItemDef {
 }
 
 export const BACKPACK_SLOT_LIMIT = 20;
-export const STORAGE_SLOTS_PER_STACK = 20;
+export const STORAGE_SLOTS_PER_STACK = 30;
 export const STORAGE_MK2_SLOTS_PER_STACK = 60;
 export const FLUID_TANK_SLOTS_PER_STACK = 50;
 
@@ -1039,6 +1039,7 @@ export function isBuildingMaterial(itemId: ItemId): itemId is BuildingMaterialId
  */
 export const EXTRA_CONSTRUCTION_MATERIAL_IDS: readonly ItemId[] = [
   'glass',
+  'electric_motor',
   'electromagnetic_turbine',
   'graphene',
   'carbon_nanotube',

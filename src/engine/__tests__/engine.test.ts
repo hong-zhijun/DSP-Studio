@@ -33,6 +33,10 @@ import {
 import { getNodePorts, validateConnection } from '@/data/ports';
 import { RECIPES_BY_ID, RECIPES_LIST, getFacilityForBuilding } from '@/data/recipes';
 import {
+  SORTER_SPECS,
+  getEffectivePortSorterRatePerMin,
+} from '@/data/sorters';
+import {
   BLUE_GIANT_BOARD_ID,
   CRYO_BOARD_ID,
   DESERT_BOARD_ID,
@@ -58,6 +62,7 @@ import {
   getLogisticsCarrierMultiplier,
   getMaxBeltStack,
   getMaxBeltTier,
+  getMaxSorterTier,
   getMaxUnlockedPlanetSlot,
   getMiningBonusMultiplier,
   getRayTransmissionEfficiency,
@@ -224,7 +229,7 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     expect(telemetry.edges['e-asm-pod'].itemId).toBe('gear');
   });
 
-  it('fills 2000-unit storage_mk1 steadily at vanilla 180/min (6 veins) without auto-draining by default', () => {
+  it('fills 3000-unit storage_mk1 at Mk.I Sorter 90/min pace (~33.3 min full) and relieves to 180/min with Mk.II Sorter', () => {
     const storageGraph: EngineGraphSnapshot = {
       activeBoardId: 'b1',
       nodes: [
@@ -235,29 +240,44 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
       ],
       edges: [
         { id: 'e1', boardId: 'b1', source: 'v-fe', sourceHandle: 'out-0', target: 'miner', targetHandle: 'in-0', beltTier: 1, isVeinCoupling: true },
-        { id: 'e2', boardId: 'b1', source: 'miner', sourceHandle: 'out-0', target: 'str', targetHandle: 'in-0', beltTier: 1 },
+        { id: 'e2', boardId: 'b1', source: 'miner', sourceHandle: 'out-0', target: 'str', targetHandle: 'in-0', beltTier: 1, sorterTier: 1 },
       ],
     };
 
     const engine = new FixedTimestepEngine({ tickRateHz: 60 });
     engine.initFromSnapshot(storageGraph, undefined, 1);
 
-    // Run 60 seconds (3600 ticks): 180/min miner deposits ~180 iron_ore into 20-slot storage (2 slots used)
+    // Run 60 seconds (3600 ticks): Mk.I Yellow Claw caps storage intake at 90/min (~90 iron_ore out of 3000 capacity)
     for (let i = 0; i < 3600; i++) {
       engine.stepOnce(1 / 60);
     }
 
     const telemetry = engine.getTelemetrySnapshot();
     const storedOre = telemetry.nodes.str.storageSummary?.find((s) => s.itemId === 'iron_ore')?.amount ?? 0;
-    expect(telemetry.nodes.miner.status).toBe('RUN');
-    expect(telemetry.nodes.miner.throughputPerMin).toBeGreaterThan(170);
-    expect(telemetry.nodes.miner.throughputPerMin).toBeLessThan(190);
+    expect(telemetry.edges.e2.sorterCapPerMin).toBe(90);
+    expect(telemetry.edges.e2.sorterBottlenecked).toBe(true);
     expect(telemetry.nodes.str.status).toBe('RUN');
-    expect(storedOre).toBeGreaterThan(170);
-    expect(storedOre).toBeLessThan(190);
-    expect(telemetry.nodes.str.storageUsedSlots).toBe(2);
-    expect(telemetry.nodes.str.storageSlotLimit).toBe(20);
-    expect(telemetry.nodes.str.bufferRatio).toBeCloseTo(0.1, 2);
+    expect(storedOre).toBeGreaterThan(85);
+    expect(storedOre).toBeLessThan(95);
+    expect(telemetry.nodes.str.storageUsedSlots).toBe(1);
+    expect(telemetry.nodes.str.storageSlotLimit).toBe(30);
+    // Smooth fractional bufferRatio: 90 / 3000 = 0.03 (no premature slot-jump!)
+    expect(telemetry.nodes.str.bufferRatio).toBeCloseTo(0.03, 2);
+
+    // Upgrade storage claw to Mk.II Green Claw (180/min) -> relieves bottleneck to full 180/min miner rate
+    engine.patchGraph(
+      'b1',
+      storageGraph.nodes,
+      storageGraph.edges.map((e) => (e.id === 'e2' ? { ...e, sorterTier: 2 } : e)),
+    );
+    for (let i = 0; i < 1800; i++) {
+      engine.stepOnce(1 / 60);
+    }
+    const upgradedTel = engine.getTelemetrySnapshot();
+    expect(upgradedTel.edges.e2.flowRatePerMin).toBeGreaterThan(170);
+    expect(upgradedTel.edges.e2.flowRatePerMin).toBeLessThan(190);
+    expect(upgradedTel.nodes.miner.throughputPerMin).toBeGreaterThan(170);
+    expect(upgradedTel.nodes.miner.throughputPerMin).toBeLessThan(190);
   });
 
   it('triggers dual-output backpressure BLOCKED on oil_refinery and resolves deadlock via priority splitter + thermal plant', () => {
@@ -607,8 +627,8 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
     expect(initial.global.backpackSlotLimit).toBe(BACKPACK_SLOT_LIMIT);
     expect(BACKPACK_SLOT_LIMIT).toBe(20);
     expect(initial.nodes.str.storageUsedSlots).toBe(2);
-    expect(initial.nodes.str.storageSlotLimit).toBe(20);
-    expect(initial.nodes.str.storageAutoLimitSlots).toBe(5); // 25% of 20 slots
+    expect(initial.nodes.str.storageSlotLimit).toBe(30);
+    expect(initial.nodes.str.storageAutoLimitSlots).toBe(8); // ceil(25% of 30 slots)
 
     // Withdraw 20 iron_ingot from storage_mk1 into Backpack (merges into existing iron_ingot stack -> still 6 slots!)
     expect(engine.transferStorageToBackpack('str', 'iron_ingot', 20)).toBe(20);
@@ -698,7 +718,7 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
         { id: 'b2', boardId: 'b1', source: 'm2', sourceHandle: 'out-0', target: 'sp1', targetHandle: 'in-1', beltTier: 2 },
         { id: 'b3', boardId: 'b1', source: 'sp1', sourceHandle: 'out-0', target: 'sp2', targetHandle: 'in-0', beltTier: 2 },
         { id: 'b4', boardId: 'b1', source: 'm3', sourceHandle: 'out-0', target: 'sp2', targetHandle: 'in-1', beltTier: 2 },
-        { id: 'trunk', boardId: 'b1', source: 'sp2', sourceHandle: 'out-0', target: 'str', targetHandle: 'in-0', beltTier: 1 },
+        { id: 'trunk', boardId: 'b1', source: 'sp2', sourceHandle: 'out-0', target: 'str', targetHandle: 'in-0', beltTier: 1, sorterTier: 4 },
       ],
     };
 
@@ -760,7 +780,7 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
         { id: 'e0', boardId: 'b1', source: 'v', sourceHandle: 'out-0', target: 'm', targetHandle: 'in-0', beltTier: 1, isVeinCoupling: true },
         { id: 'e1', boardId: 'b1', source: 'm', sourceHandle: 'out-0', target: 'tin', targetHandle: 'in-0', beltTier: 1 },
         { id: 'e-ug', boardId: 'b1', source: 'tin', sourceHandle: 'ug-out', target: 'tout', targetHandle: 'ug-in', beltTier: 1, isUnderground: true },
-        { id: 'e2', boardId: 'b1', source: 'tout', sourceHandle: 'out-0', target: 'str', targetHandle: 'in-0', beltTier: 1 },
+        { id: 'e2', boardId: 'b1', source: 'tout', sourceHandle: 'out-0', target: 'str', targetHandle: 'in-0', beltTier: 1, sorterTier: 2 },
       ],
     };
 
@@ -793,7 +813,7 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
         { id: 'v2', boardId: 'b1', source: 'v', sourceHandle: 'out-1', target: 'm2', targetHandle: 'in-0', beltTier: 1, isVeinCoupling: true },
         { id: 'e-main', boardId: 'b1', source: 'm1', sourceHandle: 'out-0', target: 'jnc', targetHandle: 'in-0', beltTier: 1 },
         { id: 'e-side', boardId: 'b1', source: 'm2', sourceHandle: 'out-0', target: 'jnc', targetHandle: 'in-1', beltTier: 1 },
-        { id: 'e-out', boardId: 'b1', source: 'jnc', sourceHandle: 'out-0', target: 'str', targetHandle: 'in-0', beltTier: 1 },
+        { id: 'e-out', boardId: 'b1', source: 'jnc', sourceHandle: 'out-0', target: 'str', targetHandle: 'in-0', beltTier: 1, sorterTier: 3 },
       ],
     };
 
@@ -1211,9 +1231,9 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
       ],
       edges: [
         { id: 'e1', boardId: STARTER_BOARD_ID, source: 'v1', sourceHandle: 'out-0', target: 'm1', targetHandle: 'in-0', beltTier: 1, isVeinCoupling: true },
-        { id: 'e1-out', boardId: STARTER_BOARD_ID, source: 'm1', sourceHandle: 'out-0', target: 'str1', targetHandle: 'in-0', beltTier: 1 },
+        { id: 'e1-out', boardId: STARTER_BOARD_ID, source: 'm1', sourceHandle: 'out-0', target: 'str1', targetHandle: 'in-0', beltTier: 1, sorterTier: 3 },
         { id: 'e2', boardId: DESERT_BOARD_ID, source: 'v2', sourceHandle: 'out-0', target: 'm2', targetHandle: 'in-0', beltTier: 1, isVeinCoupling: true },
-        { id: 'e2-out', boardId: DESERT_BOARD_ID, source: 'm2', sourceHandle: 'out-0', target: 'str2', targetHandle: 'in-0', beltTier: 1 },
+        { id: 'e2-out', boardId: DESERT_BOARD_ID, source: 'm2', sourceHandle: 'out-0', target: 'str2', targetHandle: 'in-0', beltTier: 1, sorterTier: 3 },
       ],
     };
 
@@ -1603,7 +1623,7 @@ describe('FixedTimestepEngine (DSP-Studio V3 Endgame & Upgrade Chains)', () => {
     expect(STORAGE_MK2_SLOTS_PER_STACK).toBe(60);
     expect(getStorageSlotsPerStack('storage_mk2')).toBe(60);
     expect(getStorageSlotsPerStack('fluid_tank')).toBe(50);
-    expect(getStorageSlotsPerStack('storage_mk1')).toBe(20);
+    expect(getStorageSlotsPerStack('storage_mk1')).toBe(30);
     expect(TECH_BY_ID.steel_thruster.unlockBuildings).toContain('storage_mk2');
 
     const ports = getNodePorts({
@@ -1652,9 +1672,9 @@ describe('FixedTimestepEngine (DSP-Studio V3 Endgame & Upgrade Chains)', () => {
         },
       ],
       edges: [
-        { id: 'e-fe', boardId: 'b1', source: 'st2', sourceHandle: 'out-0', target: 'dst-fe', targetHandle: 'in-0', beltTier: 1 },
-        { id: 'e-cu', boardId: 'b1', source: 'st2', sourceHandle: 'out-1', target: 'dst-cu', targetHandle: 'in-0', beltTier: 1 },
-        { id: 'e-sync', boardId: 'b1', source: 'src-tgl', sourceHandle: 'out-0', target: 'st2-sync', targetHandle: 'in-0', beltTier: 1 },
+        { id: 'e-fe', boardId: 'b1', source: 'st2', sourceHandle: 'out-0', target: 'dst-fe', targetHandle: 'in-0', beltTier: 1, sorterTier: 3 },
+        { id: 'e-cu', boardId: 'b1', source: 'st2', sourceHandle: 'out-1', target: 'dst-cu', targetHandle: 'in-0', beltTier: 1, sorterTier: 3 },
+        { id: 'e-sync', boardId: 'b1', source: 'src-tgl', sourceHandle: 'out-0', target: 'st2-sync', targetHandle: 'in-0', beltTier: 1, sorterTier: 3 },
       ],
     };
 
@@ -3015,6 +3035,17 @@ describe('Audit Hardening (Tech Tree DAG Closure & Engine Edge Cases)', () => {
       }
     }
 
+    for (const tier of [1, 2, 3, 4] as const) {
+      for (const [itemId, qty] of Object.entries(SORTER_SPECS[tier].unitBuildCost)) {
+        if (typeof qty === 'number' && qty > 0) {
+          expect(
+            isConstructionMaterial(itemId as ItemId),
+            `Sorter Mk.${tier} cost item ${itemId} must satisfy isConstructionMaterial`,
+          ).toBe(true);
+        }
+      }
+    }
+
     const graph: EngineGraphSnapshot = {
       activeBoardId: 'b1',
       nodes: [
@@ -3023,7 +3054,7 @@ describe('Audit Hardening (Tech Tree DAG Closure & Engine Edge Cases)', () => {
         { id: 'dst', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1, storageSyncMaterials: true, botCount: 6 },
       ],
       edges: [
-        { id: 'e1', boardId: 'b1', source: 'src', sourceHandle: 'out-0', target: 'dst', targetHandle: 'in-0', beltTier: 1 },
+        { id: 'e1', boardId: 'b1', source: 'src', sourceHandle: 'out-0', target: 'dst', targetHandle: 'in-0', beltTier: 1, sorterTier: 3 },
       ],
     };
     const engine = new FixedTimestepEngine({ tickRateHz: 60 });
@@ -3218,7 +3249,7 @@ describe('Audit Hardening (Tech Tree DAG Closure & Engine Edge Cases)', () => {
       makeEngineState({
         nodeStates: {
           src: { inputs: {}, outputs: {}, storage: { iron_ore: 50 } },
-          dst: { inputs: {}, outputs: {}, storage: { iron_ore: 2000 } },
+          dst: { inputs: {}, outputs: {}, storage: { iron_ore: 3000 } },
         },
       }),
       1,
@@ -3278,7 +3309,7 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
         { id: 'dst', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
       ],
       edges: [
-        { id: 'e-out', boardId: 'b1', source: 'coater', sourceHandle: 'out-0', target: 'dst', targetHandle: 'in-0', beltTier: 3 },
+        { id: 'e-out', boardId: 'b1', source: 'coater', sourceHandle: 'out-0', target: 'dst', targetHandle: 'in-0', beltTier: 3, sorterTier: 4 },
       ],
     };
     const coaterEngine = new FixedTimestepEngine({ tickRateHz: 60 });
@@ -3449,9 +3480,9 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
         { id: 'dst', boardId: 'b1', buildingId: 'storage_mk2', enabled: true, stackCount: 4 },
       ],
       edges: [
-        { id: 'e-in0', boardId: 'b1', source: 'src1', sourceHandle: 'out-0', target: 'piler', targetHandle: 'in-0', beltTier: 3 },
-        { id: 'e-in1', boardId: 'b1', source: 'src2', sourceHandle: 'out-0', target: 'piler', targetHandle: 'in-1', beltTier: 3 },
-        { id: 'e-out', boardId: 'b1', source: 'piler', sourceHandle: 'out-0', target: 'dst', targetHandle: 'in-0', beltTier: 3 },
+        { id: 'e-in0', boardId: 'b1', source: 'src1', sourceHandle: 'out-0', target: 'piler', targetHandle: 'in-0', beltTier: 3, sorterTier: 4 },
+        { id: 'e-in1', boardId: 'b1', source: 'src2', sourceHandle: 'out-0', target: 'piler', targetHandle: 'in-1', beltTier: 3, sorterTier: 4 },
+        { id: 'e-out', boardId: 'b1', source: 'piler', sourceHandle: 'out-0', target: 'dst', targetHandle: 'in-0', beltTier: 3, sorterTier: 4 },
       ],
     };
 
@@ -3902,5 +3933,121 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
     const rTel = restored.getTelemetrySnapshot();
     expect(rTel.global.infiniteTechLevels.inf_vein_utilization).toBe(1);
     expect(rTel.global.totalUniverseMatrixUploaded).toBeGreaterThanOrEqual(5);
+  });
+
+  it('enforces 4-tier Sorter distance decay (÷1/÷2/÷3), direct-belt exemptions, physical belt transit delay, snapshot persistence, and in-flight cargo refund', () => {
+    // 1. Tech unlock progression for Sorters
+    expect(getMaxSorterTier(['basic_industry'])).toBe(1);
+    expect(getMaxSorterTier(['basic_industry', 'vertical_logistics_1'])).toBe(2);
+    expect(getMaxSorterTier(['basic_industry', 'hyper_logistics_2'])).toBe(3);
+    expect(getMaxSorterTier(['basic_industry', 'proliferator_tech_2'])).toBe(4);
+
+    // 2. Port distance decay math & direct-belt exemptions
+    expect(getEffectivePortSorterRatePerMin(1, 'assembler_mk1', 'in', 'in-0')).toBe(90);
+    expect(getEffectivePortSorterRatePerMin(1, 'assembler_mk1', 'in', 'in-1')).toBe(45);
+    expect(getEffectivePortSorterRatePerMin(1, 'assembler_mk1', 'in', 'in-2')).toBe(30);
+    expect(getEffectivePortSorterRatePerMin(2, 'assembler_mk2', 'in', 'in-0')).toBe(180);
+    expect(getEffectivePortSorterRatePerMin(2, 'assembler_mk2', 'in', 'in-1')).toBe(90);
+    expect(getEffectivePortSorterRatePerMin(2, 'assembler_mk2', 'in', 'in-2')).toBe(60);
+    // Mk.III & Mk.IV ignore multi-input distance decay
+    expect(getEffectivePortSorterRatePerMin(3, 'assembler_mk3', 'in', 'in-2')).toBe(360);
+    expect(getEffectivePortSorterRatePerMin(4, 'assembler_mk3', 'in', 'in-2', undefined, 4)).toBe(7200);
+    // Research mode labs do not decay far matrix channels
+    expect(getEffectivePortSorterRatePerMin(1, 'matrix_lab', 'in', 'in-5', 'research')).toBe(90);
+    // Direct-belt buildings never require sorters
+    expect(getEffectivePortSorterRatePerMin(1, 'miner_mk1', 'out', 'out-0')).toBe(Number.POSITIVE_INFINITY);
+    expect(getEffectivePortSorterRatePerMin(1, 'splitter', 'in', 'in-0')).toBe(Number.POSITIVE_INFINITY);
+    expect(getEffectivePortSorterRatePerMin(1, 'planetary_logistics_station', 'out', 'out-0')).toBe(Number.POSITIVE_INFINITY);
+    expect(getEffectivePortSorterRatePerMin(1, 'fluid_tank', 'in', 'in-0')).toBe(Number.POSITIVE_INFINITY);
+
+    // 3. Live 3-input distance decay on craft_super_magnetic_ring (in-2 energetic_graphite capped at 30/m on Mk.I)
+    const decayGraph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        { id: 'star', boardId: 'b1', buildingId: 'artificial_star', enabled: true, stackCount: 1 },
+        { id: 'pls', boardId: 'b1', buildingId: 'planetary_logistics_station', enabled: true, stackCount: 1, portOutFilters: { 'out-0': 'electromagnetic_turbine', 'out-1': 'magnet', 'out-2': 'energetic_graphite' } },
+        { id: 'asm', boardId: 'b1', buildingId: 'assembler_mk3', enabled: true, stackCount: 6, recipeId: 'craft_super_magnetic_ring' },
+      ],
+      edges: [
+        { id: 'e0', boardId: 'b1', source: 'pls', sourceHandle: 'out-0', target: 'asm', targetHandle: 'in-0', beltTier: 3, sorterTier: 3 },
+        { id: 'e1', boardId: 'b1', source: 'pls', sourceHandle: 'out-1', target: 'asm', targetHandle: 'in-1', beltTier: 3, sorterTier: 3 },
+        { id: 'e2', boardId: 'b1', source: 'pls', sourceHandle: 'out-2', target: 'asm', targetHandle: 'in-2', beltTier: 3, sorterTier: 1 },
+      ],
+    };
+    const decayEng = new FixedTimestepEngine({ tickRateHz: 60 });
+    decayEng.initFromSnapshot(
+      decayGraph,
+      makeEngineState({
+        unlockedTechIds: allNonInfiniteTechs,
+        nodeStates: {
+          star: { inputs: { 'in-0': { itemId: 'antimatter_fuel_rod', amount: 10 } }, outputs: {} },
+          pls: {
+            inputs: {},
+            outputs: {},
+            storage: { electromagnetic_turbine: 1000, magnet: 1000, energetic_graphite: 1000 },
+          },
+        },
+      }),
+      1,
+    );
+    for (let i = 0; i < 600; i++) decayEng.stepOnce(1 / 60);
+    const dTel1 = decayEng.getTelemetrySnapshot();
+    expect(dTel1.edges.e2.sorterCapPerMin).toBe(30);
+    expect(dTel1.edges.e2.flowRatePerMin).toBeCloseTo(30, 0);
+    expect(dTel1.edges.e2.sorterBottlenecked).toBe(true);
+
+    // 4. Physical Belt Transit Delay (8 segments on Mk.I belt = 4.0s transit time) + Snapshot Round-Trip + In-Flight Refund
+    const transitGraph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        { id: 'v', boardId: 'b1', buildingId: 'ore_vein', enabled: true, stackCount: 1, veinResource: 'iron_ore', veinPorts: 1 },
+        { id: 'm', boardId: 'b1', buildingId: 'miner_mk1', enabled: true, stackCount: 1 },
+        { id: 'w', boardId: 'b1', buildingId: 'wind_turbine', enabled: true, stackCount: 1 },
+        { id: 'w2', boardId: 'b1', buildingId: 'wind_turbine', enabled: true, stackCount: 1 },
+        { id: 'dst', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+      ],
+      edges: [
+        { id: 'ev', boardId: 'b1', source: 'v', sourceHandle: 'out-0', target: 'm', targetHandle: 'in-0', beltTier: 1, isVeinCoupling: true },
+        { id: 'eb', boardId: 'b1', source: 'm', sourceHandle: 'out-0', target: 'dst', targetHandle: 'in-0', beltTier: 1, sorterTier: 2, billedSegments: 8 },
+      ],
+    };
+    const transitEng = new FixedTimestepEngine({ tickRateHz: 60 });
+    transitEng.initFromSnapshot(transitGraph, undefined, 1);
+
+    // Step 2.0s (120 ticks < 4.0s transit time): cargo is halfway down belt, 0 delivered to dst!
+    for (let i = 0; i < 120; i++) transitEng.stepOnce(1 / 60);
+    const midTransit = transitEng.getTelemetrySnapshot();
+    expect(midTransit.edges.eb.fillProgress).toBeGreaterThan(0.45);
+    expect(midTransit.edges.eb.fillProgress).toBeLessThan(0.55);
+    expect(midTransit.edges.eb.inFlightAmount).toBeGreaterThan(5);
+    expect(midTransit.nodes.dst.storageSummary ?? []).toHaveLength(0);
+
+    // Export & restore mid-transit snapshot -> preserves leadProgress & inFlightAmount
+    const midSaved = transitEng.exportStateSnapshot(5000);
+    expect(midSaved.edgeStates?.eb).toBeDefined();
+    const transitRestored = new FixedTimestepEngine({ tickRateHz: 60 });
+    transitRestored.initFromSnapshot(transitGraph, midSaved, 1);
+
+    // Step another 3.0s (180 ticks -> total 5.0s > 4.0s): leading front arrives at dst!
+    for (let i = 0; i < 180; i++) transitRestored.stepOnce(1 / 60);
+    const arrivedTel = transitRestored.getTelemetrySnapshot();
+    expect(arrivedTel.edges.eb.fillProgress).toBe(1);
+    const arrivedOre = arrivedTel.nodes.dst.storageSummary?.find((s) => s.itemId === 'iron_ore')?.amount ?? 0;
+    expect(arrivedOre).toBeGreaterThan(2.5);
+
+    // Demolish belt with refundRemovedNodes = true -> in-flight ore on belt refunded to backpack!
+    const inFlightBeforeRemove = Math.floor(arrivedTel.edges.eb.inFlightAmount ?? 0);
+    const oreInBackpackBefore = transitRestored.getBackpackTotals().iron_ore ?? 0;
+    expect(inFlightBeforeRemove).toBeGreaterThanOrEqual(2);
+    transitRestored.patchGraph(
+      'b1',
+      transitGraph.nodes,
+      transitGraph.edges.filter((e) => e.id !== 'eb'),
+      undefined,
+      true,
+    );
+    expect(transitRestored.getBackpackTotals().iron_ore ?? 0).toBe(
+      oreInBackpackBefore + inFlightBeforeRemove,
+    );
   });
 });

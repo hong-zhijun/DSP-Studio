@@ -426,7 +426,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'vertical',
     accent: 'blue',
     buildCost: { iron_ingot: 4, stone_brick: 4 },
-    description: '1 进 1 出基础仓储（20 格/层，支持垂直堆叠与锁格限流），右键可将存货取出到背包或存入背包物料。',
+    description: '1 进 1 出基础仓储（30 格/层，经分拣器出入仓，支持垂直堆叠与锁格限流），右键可将存货取出到背包或存入背包物料。',
   },
   {
     id: 'storage_mk2',

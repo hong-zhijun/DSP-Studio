@@ -29,6 +29,13 @@ import {
   validateConnection,
 } from '@/data/ports';
 import { RECIPES_BY_ID, type RecipeId } from '@/data/recipes';
+import {
+  SORTER_SPECS,
+  computeSorterBuildCost,
+  computeSorterTransitionDelta,
+  countEdgeSorters,
+  type SorterTier,
+} from '@/data/sorters';
 import { BLUE_GIANT_BOARD_ID, GAS_GIANT_BOARD_ID } from '@/data/starterPlanet';
 import {
   MAX_RESEARCH_QUEUE,
@@ -37,6 +44,7 @@ import {
   buildEnqueuedResearchQueue,
   canResearchTech,
   getMaxBeltTier,
+  getMaxSorterTier,
   getMaxStackCount,
   getRequiredTechForBuilding,
   getRequiredTechForRecipe,
@@ -287,26 +295,58 @@ export function tryConnectBelt(connection: Connection): boolean {
   const preferredTier = usePreferencesStore.getState().activeBeltTier;
   const beltTier = Math.min(preferredTier, maxUnlockedTier) as BeltTier;
 
+  const maxUnlockedSorterTier = getMaxSorterTier(runtimeGlobal.unlockedTechIds);
+  const preferredSorterTier = usePreferencesStore.getState().activeSorterTier;
+  const sorterTier = Math.min(
+    preferredSorterTier,
+    maxUnlockedSorterTier,
+  ) as SorterTier;
+
+  const isUnderground =
+    connection.sourceHandle === 'ug-out' && connection.targetHandle === 'ug-in';
+  const sorterEndpoints = countEdgeSorters({
+    sourceBuildingId: srcNode?.data.buildingId,
+    targetBuildingId: tgtNode?.data.buildingId,
+    sourceHandle: connection.sourceHandle,
+    targetHandle: connection.targetHandle,
+    isUnderground,
+    sourceBlueprint: srcNode?.data.blueprint,
+    targetBlueprint: tgtNode?.data.blueprint,
+  });
+  const sorterCount = sorterEndpoints.count;
+  const sorterCost = computeSorterBuildCost(sorterTier, sorterCount);
+
   const distPx =
     srcNode && tgtNode
       ? Math.abs(tgtNode.position.x - srcNode.position.x) +
         Math.abs(tgtNode.position.y - srcNode.position.y)
       : 160;
   const segments = computeBeltSegmentsFromLength(distPx);
-  const cost = computeBeltBuildCost(beltTier, segments);
+  const beltCost = computeBeltBuildCost(beltTier, segments);
+  const totalCost = mergeMaterialCosts(beltCost, sorterCost);
 
-  const afford = canAffordMaterialCost(runtimeGlobal.warehouse, cost, 1);
+  const afford = canAffordMaterialCost(runtimeGlobal.warehouse, totalCost, 1);
   if (!afford.ok) {
-    toast.warning(`背包材料不足，无法铺设 ${BELT_SPECS[beltTier].name} (${segments} 组)`, {
-      description: `缺少：${formatMaterialSummary(afford.missing)}`,
-    });
+    const sorterSuffix =
+      sorterCount > 0
+        ? ` + ${SORTER_SPECS[sorterTier].shortLabel}×${sorterCount}`
+        : '';
+    toast.warning(
+      `背包材料不足，无法铺设 ${BELT_SPECS[beltTier].name} (${segments} 组${sorterSuffix})`,
+      {
+        description: `缺少：${formatMaterialSummary(afford.missing)}`,
+      },
+    );
     return false;
   }
 
   const res = graphState.onConnect(connection, {
     beltTier,
+    sorterTier,
+    sorterCount,
+    sorterPaidCost: sorterCost,
     billedSegments: segments,
-    paidCost: cost,
+    paidCost: beltCost,
     isVeinCoupling: false,
   });
   if (!res.ok) {
@@ -314,7 +354,7 @@ export function tryConnectBelt(connection: Connection): boolean {
     return false;
   }
 
-  applyMaterialDelta(negateMaterialCost(cost, 1));
+  applyMaterialDelta(negateMaterialCost(totalCost, 1));
   return true;
 }
 
@@ -389,13 +429,30 @@ export function tryMergeBeltOntoEdge(params: {
   const preferredTier = usePreferencesStore.getState().activeBeltTier;
   const sideBeltTier = Math.min(preferredTier, maxUnlockedTier) as BeltTier;
 
+  const maxUnlockedSorterTier = getMaxSorterTier(runtimeGlobal.unlockedTechIds);
+  const preferredSorterTier = usePreferencesStore.getState().activeSorterTier;
+  const sideSorterTier = Math.min(
+    preferredSorterTier,
+    maxUnlockedSorterTier,
+  ) as SorterTier;
+  const sideEndpoints = countEdgeSorters({
+    sourceBuildingId: srcNode.data.buildingId,
+    targetBuildingId: 'belt_junction',
+    sourceHandle: srcHandle,
+    targetHandle: params.sideHandleId,
+    sourceBlueprint: srcNode.data.blueprint,
+  });
+  const sideSorterCount = sideEndpoints.count;
+  const sideSorterCost = computeSorterBuildCost(sideSorterTier, sideSorterCount);
+
   const distPx =
     Math.abs(params.dropPoint.x - srcNode.position.x) +
     Math.abs(params.dropPoint.y - srcNode.position.y);
   const sideSegments = computeBeltSegmentsFromLength(distPx);
   const sideCost = computeBeltBuildCost(sideBeltTier, sideSegments);
+  const totalSideCost = mergeMaterialCosts(sideCost, sideSorterCost);
 
-  const afford = canAffordMaterialCost(runtimeGlobal.warehouse, sideCost, 1);
+  const afford = canAffordMaterialCost(runtimeGlobal.warehouse, totalSideCost, 1);
   if (!afford.ok) {
     toast.warning(
       `背包材料不足，无法铺设并带支线 (${BELT_SPECS[sideBeltTier].name} · ${sideSegments} 组)`,
@@ -415,6 +472,9 @@ export function tryMergeBeltOntoEdge(params: {
     sideBeltTier,
     sideBilledSegments: sideSegments,
     sidePaidCost: sideCost,
+    sideSorterTier,
+    sideSorterCount,
+    sideSorterPaidCost: sideSorterCost,
     sideItemId: srcPort.itemId,
   });
 
@@ -423,7 +483,7 @@ export function tryMergeBeltOntoEdge(params: {
     return false;
   }
 
-  applyMaterialDelta(negateMaterialCost(sideCost, 1));
+  applyMaterialDelta(negateMaterialCost(totalSideCost, 1));
   toast.success('已顺路并入主干传送带', {
     description: `${BELT_SPECS[sideBeltTier].name} 支线 (${sideSegments} 组) 已 T 型汇流（直行优先 · 零接头造价）`,
   });
@@ -644,6 +704,171 @@ export function tryUpgradeEdgeBeltTier(
   return true;
 }
 
+export function resolveEdgeSorterEndpoints(
+  edge: Edge<EngineeringEdgeData>,
+  nodes: readonly Node<FactoryNodeData>[],
+) {
+  const srcNode = nodes.find((n) => n.id === edge.source);
+  const tgtNode = nodes.find((n) => n.id === edge.target);
+  return countEdgeSorters({
+    sourceBuildingId: srcNode?.data.buildingId,
+    targetBuildingId: tgtNode?.data.buildingId,
+    sourceHandle: edge.sourceHandle,
+    targetHandle: edge.targetHandle,
+    isVeinCoupling: edge.data?.isVeinCoupling,
+    isUnderground: edge.data?.isUnderground,
+    sourceBlueprint: srcNode?.data.blueprint,
+    targetBlueprint: tgtNode?.data.blueprint,
+  });
+}
+
+function computeEdgeSorterTransitionFinancials(
+  edge: Edge<EngineeringEdgeData>,
+  nodes: readonly Node<FactoryNodeData>[],
+  targetTier: SorterTier,
+): {
+  currentTier: SorterTier;
+  sorterCount: number;
+  spend: MaterialCost;
+  refund: MaterialCost;
+  nextSorterPaidCost: MaterialCost;
+} {
+  const endpoints = resolveEdgeSorterEndpoints(edge, nodes);
+  const sorterCount = endpoints.count;
+  const currentTier: SorterTier =
+    edge.data?.sorterTier ?? edge.data?.beltTier ?? 1;
+
+  if (sorterCount <= 0 || currentTier === targetTier) {
+    return {
+      currentTier,
+      sorterCount,
+      spend: {},
+      refund: {},
+      nextSorterPaidCost: edge.data?.sorterPaidCost ?? {},
+    };
+  }
+
+  // Exact accounting when sorterPaidCost was recorded at placement or prior upgrade
+  if (edge.data?.sorterPaidCost !== undefined) {
+    const fromCost = edge.data.sorterPaidCost;
+    const toCost = computeSorterBuildCost(targetTier, sorterCount);
+    const spend: MaterialCost = {};
+    const refund: MaterialCost = {};
+    const keys = new Set<ItemId>([
+      ...(Object.keys(fromCost) as ItemId[]),
+      ...(Object.keys(toCost) as ItemId[]),
+    ]);
+    for (const key of keys) {
+      const diff = (toCost[key] ?? 0) - (fromCost[key] ?? 0);
+      if (diff > 0) spend[key] = diff;
+      else if (diff < 0) refund[key] = Math.abs(diff);
+    }
+    return {
+      currentTier,
+      sorterCount,
+      spend,
+      refund,
+      nextSorterPaidCost: toCost,
+    };
+  }
+
+  // Legacy edge without prior sorterPaidCost: charge only incremental upgrade cost,
+  // never refund unpaid baseline materials, and record spent materials for future demolish.
+  const delta = computeSorterTransitionDelta(
+    currentTier,
+    targetTier,
+    sorterCount,
+  );
+  return {
+    currentTier,
+    sorterCount,
+    spend: delta.spend,
+    refund: {},
+    nextSorterPaidCost: delta.spend,
+  };
+}
+
+export function tryUpgradeEdgeSorterTier(
+  edgeId: string,
+  targetTier: SorterTier,
+): boolean {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止修改分拣器');
+    return false;
+  }
+
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId];
+  const edge = activeGraph?.edges.find((e) => e.id === edgeId);
+  if (!edge || !activeGraph) return false;
+  if (edge.data?.isVeinCoupling || edge.data?.isUnderground) {
+    toast.info('该连接无需挂载分拣器');
+    return false;
+  }
+
+  const runtimeGlobal = useRuntimeStore.getState().global;
+  const maxUnlockedSorter = getMaxSorterTier(runtimeGlobal.unlockedTechIds);
+  if (targetTier > maxUnlockedSorter) {
+    const reqTech = TECH_BY_ID[SORTER_SPECS[targetTier].requiredTechId];
+    toast.warning('分拣器等级尚未解锁', {
+      description: `请先研究科技：${reqTech.name}`,
+    });
+    return false;
+  }
+
+  const fin = computeEdgeSorterTransitionFinancials(
+    edge,
+    activeGraph.nodes,
+    targetTier,
+  );
+  if (fin.sorterCount <= 0) {
+    toast.info('该传送带两端均为直连槽口，无需配备分拣器');
+    return false;
+  }
+  if (fin.currentTier === targetTier) return true;
+
+  if (Object.keys(fin.spend).length > 0) {
+    const afford = canAffordMaterialCost(runtimeGlobal.warehouse, fin.spend, 1);
+    if (!afford.ok) {
+      toast.warning(`分拣器升级材料不足（共 ${fin.sorterCount} 只）`, {
+        description: `缺少：${formatMaterialSummary(afford.missing)}`,
+      });
+      return false;
+    }
+    applyMaterialDelta(negateMaterialCost(fin.spend, 1));
+  }
+  if (Object.keys(fin.refund).length > 0) {
+    applyMaterialDelta(fin.refund);
+  }
+
+  graphState.updateEdgeSorterTier(
+    edgeId,
+    targetTier,
+    fin.sorterCount,
+    fin.nextSorterPaidCost,
+  );
+
+  const spec = SORTER_SPECS[targetTier];
+  const isUpgrade = targetTier > fin.currentTier;
+  const rateText = spec.scalesWithStack
+    ? `${spec.ratePerMin * runtimeGlobal.maxBeltStack}/m`
+    : `${spec.ratePerMin}/m`;
+  toast.success(
+    isUpgrade
+      ? `端口已换装 ${spec.name} (${rateText} ×${fin.sorterCount})`
+      : `端口分拣器已降级为 ${spec.shortLabel}`,
+    {
+      description:
+        Object.keys(fin.spend).length > 0
+          ? `消耗 (${fin.sorterCount} 只)：${formatMaterialSummary(fin.spend)}`
+          : Object.keys(fin.refund).length > 0
+            ? `退还：${formatMaterialSummary(fin.refund)}`
+            : undefined,
+    },
+  );
+  return true;
+}
+
 export function tryConvertEdgeToTunnel(edgeId: string): boolean {
   if (useAuthStore.getState().visitorMode.active) {
     toast.warning('只读观摩模式禁止修改传送带');
@@ -774,7 +999,9 @@ function validateAndAdaptBlueprintForTech(
   }
 
   const maxBeltTier = getMaxBeltTier(unlockedTechIds);
+  const maxSorterTier = getMaxSorterTier(unlockedTechIds);
   const adaptedNodes: BlueprintInternalNode[] = [];
+  const adaptedNodeMap = new Map<string, BlueprintInternalNode>();
   let recomputedCost: MaterialCost = {};
   let recomputedPowerKw = 0;
 
@@ -793,23 +1020,50 @@ function validateAndAdaptBlueprintForTech(
       recomputedCost,
       computeNodeTotalBuildCost(nextData),
     );
-    adaptedNodes.push({
+    const adaptedNode: BlueprintInternalNode = {
       ...inner,
       data: nextData,
-    });
+    };
+    adaptedNodes.push(adaptedNode);
+    adaptedNodeMap.set(adaptedNode.id, adaptedNode);
   }
 
   const adaptedEdges: BlueprintInternalEdge[] = sanitized.spec.internalEdges.map(
     (ie) => {
       const clampedTier = Math.min(ie.beltTier ?? 1, maxBeltTier) as BeltTier;
+      const clampedSorterTier = Math.min(
+        ie.sorterTier ?? 1,
+        maxSorterTier,
+      ) as SorterTier;
+      const srcInner = adaptedNodeMap.get(ie.source);
+      const tgtInner = adaptedNodeMap.get(ie.target);
+      const endpoints = countEdgeSorters({
+        sourceBuildingId: srcInner?.data.buildingId,
+        targetBuildingId: tgtInner?.data.buildingId,
+        sourceHandle: ie.sourceHandle,
+        targetHandle: ie.targetHandle,
+        isUnderground: Boolean(ie.isUnderground),
+      });
+      const sorterCount = endpoints.count;
+      const sorterPaidCost =
+        sorterCount > 0
+          ? computeSorterBuildCost(clampedSorterTier, sorterCount)
+          : {};
       const segs =
         ie.billedSegments === 0 ? 0 : Math.max(1, ie.billedSegments ?? 1);
       const paidCost =
         segs > 0 ? computeBeltBuildCost(clampedTier, segs) : {};
-      recomputedCost = mergeMaterialCosts(recomputedCost, paidCost);
+      recomputedCost = mergeMaterialCosts(
+        recomputedCost,
+        paidCost,
+        sorterPaidCost,
+      );
       return {
         ...ie,
         beltTier: clampedTier,
+        sorterTier: clampedSorterTier,
+        sorterCount,
+        sorterPaidCost,
         billedSegments: segs,
         paidCost,
       };
@@ -1199,10 +1453,34 @@ export function tryPasteCopiedNodes(): boolean {
     });
   }
 
+  const maxSorterTier = getMaxSorterTier(runtimeGlobal.unlockedTechIds);
+  const normalizedNodeMap = new Map(normalizedNodes.map((n) => [n.id, n]));
   const normalizedEdges: Edge<EngineeringEdgeData>[] = graphClipboard.edges.map(
     (e) => {
       const origTier = e.data?.beltTier ?? 1;
       const clampedTier = Math.min(origTier, maxBeltTier) as BeltTier;
+      const origSorterTier = e.data?.sorterTier ?? origTier;
+      const clampedSorterTier = Math.min(
+        origSorterTier,
+        maxSorterTier,
+      ) as SorterTier;
+      const srcN = normalizedNodeMap.get(e.source);
+      const tgtN = normalizedNodeMap.get(e.target);
+      const endpoints = countEdgeSorters({
+        sourceBuildingId: srcN?.data.buildingId,
+        targetBuildingId: tgtN?.data.buildingId,
+        sourceHandle: e.sourceHandle,
+        targetHandle: e.targetHandle,
+        isVeinCoupling: e.data?.isVeinCoupling,
+        isUnderground: e.data?.isUnderground,
+        sourceBlueprint: srcN?.data.blueprint,
+        targetBlueprint: tgtN?.data.blueprint,
+      });
+      const sorterCount = endpoints.count;
+      const sorterPaidCost =
+        sorterCount > 0
+          ? computeSorterBuildCost(clampedSorterTier, sorterCount)
+          : {};
       const segs =
         e.data?.billedSegments === 0
           ? 0
@@ -1214,6 +1492,9 @@ export function tryPasteCopiedNodes(): boolean {
         data: {
           ...(e.data ?? { beltTier: clampedTier }),
           beltTier: clampedTier,
+          sorterTier: clampedSorterTier,
+          sorterCount,
+          sorterPaidCost,
           billedSegments: segs,
           paidCost,
         },
@@ -1223,7 +1504,9 @@ export function tryPasteCopiedNodes(): boolean {
 
   const totalCost = mergeMaterialCosts(
     ...normalizedNodes.map((n) => computeNodeTotalBuildCost(n.data)),
-    ...normalizedEdges.map((e) => e.data?.paidCost),
+    ...normalizedEdges.map((e) =>
+      mergeMaterialCosts(e.data?.paidCost, e.data?.sorterPaidCost),
+    ),
   );
 
   const afford = canAffordMaterialCost(runtimeGlobal.warehouse, totalCost, 1);
@@ -1970,6 +2253,16 @@ interface BatchBeltCandidate {
   refund: MaterialCost;
 }
 
+interface BatchSorterCandidate {
+  edge: Edge<EngineeringEdgeData>;
+  fromTier: SorterTier;
+  targetTier: SorterTier;
+  sorterCount: number;
+  spend: MaterialCost;
+  refund: MaterialCost;
+  nextSorterPaidCost: MaterialCost;
+}
+
 interface BatchBuildingCandidate {
   node: Node<FactoryNodeData>;
   fromId: BuildingId;
@@ -1983,6 +2276,11 @@ export interface BatchUpgradePreview {
   beltTargetTier: BeltTier;
   beltSpend: MaterialCost;
   beltRefund: MaterialCost;
+  sorterEdgeCount: number;
+  sorterUnitCount: number;
+  sorterTargetTier: SorterTier;
+  sorterSpend: MaterialCost;
+  sorterRefund: MaterialCost;
   buildingCount: number;
   buildingSpend: MaterialCost;
   buildingRefund: MaterialCost;
@@ -1997,6 +2295,8 @@ function collectBatchUpgradeCandidates(
 ): {
   beltTargetTier: BeltTier;
   belts: BatchBeltCandidate[];
+  sorterTargetTier: SorterTier;
+  sorters: BatchSorterCandidate[];
   buildings: BatchBuildingCandidate[];
 } {
   const rawSelectedNodes = nodes.filter((n) => n.selected);
@@ -2009,34 +2309,68 @@ function collectBatchUpgradeCandidates(
   const selectedNodeIdSet = new Set(selectedNodes.map((n) => n.id));
 
   const maxBeltTier = getMaxBeltTier(unlockedTechIds);
+  const maxSorterTier = getMaxSorterTier(unlockedTechIds);
   const belts: BatchBeltCandidate[] = [];
+  const sorters: BatchSorterCandidate[] = [];
+
   for (const edge of edges) {
     if (edge.data?.isVeinCoupling) continue;
-    const inScope =
+    const edgeSelected =
       Boolean(edge.selected) ||
-      (selectedEdgeId !== null && edge.id === selectedEdgeId) ||
-      (selectedNodeIdSet.has(edge.source) && selectedNodeIdSet.has(edge.target));
-    if (!inScope) continue;
+      (selectedEdgeId !== null && edge.id === selectedEdgeId);
+    const srcSelected = selectedNodeIdSet.has(edge.source);
+    const tgtSelected = selectedNodeIdSet.has(edge.target);
 
-    const fromTier: BeltTier = edge.data?.beltTier ?? 1;
-    if (fromTier >= maxBeltTier) continue;
+    const inBeltScope = edgeSelected || (srcSelected && tgtSelected);
+    if (inBeltScope) {
+      const fromTier: BeltTier = edge.data?.beltTier ?? 1;
+      if (fromTier < maxBeltTier) {
+        const segments =
+          edge.data?.billedSegments === 0
+            ? 0
+            : Math.max(1, edge.data?.billedSegments ?? 1);
+        const { spend, refund } =
+          segments > 0
+            ? computeBeltTransitionDelta(fromTier, maxBeltTier, segments)
+            : { spend: {}, refund: {} };
+        belts.push({
+          edge,
+          fromTier,
+          targetTier: maxBeltTier,
+          segments,
+          spend,
+          refund,
+        });
+      }
+    }
 
-    const segments =
-      edge.data?.billedSegments === 0
-        ? 0
-        : Math.max(1, edge.data?.billedSegments ?? 1);
-    const { spend, refund } =
-      segments > 0
-        ? computeBeltTransitionDelta(fromTier, maxBeltTier, segments)
-        : { spend: {}, refund: {} };
-    belts.push({
-      edge,
-      fromTier,
-      targetTier: maxBeltTier,
-      segments,
-      spend,
-      refund,
-    });
+    if (!edge.data?.isUnderground) {
+      const endpoints = resolveEdgeSorterEndpoints(edge, nodes);
+      const inSorterScope =
+        endpoints.count > 0 &&
+        (edgeSelected ||
+          (srcSelected && endpoints.srcNeedsSorter) ||
+          (tgtSelected && endpoints.tgtNeedsSorter) ||
+          (srcSelected && tgtSelected));
+      if (inSorterScope) {
+        const fin = computeEdgeSorterTransitionFinancials(
+          edge,
+          nodes,
+          maxSorterTier,
+        );
+        if (fin.sorterCount > 0 && fin.currentTier < maxSorterTier) {
+          sorters.push({
+            edge,
+            fromTier: fin.currentTier,
+            targetTier: maxSorterTier,
+            sorterCount: fin.sorterCount,
+            spend: fin.spend,
+            refund: fin.refund,
+            nextSorterPaidCost: fin.nextSorterPaidCost,
+          });
+        }
+      }
+    }
   }
 
   const unlockedBuildings = getUnlockedBuildings(unlockedTechIds);
@@ -2072,7 +2406,13 @@ function collectBatchUpgradeCandidates(
     });
   }
 
-  return { beltTargetTier: maxBeltTier, belts, buildings };
+  return {
+    beltTargetTier: maxBeltTier,
+    belts,
+    sorterTargetTier: maxSorterTier,
+    sorters,
+    buildings,
+  };
 }
 
 export function computeBatchUpgradePreview(
@@ -2082,20 +2422,28 @@ export function computeBatchUpgradePreview(
   selectedEdgeId: string | null,
   unlockedTechIds: readonly TechId[],
 ): BatchUpgradePreview {
-  const { beltTargetTier, belts, buildings } = collectBatchUpgradeCandidates(
-    nodes,
-    edges,
-    selectedNodeId,
-    selectedEdgeId,
-    unlockedTechIds,
-  );
+  const { beltTargetTier, belts, sorterTargetTier, sorters, buildings } =
+    collectBatchUpgradeCandidates(
+      nodes,
+      edges,
+      selectedNodeId,
+      selectedEdgeId,
+      unlockedTechIds,
+    );
   const beltNet = aggregateNetTransitions(belts);
+  const sorterNet = aggregateNetTransitions(sorters);
   const buildingNet = aggregateNetTransitions(buildings);
+  const sorterUnitCount = sorters.reduce((sum, s) => sum + s.sorterCount, 0);
   return {
     beltCount: belts.length,
     beltTargetTier,
     beltSpend: beltNet.spend,
     beltRefund: beltNet.refund,
+    sorterEdgeCount: sorters.length,
+    sorterUnitCount,
+    sorterTargetTier,
+    sorterSpend: sorterNet.spend,
+    sorterRefund: sorterNet.refund,
     buildingCount: buildings.length,
     buildingSpend: buildingNet.spend,
     buildingRefund: buildingNet.refund,
@@ -2264,6 +2612,122 @@ export function tryBatchUpgradeSelectedBelts(): number {
     },
   );
   return upgradedCount;
+}
+
+export function tryBatchUpgradeSelectedSorters(): number {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式禁止批量升级分拣器');
+    return 0;
+  }
+
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId];
+  if (!activeGraph) return 0;
+
+  const runtimeGlobal = useRuntimeStore.getState().global;
+  const { sorterTargetTier, sorters } = collectBatchUpgradeCandidates(
+    activeGraph.nodes,
+    activeGraph.edges,
+    graphState.selectedNodeId,
+    graphState.selectedEdgeId,
+    runtimeGlobal.unlockedTechIds,
+  );
+
+  if (sorters.length === 0) {
+    toast.info('选中范围内没有可升级的端口分拣器');
+    return 0;
+  }
+
+  const totalNet = aggregateNetTransitions(sorters);
+  const fullAfford = canAffordMaterialCost(
+    runtimeGlobal.warehouse,
+    totalNet.spend,
+    1,
+  );
+
+  if (fullAfford.ok) {
+    const totalUnits = sorters.reduce((sum, s) => sum + s.sorterCount, 0);
+    graphState.batchUpdateEdgeSorterTiers(
+      sorters.map((item) => ({
+        edgeId: item.edge.id,
+        sorterTier: sorterTargetTier,
+        sorterCount: item.sorterCount,
+        nextSorterPaidCost: item.nextSorterPaidCost,
+      })),
+    );
+    applyMaterialDelta(buildNetMaterialDeltas(totalNet.spend, totalNet.refund));
+
+    const spec = SORTER_SPECS[sorterTargetTier];
+    const parts: string[] = [];
+    if (Object.keys(totalNet.spend).length > 0) {
+      parts.push(`消耗：${formatMaterialSummary(totalNet.spend)}`);
+    }
+    if (Object.keys(totalNet.refund).length > 0) {
+      parts.push(`退还：${formatMaterialSummary(totalNet.refund)}`);
+    }
+    toast.success(
+      `已批量升级 ${totalUnits} 只端口分拣器至 ${spec.shortLabel}`,
+      {
+        description:
+          parts.length > 0 ? parts.join(' · ') : `单口上限 ${spec.ratePerMin}/m`,
+      },
+    );
+    return sorters.length;
+  }
+
+  const simPool: Partial<Record<ItemId, number>> = { ...runtimeGlobal.warehouse };
+  const appliedTransitions: Array<{ spend: MaterialCost; refund: MaterialCost }> = [];
+  const partialUpdates: Array<{
+    edgeId: string;
+    sorterTier: SorterTier;
+    sorterCount: number;
+    nextSorterPaidCost: MaterialCost;
+  }> = [];
+  let upgradedEdges = 0;
+  let upgradedUnits = 0;
+  let skippedEdges = 0;
+
+  for (const item of sorters) {
+    const afford = canAffordMaterialCost(simPool, item.spend, 1);
+    if (!afford.ok) {
+      skippedEdges += 1;
+      continue;
+    }
+    const stepDeltas = buildNetMaterialDeltas(item.spend, item.refund);
+    for (const [k, delta] of Object.entries(stepDeltas)) {
+      if (typeof delta === 'number') {
+        const key = k as ItemId;
+        simPool[key] = Math.max(0, (simPool[key] ?? 0) + delta);
+      }
+    }
+    partialUpdates.push({
+      edgeId: item.edge.id,
+      sorterTier: sorterTargetTier,
+      sorterCount: item.sorterCount,
+      nextSorterPaidCost: item.nextSorterPaidCost,
+    });
+    appliedTransitions.push(item);
+    upgradedEdges += 1;
+    upgradedUnits += item.sorterCount;
+  }
+
+  if (upgradedEdges === 0) {
+    toast.warning('背包材料不足，无法升级选中的分拣器', {
+      description: `全量升级缺少：${formatMaterialSummary(fullAfford.missing)}`,
+    });
+    return 0;
+  }
+
+  graphState.batchUpdateEdgeSorterTiers(partialUpdates);
+  const appliedNet = aggregateNetTransitions(appliedTransitions);
+  applyMaterialDelta(buildNetMaterialDeltas(appliedNet.spend, appliedNet.refund));
+  toast.warning(
+    `已升级 ${upgradedUnits} 只分拣器至 ${SORTER_SPECS[sorterTargetTier].shortLabel}（跳过 ${skippedEdges} 条连线）`,
+    {
+      description: '其余端口分拣器因背包材料不足已跳过。',
+    },
+  );
+  return upgradedEdges;
 }
 
 export function tryBatchUpgradeSelectedBuildings(): number {
@@ -2861,6 +3325,23 @@ export function sanitizeAndRecomputeBlueprint(
     const paidCost =
       billedSegments > 0 ? computeBeltBuildCost(beltTier, billedSegments) : {};
 
+    const sorterTier: SorterTier =
+      ie.sorterTier === 2 || ie.sorterTier === 3 || ie.sorterTier === 4
+        ? ie.sorterTier
+        : 1;
+    const endpoints = countEdgeSorters({
+      sourceBuildingId: srcNode.data.buildingId,
+      targetBuildingId: tgtNode.data.buildingId,
+      sourceHandle: ie.sourceHandle,
+      targetHandle: ie.targetHandle,
+      isUnderground: Boolean(ie.isUnderground),
+    });
+    const sorterCount = endpoints.count;
+    const sorterPaidCost =
+      sorterCount > 0 && ie.sorterTier !== undefined
+        ? computeSorterBuildCost(sorterTier, sorterCount)
+        : {};
+
     sanitizedEdges.push({
       id: typeof ie.id === 'string' && ie.id.trim().length > 0 ? ie.id : `bpe-${idx}`,
       source: ie.source,
@@ -2868,6 +3349,9 @@ export function sanitizeAndRecomputeBlueprint(
       target: ie.target,
       targetHandle: ie.targetHandle ?? 'in-0',
       beltTier,
+      ...(ie.sorterTier !== undefined
+        ? { sorterTier, sorterCount, sorterPaidCost }
+        : {}),
       ...(ie.isUnderground ? { isUnderground: true } : {}),
       billedSegments,
       paidCost,
@@ -2920,6 +3404,9 @@ export function sanitizeAndRecomputeBlueprint(
   for (const edge of sanitizedEdges) {
     if (edge.paidCost) {
       recomputedCost = mergeMaterialCosts(recomputedCost, edge.paidCost);
+    }
+    if (edge.sorterPaidCost) {
+      recomputedCost = mergeMaterialCosts(recomputedCost, edge.sorterPaidCost);
     }
   }
 

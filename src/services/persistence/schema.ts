@@ -456,6 +456,22 @@ function normalizeV5WorkspacePayload(
 
         return changed ? { ...node, data: nextData } : node;
       }),
+      edges: graph.edges.map((edge) => {
+        const data = edge.data;
+        if (!data || typeof data !== 'object') return edge;
+        if (
+          data.sorterTier !== undefined &&
+          data.sorterTier !== 1 &&
+          data.sorterTier !== 2 &&
+          data.sorterTier !== 3 &&
+          data.sorterTier !== 4
+        ) {
+          const nextEdgeData = { ...data };
+          delete nextEdgeData.sorterTier;
+          return { ...edge, data: nextEdgeData };
+        }
+        return edge;
+      }),
     };
   }
 
