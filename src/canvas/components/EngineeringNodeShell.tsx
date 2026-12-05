@@ -95,7 +95,6 @@ export function getBuildingSizeTier(buildingId: BuildingId): NodeSizeTier {
     case 'em_rail_ejector':
     case 'ray_receiver':
     case 'vertical_launching_silo':
-    case 'spray_coater':
     case 'automatic_piler':
       return 'md';
     case 'landing_pod':
@@ -106,6 +105,7 @@ export function getBuildingSizeTier(buildingId: BuildingId): NodeSizeTier {
     case 'assembler_mk2':
     case 'assembler_mk3':
     case 'fractionator':
+    case 'spray_coater':
       return 'lg';
     case 'oil_refinery':
     case 'chemical_plant':
@@ -155,6 +155,8 @@ export interface EngineeringNodeShellProps {
   flowArrow?: string;
   /** Highlight flow arrow when node is rotated away from default 0° */
   flowRotated?: boolean;
+  /** Optional compact badge displayed next to [CODE] in header row 2 (e.g. active spray tier) */
+  headerBadge?: ReactNode;
   /** Secondary telemetry shown on header row 2 right side (e.g. "-720 kW", "∞ 储量") */
   headerMeta?: ReactNode;
   /** Semantic tone for headerMeta */
@@ -193,6 +195,7 @@ export function EngineeringNodeShell({
   parallelCount = 1,
   flowArrow,
   flowRotated = false,
+  headerBadge,
   headerMeta,
   headerMetaTone = 'muted',
   statusLabel,
@@ -303,6 +306,7 @@ export function EngineeringNodeShell({
                   {flowArrow}
                 </span>
               ) : null}
+              {headerBadge}
             </span>
             {headerMeta ? (
               <span

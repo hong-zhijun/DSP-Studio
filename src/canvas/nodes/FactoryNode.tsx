@@ -19,6 +19,7 @@ import { RecipePickerPopover } from '@/components/RecipePickerPopover';
 import {
   AppButton,
   AppContextMenu,
+  AppPopover,
   AppTooltip,
   GameIcon,
   KvRow,
@@ -54,6 +55,7 @@ import { cn } from '@/lib/cn';
 import {
   demolishNodeWithRefund,
   handMineResource,
+  setNodeProliferatorMode,
   tryBatchRotateNodes,
   tryDuplicateNode,
   tryUpdateNodeConfig,
@@ -65,7 +67,12 @@ import {
   useNodeRuntime,
   useRuntimeStore,
 } from '@/stores';
-import type { FactoryNodeData, SemanticTone } from '@/types';
+import type {
+  FactoryNodeData,
+  ProliferatorMode,
+  ProliferatorTier,
+  SemanticTone,
+} from '@/types';
 import { EngineeringHandle } from '../components/EngineeringHandle';
 import {
   EngineeringNodeShell,
@@ -160,6 +167,76 @@ function formatSplitterMode(mode?: FactoryNodeData['splitterMode']): string {
   }
 }
 
+function formatSplitterInputPriority(
+  priority?: FactoryNodeData['splitterInputPriority'],
+): string {
+  switch (priority) {
+    case 'top_priority':
+      return '上入口优先';
+    case 'bottom_priority':
+      return '下入口优先';
+    case 'balanced':
+    default:
+      return '均衡进料';
+  }
+}
+
+function formatSprayCoaterTier(tier?: ProliferatorTier): {
+  label: string;
+  tone: SemanticTone;
+} {
+  switch (tier) {
+    case 3:
+      return { label: 'Mk.III (+25%/+100%)', tone: 'blue' };
+    case 2:
+      return { label: 'Mk.II (+20%/+50%)', tone: 'teal' };
+    case 1:
+      return { label: 'Mk.I (+12.5%/+25%)', tone: 'orange' };
+    case 0:
+    default:
+      return { label: '未装填（直通）', tone: 'muted' };
+  }
+}
+
+function getSprayLevelDisplay(tier?: ProliferatorTier): {
+  code: string;
+  tone: SemanticTone;
+  extraText: string;
+  speedText: string;
+} {
+  switch (tier) {
+    case 3:
+      return {
+        code: 'Mk.III',
+        tone: 'blue',
+        extraText: '+25% 额外',
+        speedText: '×2.0 加速',
+      };
+    case 2:
+      return {
+        code: 'Mk.II',
+        tone: 'teal',
+        extraText: '+20% 额外',
+        speedText: '×1.5 加速',
+      };
+    case 1:
+      return {
+        code: 'Mk.I',
+        tone: 'orange',
+        extraText: '+12.5% 额外',
+        speedText: '×1.25 加速',
+      };
+    case 0:
+    default:
+      return {
+        code: '未喷涂',
+        tone: 'muted',
+        extraText: '',
+        speedText: '',
+      };
+  }
+}
+
 function formatLogisticsModeCode(mode?: 'supply' | 'demand' | 'storage'): {
   label: string;
   className: string;
@@ -189,11 +266,13 @@ export const FactoryNode = memo(function FactoryNode({
   const runtime = useNodeRuntime(id);
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
+  const maxBeltStack = useRuntimeStore((s) => s.global.maxBeltStack);
   const activeTechId = useRuntimeStore((s) => s.global.activeTechId);
   const queuedCount = useRuntimeStore((s) => s.global.researchQueue?.length ?? 0);
   const confirm = useConfirm();
   const updateNodeInternals = useUpdateNodeInternals();
   const [recipePickerOpen, setRecipePickerOpen] = useState(false);
+  const [prolifPopoverOpen, setProlifPopoverOpen] = useState(false);
   const [storageTransferOpen, setStorageTransferOpen] = useState(false);
   const [minePulse, setMinePulse] = useState(0);
 
@@ -226,7 +305,13 @@ export const FactoryNode = memo(function FactoryNode({
   const status: EngineNodeStatus =
     runtime?.status ?? (data.enabled ? 'IDLE' : 'HALT');
   const statusTone = resolveStatusTone(status, buildingDef.accent);
-  const faultTone = resolveFaultTone(status);
+  const baseFaultTone = resolveFaultTone(status);
+  const faultTone: 'none' | 'red' | 'orange' =
+    baseFaultTone !== 'none'
+      ? baseFaultTone
+      : runtime?.warpStarved
+        ? 'orange'
+        : 'none';
   const bufferRatio = runtime?.bufferRatio ?? 0;
   const throughput = runtime?.throughputPerMin ?? 0;
   const isRuntimeDrivenGenerator =
@@ -238,6 +323,14 @@ export const FactoryNode = memo(function FactoryNode({
     runtime?.powerKw ??
     (isRuntimeDrivenGenerator ? 0 : buildingDef.powerKw * (data.stackCount || 1));
   const stackCount = Math.max(1, data.stackCount || 1);
+  const isLogisticsStation =
+    data.buildingId === 'planetary_logistics_station' ||
+    data.buildingId === 'interstellar_logistics_station';
+  const isLowPowerStandby = Boolean(
+    runtime?.standby && buildingDef.powerKw < 0 && !isLogisticsStation,
+  );
+  const activeSprayLevel: ProliferatorTier = runtime?.sprayLevel ?? 0;
+  const sprayDisplay = getSprayLevelDisplay(activeSprayLevel);
 
   const buildingRecipes = useMemo(
     () => getRecipesForBuilding(data.buildingId),
@@ -257,6 +350,18 @@ export const FactoryNode = memo(function FactoryNode({
   const isRecipeMachine =
     buildingRecipes.length > 0 && !(isMatrixLab && data.labMode === 'research');
   const activeRecipe = data.recipeId ? RECIPES_BY_ID[data.recipeId] : undefined;
+  const isProliferatableNode =
+    buildingDef.stackKind === 'processor' || isMatrixLab;
+  const showProliferatorInfo =
+    isProliferatableNode &&
+    (unlockedTechIds.includes('proliferator_tech_1') || activeSprayLevel > 0);
+  const isProliferatorSpeedupOnly =
+    data.buildingId === 'fractionator' ||
+    (!(isMatrixLab && data.labMode === 'research') &&
+      Boolean(activeRecipe?.speedupOnly));
+  const effectiveProlifMode: ProliferatorMode = isProliferatorSpeedupOnly
+    ? 'speedup'
+    : (data.proliferatorMode ?? 'extra');
 
   const menuItems = useMemo<AppMenuEntry[]>(() => {
     const code =
@@ -619,10 +724,136 @@ export const FactoryNode = memo(function FactoryNode({
       headerMeta = rayReceiverHasLens ? '透镜×2 · +30M' : '效率 80% · +15M';
       headerMetaTone = 'purple';
     }
+  } else if (isLowPowerStandby) {
+    headerMeta = `${formatPowerKw(powerKw)} · 待机5%`;
+    headerMetaTone = 'muted';
+  } else if (isLogisticsStation && runtime?.standby) {
+    headerMeta = `${formatPowerKw(powerKw)} · 待机`;
+    headerMetaTone = 'muted';
   } else {
     headerMeta = formatPowerKw(powerKw);
     headerMetaTone = powerKw > 0 ? 'teal' : 'muted';
   }
+
+  const headerBadge =
+    isProliferatableNode && activeSprayLevel > 0 ? (
+      <StateTag
+        tone={sprayDisplay.tone}
+        className="px-1 py-0 text-[9.5px] leading-tight"
+        title={`当前激活 ${sprayDisplay.code} 增产：${effectiveProlifMode === 'speedup' ? sprayDisplay.speedText : sprayDisplay.extraText}`}
+      >
+        {sprayDisplay.code}
+      </StateTag>
+    ) : undefined;
+
+  const renderProliferatorRow = () => {
+    if (!showProliferatorInfo) return null;
+
+    const modeLabel = isProliferatorSpeedupOnly
+      ? data.buildingId === 'fractionator'
+        ? '喷涂加速 (固定)'
+        : '加速模式 (固定)'
+      : effectiveProlifMode === 'speedup'
+        ? '生产加速'
+        : '额外产出';
+
+    const activeBonusLabel =
+      activeSprayLevel > 0
+        ? effectiveProlifMode === 'speedup'
+          ? sprayDisplay.speedText
+          : sprayDisplay.extraText
+        : null;
+
+    const modeControl =
+      isProliferatorSpeedupOnly || isVisitor ? (
+        <span
+          className={cn(
+            'truncate text-[10.5px] font-semibold',
+            isProliferatorSpeedupOnly ? 'text-amber' : 'text-fg-secondary',
+          )}
+        >
+          {modeLabel}
+        </span>
+      ) : (
+        <AppPopover
+          open={prolifPopoverOpen}
+          onOpenChange={setProlifPopoverOpen}
+          side="bottom"
+          align="start"
+          title="PROLIFERATOR // 增产模式"
+          className="w-[228px]"
+          trigger={
+            <button
+              type="button"
+              onClick={(e) => e.stopPropagation()}
+              className="nodrag nopan inline-flex cursor-pointer items-center gap-1 rounded-[2px] border border-subtle bg-cell px-1.5 py-[1px] text-[10.5px] font-semibold text-fg-primary transition-colors hover:border-teal hover:bg-hover hover:text-teal"
+              title="点击快捷切换增产模式（额外产出 / 生产加速）"
+            >
+              <span>{modeLabel}</span>
+            </button>
+          }
+        >
+          <div className="space-y-1.5 text-[11px]">
+            <AppButton
+              size="xs"
+              variant={effectiveProlifMode === 'extra' ? 'primary' : 'default'}
+              className="w-full justify-between"
+              onClick={(e) => {
+                e.stopPropagation();
+                setNodeProliferatorMode(id, 'extra');
+                setProlifPopoverOpen(false);
+                toast.info('已切换增产模式：额外产出', {
+                  description: `${data.label} · 最高 +25% 额外产出`,
+                });
+              }}
+            >
+              <span>额外产出</span>
+              <span className="text-[10px] opacity-80 tabular-nums">+12.5%~+25%</span>
+            </AppButton>
+            <AppButton
+              size="xs"
+              variant={effectiveProlifMode === 'speedup' ? 'primary' : 'default'}
+              className="w-full justify-between"
+              onClick={(e) => {
+                e.stopPropagation();
+                setNodeProliferatorMode(id, 'speedup');
+                setProlifPopoverOpen(false);
+                toast.info('已切换增产模式：生产加速', {
+                  description: `${data.label} · 最高 ×2.0 生产加速`,
+                });
+              }}
+            >
+              <span>生产加速</span>
+              <span className="text-[10px] opacity-80 tabular-nums">×1.25~×2.0</span>
+            </AppButton>
+          </div>
+        </AppPopover>
+      );
+
+    return (
+      <div className="flex w-full items-center justify-between gap-1.5 border-t border-subtle pt-1 text-[10.5px] tabular-nums">
+        <div className="flex min-w-0 items-center gap-1">
+          <span className="shrink-0 text-fg-muted">增产</span>
+          {modeControl}
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {activeBonusLabel ? (
+            <span
+              className={cn(
+                'text-[10px] font-bold',
+                TONE_TEXT_CLASS[sprayDisplay.tone],
+              )}
+            >
+              {activeBonusLabel}
+            </span>
+          ) : null}
+          <StateTag tone={sprayDisplay.tone} className="text-[10px]">
+            {sprayDisplay.code}
+          </StateTag>
+        </div>
+      </div>
+    );
+  };
 
   const renderBody = () => {
     // 1. Clean Compact Generators (xs: 176px, no buffer bar)
@@ -703,32 +934,55 @@ export const FactoryNode = memo(function FactoryNode({
 
     // 3. Splitter (sm: 192px)
     if (data.buildingId === 'splitter') {
+      const inputPriorityText = formatSplitterInputPriority(
+        data.splitterInputPriority,
+      );
+      const hasCustomInputPriority =
+        Boolean(data.splitterInputPriority) &&
+        data.splitterInputPriority !== 'balanced';
+
       if (splitterFilterItem) {
         return (
-          <div className="flex w-full items-center gap-2">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[3px] border border-amber/40 bg-cell">
-              <GameIcon
-                kind="item"
-                id={splitterFilterItem.id}
-                size={32}
-                alt={splitterFilterItem.name}
-                fallbackCode={splitterFilterItem.shortCode}
-                fallbackTone={splitterFilterItem.tone}
-              />
+          <div className="flex w-full flex-col gap-1.5">
+            <div className="flex w-full items-center gap-2">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[3px] border border-amber/40 bg-cell">
+                <GameIcon
+                  kind="item"
+                  id={splitterFilterItem.id}
+                  size={32}
+                  alt={splitterFilterItem.name}
+                  fallbackCode={splitterFilterItem.shortCode}
+                  fallbackTone={splitterFilterItem.tone}
+                />
+              </div>
+              <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+                <span className="truncate text-[10.5px] font-semibold text-amber">
+                  滤: {splitterFilterItem.name}
+                </span>
+                <span
+                  className={cn(
+                    'text-[15px] font-extrabold leading-tight tabular-nums',
+                    throughput > 0 ? 'text-teal' : 'text-fg-muted',
+                  )}
+                >
+                  {throughput.toFixed(1)}{' '}
+                  <span className="text-[10px] font-semibold">/m</span>
+                </span>
+              </div>
             </div>
-            <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-              <span className="truncate text-[10.5px] font-semibold text-amber">
-                滤: {splitterFilterItem.name}
-              </span>
-              <span
-                className={cn(
-                  'text-[15px] font-extrabold leading-tight tabular-nums',
-                  throughput > 0 ? 'text-teal' : 'text-fg-muted',
-                )}
-              >
-                {throughput.toFixed(1)}{' '}
-                <span className="text-[10px] font-semibold">/m</span>
-              </span>
+            <div className="flex flex-col gap-0.5 border-t border-subtle pt-1">
+              <KvRow
+                label="输入优先"
+                value={inputPriorityText}
+                tone={hasCustomInputPriority ? 'teal' : 'muted'}
+                className="text-[11px]"
+              />
+              <KvRow
+                label="输出优先"
+                value={formatSplitterMode(data.splitterMode)}
+                tone="blue"
+                className="text-[11px]"
+              />
             </div>
           </div>
         );
@@ -737,14 +991,94 @@ export const FactoryNode = memo(function FactoryNode({
       return (
         <div className="flex w-full flex-col gap-1">
           <KvRow
-            label="分流策略"
+            label="输入优先"
+            value={inputPriorityText}
+            tone={hasCustomInputPriority ? 'teal' : 'muted'}
+            className="text-[11px]"
+          />
+          <KvRow
+            label="输出优先"
             value={formatSplitterMode(data.splitterMode)}
             tone="blue"
+            className="text-[11px]"
           />
           <KvRow
             label="转发速率"
             value={`${throughput.toFixed(1)} /m`}
             tone={throughput > 0 ? 'teal' : 'muted'}
+            className="text-[11px]"
+          />
+        </div>
+      );
+    }
+
+    // 3a. Spray Coater (lg: 248px)
+    if (data.buildingId === 'spray_coater') {
+      const tierInfo = formatSprayCoaterTier(runtime?.proliferatorTier);
+      const charges = runtime?.proliferatorCharges ?? 0;
+      return (
+        <div className="flex w-full flex-col gap-1">
+          <KvRow
+            label="药剂档位"
+            value={tierInfo.label}
+            tone={tierInfo.tone}
+            className="text-[11px]"
+          />
+          <KvRow
+            label="剩余喷涂"
+            value={`${charges.toFixed(1)} 次`}
+            tone={charges > 0 ? tierInfo.tone : 'muted'}
+            className="text-[11px]"
+          />
+          <KvRow
+            label="过货吞吐"
+            value={`${throughput.toFixed(1)} /m`}
+            tone={throughput > 0 ? 'teal' : 'muted'}
+            className="text-[11px]"
+          />
+          <KvRow
+            label="节点功耗"
+            value={
+              isLowPowerStandby
+                ? `${formatPowerKw(powerKw)} · 待机5%`
+                : formatPowerKw(powerKw)
+            }
+            tone={isLowPowerStandby ? 'muted' : 'orange'}
+            className="text-[11px]"
+          />
+        </div>
+      );
+    }
+
+    // 3a2. Automatic Piler (md: 210px)
+    if (data.buildingId === 'automatic_piler') {
+      const piledLayers = runtime?.piledLayers ?? maxBeltStack;
+      return (
+        <div className="flex w-full flex-col gap-1">
+          <KvRow
+            label="输出集装"
+            value={
+              <StateTag tone={piledLayers > 1 ? 'blue' : 'muted'}>
+                ×{piledLayers} 集装
+              </StateTag>
+            }
+            className="text-[11px]"
+          />
+          <KvRow
+            label="集装吞吐"
+            value={`${throughput.toFixed(1)} /m`}
+            tone={throughput > 0 ? 'teal' : 'muted'}
+            className="text-[11px]"
+          />
+          <KvRow
+            label="节点功耗"
+            value={
+              isLowPowerStandby
+                ? `${formatPowerKw(powerKw)} · 待机5%`
+                : formatPowerKw(powerKw)
+            }
+            tone={isLowPowerStandby ? 'muted' : 'orange'}
+            className="text-[11px]"
           />
         </div>
       );
@@ -1019,6 +1353,13 @@ export const FactoryNode = memo(function FactoryNode({
       const isIls = data.buildingId === 'interstellar_logistics_station';
       const droneCount = runtime?.droneCount ?? data.droneCount ?? 0;
       const vesselCount = runtime?.vesselCount ?? data.vesselCount ?? 0;
+      const warperCount = runtime?.warperCount ?? data.warperCount ?? 0;
+      const warpStarved = Boolean(runtime?.warpStarved);
+      const showWarperRow =
+        isIls &&
+        (unlockedTechIds.includes('space_warper_systems') ||
+          warperCount > 0 ||
+          warpStarved);
       const activeDrones = runtime?.activeDrones ?? 0;
       const activeVessels = runtime?.activeVessels ?? 0;
       const configuredSlots = (data.logisticsSlots ?? []).filter(
@@ -1074,6 +1415,47 @@ export const FactoryNode = memo(function FactoryNode({
               <span className="text-[9.5px] font-semibold"> /m</span>
             </span>
           </div>
+
+          {/* Space Warper Reserve & Cross-System Warp Starvation Alert (ILS) */}
+          {showWarperRow ? (
+            <div className="flex items-center justify-between gap-1.5 rounded-[2px] border border-subtle bg-cell px-1.5 py-0.5 text-[10.5px] tabular-nums">
+              <span className="inline-flex min-w-0 items-center gap-1 text-fg-secondary">
+                <GameIcon
+                  kind="item"
+                  id="space_warper"
+                  size={14}
+                  alt="空间翘曲器"
+                  fallbackCode="WRP"
+                  fallbackTone="purple"
+                />
+                <span className="truncate">翘曲器</span>
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {warpStarved ? (
+                  <StateTag
+                    tone="orange"
+                    bordered
+                    className="text-[9.5px]"
+                    title="跨星系运输航线正等待装填空间翘曲器（每航次消耗 2 枚）"
+                  >
+                    缺翘曲器
+                  </StateTag>
+                ) : null}
+                <span
+                  className={cn(
+                    'font-bold',
+                    warpStarved
+                      ? 'text-amber'
+                      : warperCount > 0
+                        ? 'text-quantum'
+                        : 'text-fg-muted',
+                  )}
+                >
+                  {warperCount} / 200
+                </span>
+              </div>
+            </div>
+          ) : null}
 
           {/* Logistics Slots Summary */}
           {configuredSlots.length > 0 ? (
@@ -1225,40 +1607,43 @@ export const FactoryNode = memo(function FactoryNode({
       const d2Pct = Math.min(50, stackCount);
       const h2Pct = 100 - d2Pct;
       return (
-        <div className="flex w-full items-center gap-2.5">
-          <div className="flex h-12 w-[82px] shrink-0 items-center justify-center gap-1 rounded-[3px] border border-quantum/45 bg-cell px-1">
-            <GameIcon
-              kind="item"
-              id="hydrogen"
-              size={28}
-              alt="氢"
-              fallbackCode="H2"
-              fallbackTone="blue"
-            />
-            <ArrowRight className="h-3 w-3 shrink-0 text-fg-muted" />
-            <GameIcon
-              kind="item"
-              id="deuterium"
-              size={28}
-              alt="重氢"
-              fallbackCode="D2"
-              fallbackTone="purple"
-            />
+        <div className="flex w-full flex-col gap-1.5">
+          <div className="flex w-full items-center gap-2.5">
+            <div className="flex h-12 w-[82px] shrink-0 items-center justify-center gap-1 rounded-[3px] border border-quantum/45 bg-cell px-1">
+              <GameIcon
+                kind="item"
+                id="hydrogen"
+                size={28}
+                alt="氢"
+                fallbackCode="H2"
+                fallbackTone="blue"
+              />
+              <ArrowRight className="h-3 w-3 shrink-0 text-fg-muted" />
+              <GameIcon
+                kind="item"
+                id="deuterium"
+                size={28}
+                alt="重氢"
+                fallbackCode="D2"
+                fallbackTone="purple"
+              />
+            </div>
+            <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+              <span className="truncate text-[10.5px] font-bold text-quantum tabular-nums">
+                氢回流 {h2Pct}% | 重氢 {d2Pct}%
+              </span>
+              <span
+                className={cn(
+                  'text-[15.5px] font-extrabold leading-tight tabular-nums',
+                  throughput > 0 ? 'text-quantum' : 'text-fg-muted',
+                )}
+              >
+                {throughput.toFixed(1)}{' '}
+                <span className="text-[10.5px] font-semibold">/m 重氢</span>
+              </span>
+            </div>
           </div>
-          <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-            <span className="truncate text-[10.5px] font-bold text-quantum tabular-nums">
-              氢回流 {h2Pct}% | 重氢 {d2Pct}%
-            </span>
-            <span
-              className={cn(
-                'text-[15.5px] font-extrabold leading-tight tabular-nums',
-                throughput > 0 ? 'text-quantum' : 'text-fg-muted',
-              )}
-            >
-              {throughput.toFixed(1)}{' '}
-              <span className="text-[10.5px] font-semibold">/m 重氢</span>
-            </span>
-          </div>
+          {renderProliferatorRow()}
         </div>
       );
     }
@@ -1681,129 +2066,89 @@ export const FactoryNode = memo(function FactoryNode({
       const isDualOut = Boolean(primaryOut && secondaryOut);
 
       return (
-        <div className="flex w-full items-center gap-2.5">
-          {/* Left prominent product chamber: 82x48 dual bay or 48x48 single bay */}
-          <div
-            className={cn(
-              'flex h-12 shrink-0 items-center justify-center rounded-[3px] border border-subtle bg-cell',
-              isDualOut ? 'w-[82px] gap-1 px-1' : 'w-12',
-            )}
-          >
-            {isDualOut && primaryOut && secondaryOut ? (
-              <>
+        <div className="flex w-full flex-col gap-1.5">
+          <div className="flex w-full items-center gap-2.5">
+            {/* Left prominent product chamber: 82x48 dual bay or 48x48 single bay */}
+            <div
+              className={cn(
+                'flex h-12 shrink-0 items-center justify-center rounded-[3px] border border-subtle bg-cell',
+                isDualOut ? 'w-[82px] gap-1 px-1' : 'w-12',
+              )}
+            >
+              {isDualOut && primaryOut && secondaryOut ? (
+                <>
+                  <GameIcon
+                    kind="item"
+                    id={primaryOut.id}
+                    size={35}
+                    alt={primaryOut.name}
+                    fallbackCode={primaryOut.shortCode}
+                    fallbackTone={primaryOut.tone}
+                  />
+                  <GameIcon
+                    kind="item"
+                    id={secondaryOut.id}
+                    size={35}
+                    alt={secondaryOut.name}
+                    fallbackCode={secondaryOut.shortCode}
+                    fallbackTone={secondaryOut.tone}
+                  />
+                </>
+              ) : primaryOut ? (
                 <GameIcon
                   kind="item"
                   id={primaryOut.id}
-                  size={35}
+                  size={42}
                   alt={primaryOut.name}
                   fallbackCode={primaryOut.shortCode}
                   fallbackTone={primaryOut.tone}
                 />
-                <GameIcon
-                  kind="item"
-                  id={secondaryOut.id}
-                  size={35}
-                  alt={secondaryOut.name}
-                  fallbackCode={secondaryOut.shortCode}
-                  fallbackTone={secondaryOut.tone}
+              ) : (
+                <span className="text-[10px] font-bold text-fg-muted">NONE</span>
+              )}
+            </div>
+
+            {/* Right recipe selector + throughput + ingredients */}
+            <div className="flex min-w-0 flex-1 flex-col justify-center gap-1">
+              {isVisitor ? (
+                <span className="truncate text-[11.5px] font-semibold leading-tight text-fg-primary">
+                  {activeRecipe?.name ?? '未选配方'}
+                </span>
+              ) : (
+                <RecipePickerPopover
+                  recipes={buildingRecipes}
+                  activeRecipeId={data.recipeId}
+                  unlockedRecipeIds={unlockedRecipes}
+                  speedMultiplier={buildingDef.speedMultiplier}
+                  variant="node"
+                  open={recipePickerOpen}
+                  onOpenChange={setRecipePickerOpen}
+                  onSelect={(r) => {
+                    if (tryUpdateNodeConfig(id, { recipeId: r.id })) {
+                      toast.info('已切换配方', {
+                        description: `${data.label} → ${r.name}`,
+                      });
+                    }
+                  }}
                 />
-              </>
-            ) : primaryOut ? (
-              <GameIcon
-                kind="item"
-                id={primaryOut.id}
-                size={42}
-                alt={primaryOut.name}
-                fallbackCode={primaryOut.shortCode}
-                fallbackTone={primaryOut.tone}
-              />
-            ) : (
-              <span className="text-[10px] font-bold text-fg-muted">NONE</span>
-            )}
-          </div>
+              )}
 
-          {/* Right recipe selector + throughput + ingredients */}
-          <div className="flex min-w-0 flex-1 flex-col justify-center gap-1">
-            {isVisitor ? (
-              <span className="truncate text-[11.5px] font-semibold leading-tight text-fg-primary">
-                {activeRecipe?.name ?? '未选配方'}
-              </span>
-            ) : (
-              <RecipePickerPopover
-                recipes={buildingRecipes}
-                activeRecipeId={data.recipeId}
-                unlockedRecipeIds={unlockedRecipes}
-                speedMultiplier={buildingDef.speedMultiplier}
-                variant="node"
-                open={recipePickerOpen}
-                onOpenChange={setRecipePickerOpen}
-                onSelect={(r) => {
-                  if (tryUpdateNodeConfig(id, { recipeId: r.id })) {
-                    toast.info('已切换配方', {
-                      description: `${data.label} → ${r.name}`,
-                    });
-                  }
-                }}
-              />
-            )}
-
-            {activeRecipe && activeRecipe.inputs.length > 3 ? (
-              <div className="flex flex-col gap-1">
-                <span
-                  className={cn(
-                    'truncate text-[15.5px] font-extrabold leading-tight tabular-nums',
-                    faultTone !== 'none'
-                      ? TONE_TEXT_CLASS[faultTone]
-                      : throughput > 0
-                        ? TONE_TEXT_CLASS[statusTone]
-                        : 'text-fg-muted',
-                  )}
-                >
-                  {throughput.toFixed(1)}{' '}
-                  <span className="text-[10.5px] font-semibold">/m</span>
-                </span>
-                <div className="flex flex-wrap items-center gap-1 text-[9.5px] text-fg-secondary tabular-nums">
-                  <span className="text-fg-muted">入:</span>
-                  {activeRecipe.inputs.map((slot) => {
-                    const inp = ITEMS_BY_ID[slot.itemId];
-                    return (
-                      <span
-                        key={slot.itemId}
-                        title={`${inp.name} ×${slot.amount}`}
-                        className="inline-flex items-center gap-0.5 rounded-[2px] border border-subtle bg-cell px-1 py-0.5"
-                      >
-                        <GameIcon
-                          kind="item"
-                          id={inp.id}
-                          size={12}
-                          alt={inp.name}
-                          fallbackCode={inp.shortCode}
-                          fallbackTone={inp.tone}
-                        />
-                        <span className="font-semibold">{slot.amount}</span>
-                      </span>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : (
-              <div className="flex items-baseline justify-between gap-1.5">
-                <span
-                  className={cn(
-                    'truncate text-[16px] font-extrabold leading-tight tabular-nums',
-                    faultTone !== 'none'
-                      ? TONE_TEXT_CLASS[faultTone]
-                      : throughput > 0
-                        ? TONE_TEXT_CLASS[statusTone]
-                        : 'text-fg-muted',
-                  )}
-                >
-                  {throughput.toFixed(1)}{' '}
-                  <span className="text-[10.5px] font-semibold">/m</span>
-                </span>
-
-                {activeRecipe ? (
-                  <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-fg-secondary tabular-nums">
+              {activeRecipe && activeRecipe.inputs.length > 3 ? (
+                <div className="flex flex-col gap-1">
+                  <span
+                    className={cn(
+                      'truncate text-[15.5px] font-extrabold leading-tight tabular-nums',
+                      faultTone !== 'none'
+                        ? TONE_TEXT_CLASS[faultTone]
+                        : throughput > 0
+                          ? TONE_TEXT_CLASS[statusTone]
+                          : 'text-fg-muted',
+                    )}
+                  >
+                    {throughput.toFixed(1)}{' '}
+                    <span className="text-[10.5px] font-semibold">/m</span>
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1 text-[9.5px] text-fg-secondary tabular-nums">
                     <span className="text-fg-muted">入:</span>
                     {activeRecipe.inputs.map((slot) => {
                       const inp = ITEMS_BY_ID[slot.itemId];
@@ -1811,27 +2156,70 @@ export const FactoryNode = memo(function FactoryNode({
                         <span
                           key={slot.itemId}
                           title={`${inp.name} ×${slot.amount}`}
-                          className="inline-flex items-center gap-0.5"
+                          className="inline-flex items-center gap-0.5 rounded-[2px] border border-subtle bg-cell px-1 py-0.5"
                         >
                           <GameIcon
                             kind="item"
                             id={inp.id}
-                            size={14}
+                            size={12}
                             alt={inp.name}
                             fallbackCode={inp.shortCode}
                             fallbackTone={inp.tone}
                           />
-                          <span className="text-[9.5px] font-semibold">
-                            {slot.amount}
-                          </span>
+                          <span className="font-semibold">{slot.amount}</span>
                         </span>
                       );
                     })}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-baseline justify-between gap-1.5">
+                  <span
+                    className={cn(
+                      'truncate text-[16px] font-extrabold leading-tight tabular-nums',
+                      faultTone !== 'none'
+                        ? TONE_TEXT_CLASS[faultTone]
+                        : throughput > 0
+                          ? TONE_TEXT_CLASS[statusTone]
+                          : 'text-fg-muted',
+                    )}
+                  >
+                    {throughput.toFixed(1)}{' '}
+                    <span className="text-[10.5px] font-semibold">/m</span>
                   </span>
-                ) : null}
-              </div>
-            )}
+
+                  {activeRecipe ? (
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-fg-secondary tabular-nums">
+                      <span className="text-fg-muted">入:</span>
+                      {activeRecipe.inputs.map((slot) => {
+                        const inp = ITEMS_BY_ID[slot.itemId];
+                        return (
+                          <span
+                            key={slot.itemId}
+                            title={`${inp.name} ×${slot.amount}`}
+                            className="inline-flex items-center gap-0.5"
+                          >
+                            <GameIcon
+                              kind="item"
+                              id={inp.id}
+                              size={14}
+                              alt={inp.name}
+                              fallbackCode={inp.shortCode}
+                              fallbackTone={inp.tone}
+                            />
+                            <span className="text-[9.5px] font-semibold">
+                              {slot.amount}
+                            </span>
+                          </span>
+                        );
+                      })}
+                    </span>
+                  ) : null}
+                </div>
+              )}
+            </div>
           </div>
+          {renderProliferatorRow()}
         </div>
       );
     }
@@ -1977,6 +2365,7 @@ export const FactoryNode = memo(function FactoryNode({
               </span>
             </div>
           )}
+          {renderProliferatorRow()}
         </div>
       );
     }
@@ -2074,7 +2463,13 @@ export const FactoryNode = memo(function FactoryNode({
     hasOutputConnected;
 
   const recipeIoTooltip = useMemo(() => {
-    if (!isRecipeMachine || !activeRecipe || isRecipeFlowing || recipePickerOpen) {
+    if (
+      !isRecipeMachine ||
+      !activeRecipe ||
+      isRecipeFlowing ||
+      recipePickerOpen ||
+      prolifPopoverOpen
+    ) {
       return null;
     }
 
@@ -2191,6 +2586,7 @@ export const FactoryNode = memo(function FactoryNode({
     hasOutputConnected,
     isRecipeFlowing,
     isRecipeMachine,
+    prolifPopoverOpen,
     recipePickerOpen,
     rotationSpec.inputSideLabel,
     rotationSpec.outputSideLabel,
@@ -2233,6 +2629,7 @@ export const FactoryNode = memo(function FactoryNode({
                 parallelCount={stackCount}
                 flowArrow={canRotate ? rotationSpec.arrow : undefined}
                 flowRotated={rotation !== 0}
+                headerBadge={headerBadge}
                 headerMeta={headerMeta}
                 headerMetaTone={headerMetaTone}
                 statusLabel={formatStatusLabel(status)}

@@ -11,7 +11,13 @@ import { ITEMS_BY_ID, type ItemId } from '@/data/items';
 import { isVeinCouplingBuildingPair } from '@/data/ports';
 import { useGraphStore, usePreferencesStore, useRuntimeStore } from '@/stores';
 import { getCanvasPalette, type CanvasPalette } from '@/styles/canvasPalette';
-import type { EngineeringEdgeData, FactoryNodeData, SemanticTone } from '@/types';
+import type {
+  EngineeringEdgeData,
+  FactoryNodeData,
+  ProliferatorTier,
+  ResolvedTheme,
+  SemanticTone,
+} from '@/types';
 
 type DecodedIcon = ImageBitmap | HTMLImageElement;
 
@@ -68,6 +74,86 @@ function toneToColor(
     case 'teal':
     default:
       return palette.teal;
+  }
+}
+
+interface SprayColorCache {
+  theme: ResolvedTheme | null;
+  colors: Record<1 | 2 | 3, string>;
+}
+
+function readSprayTierColors(
+  theme: ResolvedTheme,
+  palette: CanvasPalette,
+  cache: SprayColorCache,
+): Record<1 | 2 | 3, string> {
+  if (cache.theme === theme) return cache.colors;
+  const computed =
+    typeof document !== 'undefined'
+      ? getComputedStyle(document.documentElement)
+      : null;
+  const c1 = computed?.getPropertyValue('--accent-orange').trim() || palette.orange;
+  const c2 = computed?.getPropertyValue('--accent-teal').trim() || palette.teal;
+  const c3 = computed?.getPropertyValue('--accent-blue').trim() || palette.blue;
+  cache.theme = theme;
+  cache.colors = { 1: c1, 2: c2, 3: c3 };
+  return cache.colors;
+}
+
+function drawStackedPulseSquare(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  itemColor: string,
+  sprayColor: string | null,
+  bedColor: string,
+  stackLayers: 1 | 2 | 4,
+  baseAlpha: number,
+): void {
+  if (stackLayers === 4) {
+    // 3-tier compact stepped pulse stack representing x4 piled cargo stream
+    ctx.fillStyle = itemColor;
+    ctx.globalAlpha = baseAlpha * 0.38;
+    ctx.fillRect(x - 1, y - 1, 5.5, 5.5);
+    ctx.globalAlpha = baseAlpha * 0.68;
+    ctx.fillRect(x - 2.5, y - 2.5, 5.5, 5.5);
+    ctx.globalAlpha = baseAlpha;
+    ctx.fillRect(x - 4, y - 4, 5.5, 5.5);
+
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = sprayColor ?? bedColor;
+    ctx.strokeRect(x - 4.25, y - 4.25, 6, 6);
+    return;
+  }
+
+  if (stackLayers === 2) {
+    // 2-tier staggered pulse stack (+2px, +2px auxiliary lower square)
+    ctx.fillStyle = itemColor;
+    ctx.globalAlpha = baseAlpha * 0.52;
+    ctx.fillRect(x - 1, y - 1, 6, 6);
+    ctx.globalAlpha = baseAlpha;
+    ctx.fillRect(x - 3, y - 3, 6, 6);
+
+    if (sprayColor) {
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = sprayColor;
+      ctx.strokeRect(x - 3.5, y - 3.5, 7, 7);
+    } else {
+      ctx.lineWidth = 0.75;
+      ctx.strokeStyle = bedColor;
+      ctx.strokeRect(x - 3, y - 3, 6, 6);
+    }
+    return;
+  }
+
+  // Standard 6x6 solid square pulse
+  ctx.fillStyle = itemColor;
+  ctx.globalAlpha = baseAlpha;
+  ctx.fillRect(x - 3, y - 3, 6, 6);
+  if (sprayColor) {
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = sprayColor;
+    ctx.strokeRect(x - 3.5, y - 3.5, 7, 7);
   }
 }
 
@@ -373,6 +459,10 @@ export function ParticleFlowOverlay() {
     let rafId = 0;
     let lastTime = performance.now();
     let elapsedSec = 0;
+    const sprayColorCache: SprayColorCache = {
+      theme: null,
+      colors: { 1: '', 2: '', 3: '' },
+    };
 
     // Per-edge polyline geometry cache keyed by edge.id to avoid per-frame SVG parsing
     const geomCache = new Map<
@@ -402,6 +492,11 @@ export function ParticleFlowOverlay() {
       const [vx, vy, zoom] = rfState.transform;
       const prefs = usePreferencesStore.getState();
       const palette = getCanvasPalette(prefs.resolvedTheme);
+      const sprayColors = readSprayTierColors(
+        prefs.resolvedTheme,
+        palette,
+        sprayColorCache,
+      );
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
@@ -521,6 +616,9 @@ export function ParticleFlowOverlay() {
           const isSelected = Boolean(edge.selected);
 
           const itemId = edgeMetric?.itemId ?? edgeData?.itemId ?? null;
+          const stackLayers: 1 | 2 | 4 = edgeMetric?.stackLayers ?? 1;
+          const sprayLevel: ProliferatorTier = edgeMetric?.sprayLevel ?? 0;
+          const sprayColor = sprayLevel !== 0 ? sprayColors[sprayLevel] : null;
           const itemColor = isBlocked
             ? palette.red
             : isOverloaded
@@ -534,12 +632,27 @@ export function ParticleFlowOverlay() {
               const offset = isBlocked
                 ? 14
                 : (elapsedSec * tierStyle.speedPxPerSec * 0.8 + eIdx * 11) % spacing;
-              ctx.fillStyle = isBlocked ? palette.red : itemColor;
-              ctx.globalAlpha = isBlocked ? 0.75 : 0.65;
+              const ugAlpha = isBlocked ? 0.75 : 0.65;
+              const ugColor = isBlocked ? palette.red : itemColor;
               for (let d = offset; d < geom.totalLen - 8; d += spacing) {
                 if (d < 8) continue;
                 const pt = sampleGeometryAtDistance(geom, d);
-                ctx.fillRect(pt.x - 2.5, pt.y - 2.5, 5, 5);
+                if (stackLayers > 1 || sprayColor) {
+                  drawStackedPulseSquare(
+                    ctx,
+                    pt.x,
+                    pt.y,
+                    ugColor,
+                    sprayColor,
+                    palette.beltBed,
+                    stackLayers,
+                    ugAlpha,
+                  );
+                } else {
+                  ctx.fillStyle = ugColor;
+                  ctx.globalAlpha = ugAlpha;
+                  ctx.fillRect(pt.x - 2.5, pt.y - 2.5, 5, 5);
+                }
               }
               ctx.globalAlpha = 1;
             }
@@ -614,26 +727,69 @@ export function ParticleFlowOverlay() {
             if (d < 10) continue;
             const pt = sampleGeometryAtDistance(geom, d);
 
-            // Far-zoom solid square pulse (6x6 per AGENTS.md spec, or fallback while icon loads)
+            // Far-zoom solid square pulse (6x6 per AGENTS.md spec, stepped stack + spray border)
             if (iconAlpha < 0.99 || !icon) {
-              ctx.globalAlpha = icon ? 1 - iconAlpha : 1;
-              ctx.fillStyle = itemColor;
-              ctx.fillRect(pt.x - 3, pt.y - 3, 6, 6);
+              const pulseAlpha = icon ? 1 - iconAlpha : 1;
+              drawStackedPulseSquare(
+                ctx,
+                pt.x,
+                pt.y,
+                itemColor,
+                sprayColor,
+                palette.beltBed,
+                stackLayers,
+                pulseAlpha,
+              );
             }
 
             // Near-zoom real pre-decoded item icon on crisp engineering tray
             if (iconAlpha > 0.01 && icon) {
+              // Stepped backing trays for x2 / x4 piled streams
+              if (stackLayers === 4) {
+                ctx.globalAlpha = iconAlpha * 0.36;
+                ctx.fillStyle = palette.beltTrayBg;
+                ctx.fillRect(pt.x - 4, pt.y - 4, 16, 16);
+                ctx.strokeStyle = sprayColor ?? palette.blue;
+                ctx.lineWidth = 1;
+                ctx.strokeRect(pt.x - 4, pt.y - 4, 16, 16);
+              }
+              if (stackLayers >= 2) {
+                ctx.globalAlpha = iconAlpha * 0.62;
+                ctx.fillStyle = palette.beltTrayBg;
+                ctx.fillRect(pt.x - 6, pt.y - 6, 16, 16);
+                ctx.strokeStyle = sprayColor ?? palette.blue;
+                ctx.lineWidth = 1;
+                ctx.strokeRect(pt.x - 6, pt.y - 6, 16, 16);
+              }
+
               ctx.globalAlpha = iconAlpha;
               ctx.fillStyle = palette.beltTrayBg;
               ctx.fillRect(pt.x - 8, pt.y - 8, 16, 16);
               ctx.strokeStyle = isBlocked
                 ? palette.red
-                : isOverloaded
-                  ? palette.orange
-                  : palette.beltTrayBorder;
-              ctx.lineWidth = 1;
+                : sprayColor
+                  ? sprayColor
+                  : isOverloaded
+                    ? palette.orange
+                    : palette.beltTrayBorder;
+              ctx.lineWidth = sprayColor ? 1.35 : 1;
               ctx.strokeRect(pt.x - 8, pt.y - 8, 16, 16);
               ctx.drawImage(icon, pt.x - 7, pt.y - 7, 14, 14);
+
+              // Crisp corner pip marking active proliferator spray coating
+              if (sprayColor) {
+                ctx.fillStyle = sprayColor;
+                ctx.fillRect(pt.x + 4.5, pt.y - 7.5, 3, 3);
+              }
+
+              // Compact bottom-right pip ticks marking x2 / x4 stacked layers
+              if (stackLayers > 1) {
+                ctx.fillStyle = palette.blue;
+                ctx.fillRect(pt.x + 5, pt.y + 5, 2.5, 2.5);
+                if (stackLayers === 4) {
+                  ctx.fillRect(pt.x + 1.5, pt.y + 5, 2.5, 2.5);
+                }
+              }
             }
           }
           ctx.globalAlpha = 1;

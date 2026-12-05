@@ -7,6 +7,7 @@ import {
   useUpdateNodeInternals,
   useViewport,
   type Connection,
+  type Edge,
   type EdgeTypes,
   type NodeTypes,
   type OnConnectEnd,
@@ -17,6 +18,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   type DragEvent,
   type MouseEvent,
 } from 'react';
@@ -34,18 +36,25 @@ import {
   resolveHandlePosition,
 } from '@/canvas/beltGeometry';
 import {
+  AppButton,
   AppContextMenu,
+  AppPopover,
+  GameIcon,
+  KvRow,
+  StateTag,
   toast,
   useConfirm,
   type AppMenuEntry,
 } from '@/components/ui';
 import {
   BELT_SPECS,
+  BELT_TIER_LIST,
   type BeltTier,
 } from '@/data/belts';
 import { BUILDINGS_BY_ID, type BuildingId } from '@/data/buildings';
 import {
   BACKPACK_SLOT_LIMIT,
+  ITEMS_BY_ID,
   calcSlotHeadroom,
   type ItemId,
 } from '@/data/items';
@@ -59,10 +68,12 @@ import { getMaxBeltTier, getUnlockedBuildings } from '@/data/techTree';
 import { cn } from '@/lib/cn';
 import {
   clearBoardWithRefund,
+  demolishEdgeWithRefund,
   demolishEdgesWithRefund,
   demolishNodesWithRefund,
   tryBatchRotateNodes,
   tryConnectBelt,
+  tryConvertEdgeToTunnel,
   tryCopySelectedNodes,
   tryDuplicateNode,
   tryMergeBeltOntoEdge,
@@ -72,15 +83,22 @@ import {
   tryRedoGraphAction,
   tryUndoGraphAction,
   tryUpdateNodeConfig,
+  tryUpgradeEdgeBeltTier,
 } from '@/services/factoryActions';
 import {
   useAuthStore,
+  useEdgeRuntime,
   useGraphStore,
   usePreferencesStore,
   useRuntimeStore,
 } from '@/stores';
 import type { GraphHistorySnapshot } from '@/stores/useGraphStore';
-import type { FactoryNodeData } from '@/types';
+import type {
+  EngineeringEdgeData,
+  FactoryNodeData,
+  ProliferatorTier,
+  SemanticTone,
+} from '@/types';
 import { DRAG_BLUEPRINT_MIME, DRAG_BUILDING_MIME } from './LeftPaletteSidebar';
 
 const NODE_TYPES: NodeTypes = {
@@ -138,12 +156,247 @@ function getNodePortSignature(data: FactoryNodeData): string {
   return `${data.buildingId}|${data.rotation ?? 0}|${data.recipeId ?? ''}|${data.labMode ?? ''}|${data.receiverMode ?? ''}`;
 }
 
+function formatEdgeSprayLabel(level: ProliferatorTier): {
+  short: string;
+  label: string;
+  tone: SemanticTone;
+} {
+  switch (level) {
+    case 3:
+      return { short: 'Mk.III喷涂', label: 'Mk.III (+25%/+100%)', tone: 'blue' };
+    case 2:
+      return { short: 'Mk.II喷涂', label: 'Mk.II (+20%/+50%)', tone: 'teal' };
+    case 1:
+      return { short: 'Mk.I喷涂', label: 'Mk.I (+12.5%/+25%)', tone: 'orange' };
+    case 0:
+    default:
+      return { short: '未喷涂', label: '未喷涂', tone: 'muted' };
+  }
+}
+
+interface EdgeQuickPopoverProps {
+  edge: Edge<EngineeringEdgeData>;
+  x: number;
+  y: number;
+  isVisitor: boolean;
+  onClose: () => void;
+}
+
+function EdgeQuickPopover({
+  edge,
+  x,
+  y,
+  isVisitor,
+  onClose,
+}: EdgeQuickPopoverProps) {
+  const edgeRuntime = useEdgeRuntime(edge.id);
+  const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
+  const maxUnlockedTier = getMaxBeltTier(unlockedTechIds);
+
+  const tier: BeltTier = edge.data?.beltTier ?? 1;
+  const beltSpec = BELT_SPECS[tier];
+  const isVeinCoupling = edge.data?.isVeinCoupling === true;
+  const isUnderground =
+    edge.data?.isUnderground === true ||
+    (edge.sourceHandle === 'ug-out' && edge.targetHandle === 'ug-in');
+
+  const flowRate = edgeRuntime?.flowRatePerMin ?? 0;
+  const capacityPerMin = edgeRuntime?.capacityPerMin ?? beltSpec.ratePerMin;
+  const stackLayers = edgeRuntime?.stackLayers ?? 1;
+  const sprayLevel: ProliferatorTier = edgeRuntime?.sprayLevel ?? 0;
+  const sprayInfo = formatEdgeSprayLabel(sprayLevel);
+  const isBlocked = Boolean(edgeRuntime?.blocked);
+  const utilizationPct = Math.round((edgeRuntime?.utilization ?? 0) * 100);
+  const carriedItemId = edgeRuntime?.itemId ?? edge.data?.itemId ?? null;
+  const carriedItem = carriedItemId ? ITEMS_BY_ID[carriedItemId] : null;
+
+  const summaryParts = [
+    `${flowRate.toFixed(0)} / ${capacityPerMin.toFixed(0)} /m`,
+    ...(stackLayers > 1 ? [`×${stackLayers}集装`] : []),
+    ...(sprayLevel > 0 ? [sprayInfo.short] : []),
+  ];
+
+  return (
+    <AppPopover
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      side="top"
+      align="center"
+      title={
+        isVeinCoupling
+          ? 'VEIN LINK // 矿脉采集耦合'
+          : isUnderground
+            ? `TUNNEL // ${edge.data?.label ?? '地下隧道传送带'}`
+            : `BELT // ${beltSpec.name}`
+      }
+      className="w-[264px]"
+      trigger={
+        <span
+          aria-hidden="true"
+          style={{ left: x, top: y }}
+          className="pointer-events-none absolute h-px w-px"
+        />
+      }
+    >
+      <div className="space-y-2 text-[11px] tabular-nums">
+        {/* Item & Bandwidth Headline */}
+        <div className="flex items-center justify-between gap-2 rounded-[3px] border border-subtle bg-cell px-2 py-1.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            {carriedItem ? (
+              <GameIcon
+                kind="item"
+                id={carriedItem.id}
+                size={18}
+                alt={carriedItem.name}
+                fallbackCode={carriedItem.shortCode}
+                fallbackTone={carriedItem.tone}
+              />
+            ) : null}
+            <span className="truncate font-bold text-fg-primary">
+              {carriedItem ? carriedItem.name : '空载传送带'}
+            </span>
+          </div>
+          <StateTag
+            tone={
+              isBlocked
+                ? 'red'
+                : utilizationPct > 92
+                  ? 'orange'
+                  : edgeRuntime?.active
+                    ? 'teal'
+                    : 'muted'
+            }
+          >
+            {isBlocked ? 'BLOCKED' : `${utilizationPct}%`}
+          </StateTag>
+        </div>
+
+        {!isVeinCoupling ? (
+          <>
+            <div className="rounded-[2px] border border-subtle bg-base px-2 py-1 text-center text-[11px] font-bold text-teal">
+              {summaryParts.join(' · ')}
+            </div>
+
+            <div className="space-y-0.5">
+              <KvRow
+                label="实时吞吐 / 上限"
+                value={`${flowRate.toFixed(0)} / ${capacityPerMin.toFixed(0)} /m`}
+                tone={isBlocked ? 'red' : flowRate > 0 ? 'teal' : 'muted'}
+                className="text-[11px]"
+              />
+              <KvRow
+                label="集装堆叠"
+                value={
+                  <StateTag tone={stackLayers > 1 ? 'blue' : 'muted'}>
+                    {stackLayers > 1 ? `×${stackLayers} 集装` : '×1 单层'}
+                  </StateTag>
+                }
+                className="text-[11px]"
+              />
+              <KvRow
+                label="增产喷涂"
+                value={sprayInfo.label}
+                tone={sprayInfo.tone}
+                className="text-[11px]"
+              />
+            </div>
+
+            {!isVisitor ? (
+              <div className="space-y-1.5 border-t border-subtle pt-1.5">
+                <div className="grid grid-cols-3 gap-1">
+                  {BELT_TIER_LIST.map((spec) => {
+                    const unlocked = spec.tier <= maxUnlockedTier;
+                    const active = tier === spec.tier;
+                    return (
+                      <AppButton
+                        key={spec.tier}
+                        size="xs"
+                        variant={active ? 'primary' : 'default'}
+                        disabled={!unlocked}
+                        onClick={() => tryUpgradeEdgeBeltTier(edge.id, spec.tier)}
+                        className="justify-center text-[10.5px]"
+                      >
+                        {spec.code}
+                      </AppButton>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-1">
+                  {!isUnderground ? (
+                    <AppButton
+                      size="xs"
+                      className="flex-1 justify-center text-[10.5px]"
+                      onClick={() => {
+                        if (tryConvertEdgeToTunnel(edge.id)) {
+                          onClose();
+                        }
+                      }}
+                    >
+                      转为地下隧道
+                    </AppButton>
+                  ) : null}
+                  <AppButton
+                    size="xs"
+                    variant="danger"
+                    className={cn(
+                      'justify-center text-[10.5px]',
+                      isUnderground ? 'w-full' : 'px-2.5',
+                    )}
+                    onClick={() => {
+                      if (demolishEdgeWithRefund(edge.id)) {
+                        onClose();
+                      }
+                    }}
+                  >
+                    拆除
+                  </AppButton>
+                </div>
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <div className="space-y-1">
+            <KvRow
+              label="采集流率"
+              value={`${flowRate.toFixed(1)} /m`}
+              tone={flowRate > 0 ? 'blue' : 'muted'}
+              className="text-[11px]"
+            />
+            {!isVisitor ? (
+              <AppButton
+                size="xs"
+                variant="danger"
+                className="w-full justify-center text-[10.5px]"
+                onClick={() => {
+                  if (demolishEdgeWithRefund(edge.id)) {
+                    onClose();
+                  }
+                }}
+              >
+                断开矿脉连接
+              </AppButton>
+            ) : null}
+          </div>
+        )}
+      </div>
+    </AppPopover>
+  );
+}
+
 function CanvasStageInner() {
   const { screenToFlowPosition, fitView, zoomIn, zoomOut } = useReactFlow();
   const rfStoreApi = useStoreApi();
   const updateNodeInternals = useUpdateNodeInternals();
   const confirm = useConfirm();
   const lastContextPointRef = useRef<{ x: number; y: number }>({ x: 320, y: 200 });
+  const stageContainerRef = useRef<HTMLElement | null>(null);
+  const [edgePopover, setEdgePopover] = useState<{
+    edgeId: string;
+    x: number;
+    y: number;
+  } | null>(null);
   const multiSelectPointerRef = useRef(false);
   const dragStartSnapshotRef = useRef<{
     boardId: string;
@@ -181,10 +434,19 @@ function CanvasStageInner() {
   );
   const edges = graph?.edges ?? EMPTY_EDGES;
 
-  // Reset in-flight drag snapshot when switching boards
+  // Reset in-flight drag snapshot & edge popover when switching boards
   useEffect(() => {
     dragStartSnapshotRef.current = null;
+    setEdgePopover(null);
   }, [activeBoardId]);
+
+  const activePopoverEdge = useMemo(
+    () =>
+      edgePopover
+        ? edges.find((e) => e.id === edgePopover.edgeId) ?? null
+        : null,
+    [edgePopover, edges],
+  );
 
   // Keep React Flow handleBounds fresh across rotation, batch upgrade, recipe change, and Undo/Redo,
   // including nodes currently unmounted outside the viewport under onlyRenderVisibleElements.
@@ -685,14 +947,18 @@ function CanvasStageInner() {
 
       if (event.key === '1' || event.key === '2' || event.key === '3') {
         const tier = Number(event.key) as BeltTier;
-        const maxTier = getMaxBeltTier(
-          useRuntimeStore.getState().global.unlockedTechIds,
-        );
+        const runtimeGlobal = useRuntimeStore.getState().global;
+        const maxTier = getMaxBeltTier(runtimeGlobal.unlockedTechIds);
         if (tier <= maxTier) {
           event.preventDefault();
           usePreferencesStore.getState().setActiveBeltTier(tier);
+          const stackCap = runtimeGlobal.maxBeltStack;
+          const baseRate = BELT_SPECS[tier].ratePerMin;
           toast.info(`已切换铺设传送带：${BELT_SPECS[tier].name}`, {
-            description: `运力 ${BELT_SPECS[tier].ratePerMin}/m`,
+            description:
+              stackCap > 1
+                ? `单层 ${baseRate}/m · 集装 ×${stackCap} 上限 ${baseRate * stackCap}/m`
+                : `运力 ${baseRate}/m`,
           });
         }
         return;
@@ -809,6 +1075,7 @@ function CanvasStageInner() {
   return (
     <AppContextMenu items={canvasContextItems}>
       <section
+        ref={stageContainerRef}
         aria-label="CAD 工程画布工作区"
         onDragOver={handleDragOver}
         onDrop={handleDrop}
@@ -887,8 +1154,10 @@ function CanvasStageInner() {
           onPaneClick={() => {
             setSelectedNodeId(null);
             setSelectedEdgeId(null);
+            setEdgePopover(null);
           }}
           onNodeClick={(event, node) => {
+            setEdgePopover(null);
             if (event.shiftKey || event.metaKey || event.ctrlKey) {
               toggleNodeSelection(node.id);
               multiSelectPointerRef.current = false;
@@ -896,7 +1165,21 @@ function CanvasStageInner() {
             }
             setSelectedNodeId(node.id);
           }}
-          onEdgeClick={(_event, edge) => setSelectedEdgeId(edge.id)}
+          onEdgeClick={(event, edge) => {
+            setSelectedEdgeId(edge.id);
+            const rect = stageContainerRef.current?.getBoundingClientRect();
+            if (rect) {
+              const relX = Math.max(
+                24,
+                Math.min(rect.width - 24, event.clientX - rect.left),
+              );
+              const relY = Math.max(
+                24,
+                Math.min(rect.height - 24, event.clientY - rect.top),
+              );
+              setEdgePopover({ edgeId: edge.id, x: relX, y: relY });
+            }
+          }}
           multiSelectionKeyCode={['Shift', 'Meta', 'Control']}
           onMoveEnd={(_event, viewport) => setActiveViewport(viewport)}
           defaultViewport={graph?.viewport ?? STARTER_DEFAULT_VIEWPORT}
@@ -915,6 +1198,16 @@ function CanvasStageInner() {
           <ParticleFlowOverlay />
           <CanvasToolbar />
         </ReactFlow>
+
+        {edgePopover && activePopoverEdge ? (
+          <EdgeQuickPopover
+            edge={activePopoverEdge}
+            x={edgePopover.x}
+            y={edgePopover.y}
+            isVisitor={isVisitor}
+            onClose={() => setEdgePopover(null)}
+          />
+        ) : null}
       </section>
     </AppContextMenu>
   );

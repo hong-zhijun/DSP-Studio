@@ -39,6 +39,7 @@ import type {
   BlueprintPortMapping,
   EngineeringEdgeData,
   FactoryNodeData,
+  SemanticTone,
 } from '@/types';
 
 export const COPIED_BLUEPRINTS_STORAGE_KEY = 'dsp-studio:copied-blueprints';
@@ -172,6 +173,7 @@ function buildBlueprintSpecFromSelection(
           internalNodeId: n.id,
           internalHandleId: p.id,
           itemId: p.itemId,
+          ...(p.kind ? { kind: p.kind } : {}),
         });
       }
     }
@@ -184,6 +186,7 @@ function buildBlueprintSpecFromSelection(
           internalNodeId: n.id,
           internalHandleId: p.id,
           itemId: p.itemId,
+          ...(p.kind ? { kind: p.kind } : {}),
         });
       }
     }
@@ -275,6 +278,82 @@ function formatCostBrief(cost: MaterialCost): string {
   return totalKeys > 4 ? `${parts.join('、')} 等` : parts.join('、');
 }
 
+interface BlueprintFeatureBadge {
+  key: string;
+  label: string;
+  tone: SemanticTone;
+}
+
+function summarizeBlueprintV5Features(
+  nodes: readonly { data: FactoryNodeData }[],
+): BlueprintFeatureBadge[] {
+  let sprayCount = 0;
+  let pilerCount = 0;
+  let speedupCount = 0;
+  let extraCount = 0;
+  let splitterPriorityCount = 0;
+
+  for (const n of nodes) {
+    if (n.data.buildingId === 'spray_coater') sprayCount += 1;
+    if (n.data.buildingId === 'automatic_piler') pilerCount += 1;
+    if (n.data.proliferatorMode === 'speedup') speedupCount += 1;
+    else if (n.data.proliferatorMode === 'extra') extraCount += 1;
+    if (
+      n.data.buildingId === 'splitter' &&
+      n.data.splitterInputPriority &&
+      n.data.splitterInputPriority !== 'balanced'
+    ) {
+      splitterPriorityCount += 1;
+    }
+  }
+
+  const badges: BlueprintFeatureBadge[] = [];
+  if (sprayCount > 0) {
+    badges.push({ key: 'spray', label: `喷涂×${sprayCount}`, tone: 'orange' });
+  }
+  if (pilerCount > 0) {
+    badges.push({ key: 'piler', label: `集装×${pilerCount}`, tone: 'blue' });
+  }
+  if (speedupCount > 0) {
+    badges.push({ key: 'speedup', label: `加速×${speedupCount}`, tone: 'orange' });
+  }
+  if (extraCount > 0) {
+    badges.push({ key: 'extra', label: `增产×${extraCount}`, tone: 'teal' });
+  }
+  if (splitterPriorityCount > 0) {
+    badges.push({
+      key: 'split-in',
+      label: `入优先×${splitterPriorityCount}`,
+      tone: 'teal',
+    });
+  }
+  return badges;
+}
+
+function getNodeV5PreviewTag(data: FactoryNodeData): BlueprintFeatureBadge | null {
+  if (data.buildingId === 'spray_coater') {
+    return { key: 'spr', label: '喷涂机', tone: 'orange' };
+  }
+  if (data.buildingId === 'automatic_piler') {
+    return { key: 'pil', label: '集装机', tone: 'blue' };
+  }
+  if (data.buildingId === 'splitter' && data.splitterInputPriority) {
+    if (data.splitterInputPriority === 'top_priority') {
+      return { key: 'in-top', label: '上入口优先', tone: 'teal' };
+    }
+    if (data.splitterInputPriority === 'bottom_priority') {
+      return { key: 'in-bot', label: '下入口优先', tone: 'teal' };
+    }
+  }
+  if (data.proliferatorMode === 'speedup') {
+    return { key: 'prolif-spd', label: '生产加速', tone: 'orange' };
+  }
+  if (data.proliferatorMode === 'extra') {
+    return { key: 'prolif-ext', label: '额外产出', tone: 'teal' };
+  }
+  return null;
+}
+
 export function PackBlueprintDialog({
   open,
   onOpenChange,
@@ -341,6 +420,7 @@ export function PackBlueprintDialog({
         outCount: 0,
         internalEdgeCount: 0,
         invalidNodes: [] as Node<FactoryNodeData>[],
+        v5Features: [] as BlueprintFeatureBadge[],
       };
     }
     const idSet = new Set(selectedNodeIds);
@@ -373,6 +453,7 @@ export function PackBlueprintDialog({
       outCount,
       internalEdgeCount: internalEdges.length,
       invalidNodes,
+      v5Features: summarizeBlueprintV5Features(nodes),
     };
   }, [activeGraph, selectedNodeIds]);
 
@@ -616,15 +697,32 @@ export function PackBlueprintDialog({
                   value={`${preview.inCount} 进 / ${preview.outCount} 出`}
                   tone="teal"
                 />
+                {preview.v5Features.length > 0 ? (
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5 text-[11px]">
+                    <span className="text-fg-secondary">增产 / 集装配置</span>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {preview.v5Features.map((feat) => (
+                        <StateTag
+                          key={feat.key}
+                          tone={feat.tone}
+                          className="text-[10px]"
+                        >
+                          {feat.label}
+                        </StateTag>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
                 <div className="mt-2 max-h-[150px] space-y-1 overflow-y-auto border-t border-subtle pt-2">
                   {preview.nodes.map((n) => {
                     const def = BUILDINGS_BY_ID[n.data.buildingId];
+                    const v5Tag = getNodeV5PreviewTag(n.data);
                     return (
                       <div
                         key={n.id}
-                        className="flex items-center justify-between rounded-[2px] border border-subtle bg-panel px-2 py-1 text-[11px]"
+                        className="flex items-center justify-between gap-1.5 rounded-[2px] border border-subtle bg-panel px-2 py-1 text-[11px]"
                       >
-                        <span className="inline-flex items-center gap-1.5 truncate">
+                        <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
                           <GameIcon
                             kind="building"
                             id={n.data.buildingId}
@@ -634,9 +732,16 @@ export function PackBlueprintDialog({
                           />
                           <span className="truncate">{n.data.label}</span>
                         </span>
-                        <span className="text-[10px] text-fg-muted tabular-nums">
-                          ×{n.data.stackCount}
-                        </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {v5Tag ? (
+                            <StateTag tone={v5Tag.tone} className="text-[9.5px]">
+                              {v5Tag.label}
+                            </StateTag>
+                          ) : null}
+                          <span className="text-[10px] text-fg-muted tabular-nums">
+                            ×{n.data.stackCount}
+                          </span>
+                        </div>
                       </div>
                     );
                   })}
@@ -659,6 +764,7 @@ export function PackBlueprintDialog({
               <div className="max-h-[175px] space-y-1.5 overflow-y-auto pr-0.5">
                 {savedBlueprints.map((bp) => {
                   const isCopied = copiedId === bp.templateId;
+                  const bpFeatures = summarizeBlueprintV5Features(bp.internalNodes);
                   return (
                     <div
                       key={bp.templateId}
@@ -675,6 +781,19 @@ export function PackBlueprintDialog({
                           {bp.internalNodes.length} 建筑 · {bp.inputPorts.length} 进 /{' '}
                           {bp.outputPorts.length} 出 · {formatCostBrief(bp.buildCost)}
                         </div>
+                        {bpFeatures.length > 0 ? (
+                          <div className="mt-1 flex flex-wrap items-center gap-1">
+                            {bpFeatures.map((feat) => (
+                              <StateTag
+                                key={feat.key}
+                                tone={feat.tone}
+                                className="text-[9.5px]"
+                              >
+                                {feat.label}
+                              </StateTag>
+                            ))}
+                          </div>
+                        ) : null}
                       </div>
                       <AppButton
                         size="xs"
@@ -762,6 +881,25 @@ export function PackBlueprintDialog({
                     <div className="text-[10.5px] text-fg-muted">
                       建造造价：{formatCostBrief(decodedImport.spec.buildCost)}
                     </div>
+                    {(() => {
+                      const importFeatures = summarizeBlueprintV5Features(
+                        decodedImport.spec.internalNodes,
+                      );
+                      if (importFeatures.length === 0) return null;
+                      return (
+                        <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                          {importFeatures.map((feat) => (
+                            <StateTag
+                              key={feat.key}
+                              tone={feat.tone}
+                              className="text-[9.5px]"
+                            >
+                              {feat.label}
+                            </StateTag>
+                          ))}
+                        </div>
+                      );
+                    })()}
                   </div>
                 ) : (
                   <div className="rounded-[3px] border border-danger/50 bg-danger-soft px-2.5 py-1.5 text-[11px] text-danger">

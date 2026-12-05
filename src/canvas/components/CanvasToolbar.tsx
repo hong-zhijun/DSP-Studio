@@ -13,7 +13,14 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { PackBlueprintDialog } from '@/app/components/PackBlueprintDialog';
-import { AppButton, AppTooltip, GameIcon, IconButton, toast } from '@/components/ui';
+import {
+  AppButton,
+  AppTooltip,
+  GameIcon,
+  IconButton,
+  StateTag,
+  toast,
+} from '@/components/ui';
 import { BELT_SPECS, BELT_TIER_LIST, type BeltTier } from '@/data/belts';
 import { ITEMS_BY_ID, type ItemId } from '@/data/items';
 import { TECH_BY_ID, getMaxBeltTier } from '@/data/techTree';
@@ -59,6 +66,7 @@ export function CanvasToolbar() {
   );
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
+  const maxBeltStack = useRuntimeStore((s) => s.global.maxBeltStack);
 
   const maxUnlockedTier = getMaxBeltTier(unlockedTechIds);
   const effectiveBeltTier = Math.min(activeBeltTier, maxUnlockedTier) as BeltTier;
@@ -138,6 +146,11 @@ export function CanvasToolbar() {
                     <div className="font-bold text-fg-primary">
                       {spec.name} · {spec.ratePerMin}/m ({spec.ratePerSec}/s) [{spec.tier}]
                     </div>
+                    {maxBeltStack > 1 ? (
+                      <div className="font-semibold text-sky">
+                        集装 ×{maxBeltStack} 带宽上限：{spec.ratePerMin * maxBeltStack}/m
+                      </div>
+                    ) : null}
                     <div className="text-fg-secondary">
                       每组造价：{formatUnitCost(spec.unitBuildCost)}
                     </div>
@@ -184,6 +197,30 @@ export function CanvasToolbar() {
               </AppTooltip>
             );
           })}
+          {maxBeltStack > 1 ? (
+            <AppTooltip
+              side="top"
+              content={
+                <div className="space-y-1 text-[11px] tabular-nums">
+                  <div className="font-bold text-sky">
+                    全局传送带集装上限：×{maxBeltStack} 层
+                  </div>
+                  <div className="text-fg-secondary">
+                    自动集装机、物流塔、轨道采集器、大型采矿机及高并联阵列出货带宽已倍增至最高{' '}
+                    <strong className="text-teal">{1800 * maxBeltStack}/m</strong>
+                  </div>
+                  <div className="text-fg-muted">
+                    黄带 {360 * maxBeltStack}/m · 绿带 {720 * maxBeltStack}/m · 蓝带{' '}
+                    {1800 * maxBeltStack}/m
+                  </div>
+                </div>
+              }
+            >
+              <StateTag tone="blue" bordered className="ml-0.5 cursor-default">
+                集装 ×{maxBeltStack}
+              </StateTag>
+            </AppTooltip>
+          ) : null}
         </div>
 
         <div className="mx-0.5 h-4 w-px bg-subtle" />

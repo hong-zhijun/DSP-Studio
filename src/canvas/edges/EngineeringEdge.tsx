@@ -11,7 +11,7 @@ import { BELT_SPECS } from '@/data/belts';
 import { ITEMS_BY_ID } from '@/data/items';
 import { cn } from '@/lib/cn';
 import { useEdgeRuntime } from '@/stores';
-import type { EngineeringEdgeData, SemanticTone } from '@/types';
+import type { EngineeringEdgeData, ProliferatorTier, SemanticTone } from '@/types';
 import { BELT_EDGE_BORDER_RADIUS, BELT_EDGE_OFFSET } from '../beltGeometry';
 
 const LABEL_TONE_TEXT: Record<SemanticTone, string> = {
@@ -22,6 +22,25 @@ const LABEL_TONE_TEXT: Record<SemanticTone, string> = {
   purple: 'text-quantum border-quantum/50',
   muted: 'text-fg-muted border-subtle',
 };
+
+const SPRAY_LABEL_CLASS: Record<1 | 2 | 3, string> = {
+  1: 'text-amber',
+  2: 'text-teal',
+  3: 'text-sky',
+};
+
+function formatSprayCode(level: ProliferatorTier): string {
+  switch (level) {
+    case 3:
+      return 'Mk.III';
+    case 2:
+      return 'Mk.II';
+    case 1:
+      return 'Mk.I';
+    default:
+      return '';
+  }
+}
 
 export const EngineeringEdge = memo(function EngineeringEdge({
   id,
@@ -58,6 +77,9 @@ export const EngineeringEdge = memo(function EngineeringEdge({
 
   const utilization = runtime?.utilization ?? 0;
   const flowRate = runtime?.flowRatePerMin ?? 0;
+  const capacityPerMin = runtime?.capacityPerMin ?? beltSpec.ratePerMin;
+  const stackLayers = runtime?.stackLayers ?? 1;
+  const sprayLevel: ProliferatorTier = runtime?.sprayLevel ?? 0;
   const isBlocked = Boolean(runtime?.blocked);
   const isOverloaded = !isBlocked && !isVeinCoupling && utilization > 0.92;
   const isActive = Boolean(runtime?.active);
@@ -157,10 +179,28 @@ export const EngineeringEdge = memo(function EngineeringEdge({
             <span>
               {isBlocked
                 ? 'BLOCKED'
-                : isOverloaded
-                  ? `FULL ${flowRate.toFixed(0)}/m`
-                  : `${flowRate.toFixed(0)}/m`}
+                : selected && !isVeinCoupling
+                  ? `${flowRate.toFixed(0)} / ${capacityPerMin.toFixed(0)} /m`
+                  : isOverloaded
+                    ? `FULL ${flowRate.toFixed(0)}/${capacityPerMin.toFixed(0)}/m`
+                    : `${flowRate.toFixed(0)}/m`}
             </span>
+            {!isVeinCoupling && stackLayers > 1 ? (
+              <>
+                <span>·</span>
+                <span className="text-sky">
+                  ×{stackLayers}集装
+                </span>
+              </>
+            ) : null}
+            {!isVeinCoupling && sprayLevel !== 0 ? (
+              <>
+                <span>·</span>
+                <span className={SPRAY_LABEL_CLASS[sprayLevel]}>
+                  {formatSprayCode(sprayLevel)}喷涂
+                </span>
+              </>
+            ) : null}
           </div>
         </EdgeLabelRenderer>
       ) : null}
