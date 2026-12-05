@@ -2,10 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   SOLAR_SYSTEM_PLANETS,
   createExpansionPlanetGraph,
+  createPlanetBoardGraph,
   createStarterPlanetWorkspace,
   getPlanetIconId,
   isFixedTerrainBuilding,
   normalizeTerrainBoardGraph,
+  type PlanetSlot,
 } from '@/data/starterPlanet';
 import type { EngineEvent, EngineStateSnapshot } from '@/engine/protocol';
 import { KEEPALIVE_MAX_BYTES, uploadMySaveKeepalive } from '@/services/api/savesApi';
@@ -609,5 +611,40 @@ describe('Force cache purge & planet icon mapping', () => {
     expect(getPlanetIconId({ id: 'board-gas-giant' })).toBe('gas_giant');
     expect(getPlanetIconId({ id: 'planet-5' })).toBe('lava_acid');
     expect(getPlanetIconId({ id: 'planet-6' })).toBe('blue_giant_moon');
+  });
+
+  it('places starter iron/copper #01 near the landing zone and scatters other resources far & irregularly across all 6 planets', () => {
+    const starter = createStarterPlanetWorkspace(20261205);
+    const nodes = starter.graphs[starter.activeBoardId].nodes;
+
+    const iron01 = nodes.find((n) => n.id === 'vein-iron-01')!;
+    const copper01 = nodes.find((n) => n.id === 'vein-copper-01')!;
+    const originDist = (n: { position: { x: number; y: number } }) =>
+      Math.hypot(n.position.x - 520, n.position.y - 460);
+
+    const maxStarterEssentialDist = Math.max(originDist(iron01), originDist(copper01));
+    const distantNodes = nodes.filter(
+      (n) => n.id !== 'vein-iron-01' && n.id !== 'vein-copper-01',
+    );
+    for (const n of distantNodes) {
+      expect(originDist(n)).toBeGreaterThan(maxStarterEssentialDist);
+    }
+
+    const xs = nodes.map((n) => n.position.x);
+    const ys = nodes.map((n) => n.position.y);
+    expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(6500);
+    expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(4500);
+
+    for (const slot of [1, 2, 3, 4, 5, 6] as PlanetSlot[]) {
+      const g = createPlanetBoardGraph(slot, 20261205 + slot);
+      expect(g.nodes.length).toBeGreaterThanOrEqual(6);
+      for (let i = 0; i < g.nodes.length; i++) {
+        for (let j = i + 1; j < g.nodes.length; j++) {
+          const dx = Math.abs(g.nodes[i].position.x - g.nodes[j].position.x);
+          const dy = Math.abs(g.nodes[i].position.y - g.nodes[j].position.y);
+          expect(dx >= 760 || dy >= 500).toBe(true);
+        }
+      }
+    }
   });
 });

@@ -1167,7 +1167,7 @@ function CanvasStageInner() {
           connectionLineType={ConnectionLineType.SmoothStep}
           snapToGrid
           snapGrid={[10, 10]}
-          minZoom={0.12}
+          minZoom={0.06}
           maxZoom={2.5}
           deleteKeyCode={null}
           proOptions={{ hideAttribution: true }}

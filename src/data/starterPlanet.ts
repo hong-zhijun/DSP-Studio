@@ -170,20 +170,20 @@ export function getStarSystemForBoard(
   return 'home';
 }
 
-export const STARTER_DEFAULT_VIEWPORT: Viewport = { x: 40, y: 25, zoom: 0.25 };
+export const STARTER_DEFAULT_VIEWPORT: Viewport = { x: 40, y: 40, zoom: 0.5 };
 
 /**
  * Maximum rendered dimensions of FactoryNode (wide_complex = 266px, tower height = 150px).
- * Used to guarantee expansive factory plains (>= 680px horizontal / >= 440px vertical)
+ * Used to guarantee expansive factory plains (>= 760px horizontal / >= 500px vertical)
  * between every pair of terrain node bounding boxes.
  */
 export const TERRAIN_NODE_BOX_WIDTH = 266;
 export const TERRAIN_NODE_BOX_HEIGHT = 150;
-export const MIN_TERRAIN_GAP_X = 680;
-export const MIN_TERRAIN_GAP_Y = 440;
+export const MIN_TERRAIN_GAP_X = 760;
+export const MIN_TERRAIN_GAP_Y = 500;
 
-const MIN_ORIGIN_DX = TERRAIN_NODE_BOX_WIDTH + MIN_TERRAIN_GAP_X; // 946px
-const MIN_ORIGIN_DY = TERRAIN_NODE_BOX_HEIGHT + MIN_TERRAIN_GAP_Y; // 590px
+const MIN_ORIGIN_DX = TERRAIN_NODE_BOX_WIDTH + MIN_TERRAIN_GAP_X; // 1026px
+const MIN_ORIGIN_DY = TERRAIN_NODE_BOX_HEIGHT + MIN_TERRAIN_GAP_Y; // 650px
 
 export function isFixedTerrainBuilding(buildingId: BuildingId): boolean {
   return buildingId === 'ore_vein' || buildingId === 'landing_pod';
@@ -210,16 +210,17 @@ interface TerrainNodeBlueprint {
 }
 
 /**
- * Wide planetary frontier layout (~4600×3200) with open central plains:
- * Leaves 1000~2000px open plains between resource clusters so players can lay out
- * starting wind turbines, smelting arrays, storage hubs, and multi-stage factories.
+ * Expansive irregular planetary frontier layout (~9200×6400):
+ * Starter essentials (iron #01 & copper #01) stay relatively close to the initial landing zone,
+ * while stone, coal, water, secondary iron/copper, and crude oil are scattered much farther out
+ * in asymmetric, non-circular geological pockets.
  */
 const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   {
     id: 'vein-iron-01',
-    anchor: { x: 260, y: 360 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 520, y: 460 },
+    jitterX: 140,
+    jitterY: 110,
     data: {
       buildingId: 'ore_vein',
       label: '富铁矿簇 #01',
@@ -231,9 +232,9 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: 'vein-copper-01',
-    anchor: { x: 340, y: 1780 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 1540, y: 880 },
+    jitterX: 160,
+    jitterY: 120,
     data: {
       buildingId: 'ore_vein',
       label: '红铜矿簇 #01',
@@ -245,9 +246,9 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: 'vein-stone-01',
-    anchor: { x: 1820, y: 180 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 3560, y: 420 },
+    jitterX: 320,
+    jitterY: 220,
     data: {
       buildingId: 'ore_vein',
       label: '灰岩石矿簇 #01',
@@ -259,9 +260,9 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: 'vein-coal-01',
-    anchor: { x: 3680, y: 320 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 1180, y: 3160 },
+    jitterX: 320,
+    jitterY: 240,
     data: {
       buildingId: 'ore_vein',
       label: '黑煤矿簇 #01',
@@ -273,9 +274,9 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: 'vein-iron-02',
-    anchor: { x: 4160, y: 1520 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 6940, y: 1240 },
+    jitterX: 380,
+    jitterY: 280,
     data: {
       buildingId: 'ore_vein',
       label: '富铁矿簇 #02',
@@ -287,9 +288,9 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: 'vein-copper-02',
-    anchor: { x: 2040, y: 2780 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 5260, y: 4920 },
+    jitterX: 380,
+    jitterY: 280,
     data: {
       buildingId: 'ore_vein',
       label: '红铜矿簇 #02',
@@ -301,9 +302,9 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: 'vein-water-01',
-    anchor: { x: 220, y: 2920 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 4720, y: 2380 },
+    jitterX: 360,
+    jitterY: 260,
     data: {
       buildingId: 'ore_vein',
       label: '海岸水源 #01',
@@ -315,9 +316,9 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: 'vein-oil-01',
-    anchor: { x: 3560, y: 2480 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 8560, y: 3120 },
+    jitterX: 400,
+    jitterY: 300,
     data: {
       buildingId: 'ore_vein',
       label: '原油渗出点 #01',
@@ -330,9 +331,9 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: 'vein-oil-02',
-    anchor: { x: 4520, y: 3120 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 2540, y: 5980 },
+    jitterX: 400,
+    jitterY: 300,
     data: {
       buildingId: 'ore_vein',
       label: '原油渗出点 #02',
@@ -347,10 +348,38 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
 
 const DESERT_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   {
+    id: `${DESERT_BOARD_ID}-vein-iron-01`,
+    anchor: { x: 540, y: 520 },
+    jitterX: 140,
+    jitterY: 110,
+    data: {
+      buildingId: 'ore_vein',
+      label: '富铁矿簇 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'iron_ore',
+      veinPorts: 2,
+    },
+  },
+  {
+    id: `${DESERT_BOARD_ID}-vein-copper-01`,
+    anchor: { x: 1620, y: 780 },
+    jitterX: 160,
+    jitterY: 120,
+    data: {
+      buildingId: 'ore_vein',
+      label: '红铜矿簇 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'copper_ore',
+      veinPorts: 2,
+    },
+  },
+  {
     id: `${DESERT_BOARD_ID}-vein-silicon-01`,
-    anchor: { x: 260, y: 280 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 3480, y: 1460 },
+    jitterX: 320,
+    jitterY: 240,
     data: {
       buildingId: 'ore_vein',
       label: '晶硅矿簇 #01',
@@ -362,9 +391,9 @@ const DESERT_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: `${DESERT_BOARD_ID}-vein-titanium-01`,
-    anchor: { x: 1940, y: 240 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 960, y: 2940 },
+    jitterX: 320,
+    jitterY: 240,
     data: {
       buildingId: 'ore_vein',
       label: '荒漠钛矿 #01',
@@ -375,66 +404,10 @@ const DESERT_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
     },
   },
   {
-    id: `${DESERT_BOARD_ID}-vein-silicon-02`,
-    anchor: { x: 3720, y: 320 },
-    jitterX: 80,
-    jitterY: 60,
-    data: {
-      buildingId: 'ore_vein',
-      label: '晶硅矿簇 #02',
-      enabled: true,
-      stackCount: 1,
-      veinResource: 'silicon_ore',
-      veinPorts: 3,
-    },
-  },
-  {
-    id: `${DESERT_BOARD_ID}-vein-iron-01`,
-    anchor: { x: 340, y: 1520 },
-    jitterX: 80,
-    jitterY: 60,
-    data: {
-      buildingId: 'ore_vein',
-      label: '富铁矿簇 #01',
-      enabled: true,
-      stackCount: 1,
-      veinResource: 'iron_ore',
-      veinPorts: 2,
-    },
-  },
-  {
-    id: `${DESERT_BOARD_ID}-vein-titanium-02`,
-    anchor: { x: 2120, y: 1480 },
-    jitterX: 80,
-    jitterY: 60,
-    data: {
-      buildingId: 'ore_vein',
-      label: '荒漠钛矿 #02',
-      enabled: true,
-      stackCount: 1,
-      veinResource: 'titanium_ore',
-      veinPorts: 3,
-    },
-  },
-  {
-    id: `${DESERT_BOARD_ID}-vein-copper-01`,
-    anchor: { x: 3960, y: 1560 },
-    jitterX: 80,
-    jitterY: 60,
-    data: {
-      buildingId: 'ore_vein',
-      label: '红铜矿簇 #01',
-      enabled: true,
-      stackCount: 1,
-      veinResource: 'copper_ore',
-      veinPorts: 2,
-    },
-  },
-  {
     id: `${DESERT_BOARD_ID}-vein-stone-01`,
-    anchor: { x: 280, y: 2780 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 5420, y: 560 },
+    jitterX: 360,
+    jitterY: 240,
     data: {
       buildingId: 'ore_vein',
       label: '灰岩石矿簇 #01',
@@ -445,10 +418,38 @@ const DESERT_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
     },
   },
   {
+    id: `${DESERT_BOARD_ID}-vein-silicon-02`,
+    anchor: { x: 7640, y: 1880 },
+    jitterX: 380,
+    jitterY: 280,
+    data: {
+      buildingId: 'ore_vein',
+      label: '晶硅矿簇 #02',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'silicon_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${DESERT_BOARD_ID}-vein-titanium-02`,
+    anchor: { x: 4380, y: 4160 },
+    jitterX: 380,
+    jitterY: 280,
+    data: {
+      buildingId: 'ore_vein',
+      label: '荒漠钛矿 #02',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'titanium_ore',
+      veinPorts: 3,
+    },
+  },
+  {
     id: `${DESERT_BOARD_ID}-vein-silicon-03`,
-    anchor: { x: 1980, y: 2760 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 2180, y: 5720 },
+    jitterX: 400,
+    jitterY: 300,
     data: {
       buildingId: 'ore_vein',
       label: '晶硅矿簇 #03',
@@ -460,9 +461,9 @@ const DESERT_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: `${DESERT_BOARD_ID}-vein-titanium-03`,
-    anchor: { x: 3820, y: 2820 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 8280, y: 5140 },
+    jitterX: 400,
+    jitterY: 300,
     data: {
       buildingId: 'ore_vein',
       label: '荒漠钛矿 #03',
@@ -476,10 +477,52 @@ const DESERT_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
 
 const CRYO_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   {
+    id: `${CRYO_BOARD_ID}-vein-silicon-01`,
+    anchor: { x: 620, y: 580 },
+    jitterX: 160,
+    jitterY: 120,
+    data: {
+      buildingId: 'ore_vein',
+      label: '冰原硅矿 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'silicon_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${CRYO_BOARD_ID}-vein-titanium-01`,
+    anchor: { x: 1740, y: 980 },
+    jitterX: 180,
+    jitterY: 140,
+    data: {
+      buildingId: 'ore_vein',
+      label: '冰原钛矿 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'titanium_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${CRYO_BOARD_ID}-vein-water-01`,
+    anchor: { x: 3680, y: 480 },
+    jitterX: 320,
+    jitterY: 220,
+    data: {
+      buildingId: 'ore_vein',
+      label: '冰下液态海 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'water',
+      veinPorts: 2,
+    },
+  },
+  {
     id: `${CRYO_BOARD_ID}-vein-fire-ice-01`,
-    anchor: { x: 280, y: 280 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 1240, y: 3180 },
+    jitterX: 340,
+    jitterY: 240,
     data: {
       buildingId: 'ore_vein',
       label: '极地可燃冰 #01',
@@ -491,9 +534,9 @@ const CRYO_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: `${CRYO_BOARD_ID}-vein-kimberlite-01`,
-    anchor: { x: 1960, y: 260 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 5180, y: 2420 },
+    jitterX: 360,
+    jitterY: 260,
     data: {
       buildingId: 'ore_vein',
       label: '金伯利矿簇 #01',
@@ -504,80 +547,10 @@ const CRYO_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
     },
   },
   {
-    id: `${CRYO_BOARD_ID}-vein-titanium-01`,
-    anchor: { x: 3760, y: 320 },
-    jitterX: 80,
-    jitterY: 60,
-    data: {
-      buildingId: 'ore_vein',
-      label: '冰原钛矿 #01',
-      enabled: true,
-      stackCount: 1,
-      veinResource: 'titanium_ore',
-      veinPorts: 3,
-    },
-  },
-  {
-    id: `${CRYO_BOARD_ID}-vein-silicon-01`,
-    anchor: { x: 320, y: 1540 },
-    jitterX: 80,
-    jitterY: 60,
-    data: {
-      buildingId: 'ore_vein',
-      label: '冰原硅矿 #01',
-      enabled: true,
-      stackCount: 1,
-      veinResource: 'silicon_ore',
-      veinPorts: 3,
-    },
-  },
-  {
-    id: `${CRYO_BOARD_ID}-vein-water-01`,
-    anchor: { x: 2060, y: 1520 },
-    jitterX: 80,
-    jitterY: 60,
-    data: {
-      buildingId: 'ore_vein',
-      label: '冰下液态海 #01',
-      enabled: true,
-      stackCount: 1,
-      veinResource: 'water',
-      veinPorts: 2,
-    },
-  },
-  {
-    id: `${CRYO_BOARD_ID}-vein-fire-ice-02`,
-    anchor: { x: 3920, y: 1560 },
-    jitterX: 80,
-    jitterY: 60,
-    data: {
-      buildingId: 'ore_vein',
-      label: '极地可燃冰 #02',
-      enabled: true,
-      stackCount: 1,
-      veinResource: 'fire_ice',
-      veinPorts: 3,
-    },
-  },
-  {
-    id: `${CRYO_BOARD_ID}-vein-kimberlite-02`,
-    anchor: { x: 280, y: 2800 },
-    jitterX: 80,
-    jitterY: 60,
-    data: {
-      buildingId: 'ore_vein',
-      label: '金伯利矿簇 #02',
-      enabled: true,
-      stackCount: 1,
-      veinResource: 'kimberlite_ore',
-      veinPorts: 3,
-    },
-  },
-  {
     id: `${CRYO_BOARD_ID}-vein-titanium-02`,
-    anchor: { x: 2020, y: 2780 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 7420, y: 1120 },
+    jitterX: 380,
+    jitterY: 280,
     data: {
       buildingId: 'ore_vein',
       label: '冰原钛矿 #02',
@@ -588,10 +561,24 @@ const CRYO_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
     },
   },
   {
+    id: `${CRYO_BOARD_ID}-vein-fire-ice-02`,
+    anchor: { x: 4680, y: 5060 },
+    jitterX: 380,
+    jitterY: 280,
+    data: {
+      buildingId: 'ore_vein',
+      label: '极地可燃冰 #02',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'fire_ice',
+      veinPorts: 3,
+    },
+  },
+  {
     id: `${CRYO_BOARD_ID}-vein-silicon-02`,
-    anchor: { x: 3820, y: 2820 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 8420, y: 3780 },
+    jitterX: 400,
+    jitterY: 300,
     data: {
       buildingId: 'ore_vein',
       label: '冰原硅矿 #02',
@@ -601,14 +588,28 @@ const CRYO_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
       veinPorts: 3,
     },
   },
+  {
+    id: `${CRYO_BOARD_ID}-vein-kimberlite-02`,
+    anchor: { x: 2120, y: 5860 },
+    jitterX: 400,
+    jitterY: 300,
+    data: {
+      buildingId: 'ore_vein',
+      label: '金伯利矿簇 #02',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'kimberlite_ore',
+      veinPorts: 3,
+    },
+  },
 ];
 
 const GAS_GIANT_ORBIT_BLUEPRINTS: TerrainNodeBlueprint[] = [
   {
     id: `${GAS_GIANT_BOARD_ID}-orbit-01`,
-    anchor: { x: 420, y: 640 },
-    jitterX: 40,
-    jitterY: 30,
+    anchor: { x: 680, y: 740 },
+    jitterX: 160,
+    jitterY: 120,
     data: {
       buildingId: 'ore_vein',
       label: '赤道气巨轨道 #01',
@@ -620,9 +621,9 @@ const GAS_GIANT_ORBIT_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: `${GAS_GIANT_BOARD_ID}-orbit-02`,
-    anchor: { x: 1920, y: 580 },
-    jitterX: 40,
-    jitterY: 30,
+    anchor: { x: 2140, y: 1580 },
+    jitterX: 260,
+    jitterY: 180,
     data: {
       buildingId: 'ore_vein',
       label: '赤道气巨轨道 #02',
@@ -634,9 +635,9 @@ const GAS_GIANT_ORBIT_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: `${GAS_GIANT_BOARD_ID}-orbit-03`,
-    anchor: { x: 3420, y: 640 },
-    jitterX: 40,
-    jitterY: 30,
+    anchor: { x: 3920, y: 580 },
+    jitterX: 300,
+    jitterY: 200,
     data: {
       buildingId: 'ore_vein',
       label: '赤道气巨轨道 #03',
@@ -648,9 +649,9 @@ const GAS_GIANT_ORBIT_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: `${GAS_GIANT_BOARD_ID}-orbit-04`,
-    anchor: { x: 420, y: 1920 },
-    jitterX: 40,
-    jitterY: 30,
+    anchor: { x: 5460, y: 2340 },
+    jitterX: 320,
+    jitterY: 220,
     data: {
       buildingId: 'ore_vein',
       label: '赤道气巨轨道 #04',
@@ -662,9 +663,9 @@ const GAS_GIANT_ORBIT_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: `${GAS_GIANT_BOARD_ID}-orbit-05`,
-    anchor: { x: 1920, y: 1980 },
-    jitterX: 40,
-    jitterY: 30,
+    anchor: { x: 7320, y: 1120 },
+    jitterX: 340,
+    jitterY: 240,
     data: {
       buildingId: 'ore_vein',
       label: '赤道气巨轨道 #05',
@@ -676,9 +677,9 @@ const GAS_GIANT_ORBIT_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: `${GAS_GIANT_BOARD_ID}-orbit-06`,
-    anchor: { x: 3420, y: 1920 },
-    jitterX: 40,
-    jitterY: 30,
+    anchor: { x: 3240, y: 3420 },
+    jitterX: 320,
+    jitterY: 240,
     data: {
       buildingId: 'ore_vein',
       label: '赤道气巨轨道 #06',
@@ -692,94 +693,10 @@ const GAS_GIANT_ORBIT_BLUEPRINTS: TerrainNodeBlueprint[] = [
 
 const LAVA_ACID_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   {
-    id: `${LAVA_ACID_BOARD_ID}-vein-acid-01`,
-    anchor: { x: 280, y: 280 },
-    jitterX: 80,
-    jitterY: 60,
-    data: {
-      buildingId: 'ore_vein',
-      label: '硫酸海洋 #01',
-      enabled: true,
-      stackCount: 1,
-      veinResource: 'sulfuric_acid',
-      veinPorts: 3,
-    },
-  },
-  {
-    id: `${LAVA_ACID_BOARD_ID}-vein-spiniform-01`,
-    anchor: { x: 1960, y: 260 },
-    jitterX: 80,
-    jitterY: 60,
-    data: {
-      buildingId: 'ore_vein',
-      label: '刺笋结晶簇 #01',
-      enabled: true,
-      stackCount: 1,
-      veinResource: 'spiniform_stalagmite_crystal',
-      veinPorts: 3,
-    },
-  },
-  {
-    id: `${LAVA_ACID_BOARD_ID}-vein-grating-01`,
-    anchor: { x: 3760, y: 300 },
-    jitterX: 80,
-    jitterY: 60,
-    data: {
-      buildingId: 'ore_vein',
-      label: '光栅石晶脉 #01',
-      enabled: true,
-      stackCount: 1,
-      veinResource: 'optical_grating_crystal',
-      veinPorts: 3,
-    },
-  },
-  {
-    id: `${LAVA_ACID_BOARD_ID}-vein-organic-01`,
-    anchor: { x: 320, y: 1520 },
-    jitterX: 80,
-    jitterY: 60,
-    data: {
-      buildingId: 'ore_vein',
-      label: '天然有机晶体 #01',
-      enabled: true,
-      stackCount: 1,
-      veinResource: 'organic_crystal',
-      veinPorts: 3,
-    },
-  },
-  {
-    id: `${LAVA_ACID_BOARD_ID}-vein-acid-02`,
-    anchor: { x: 2040, y: 1500 },
-    jitterX: 80,
-    jitterY: 60,
-    data: {
-      buildingId: 'ore_vein',
-      label: '硫酸海洋 #02',
-      enabled: true,
-      stackCount: 1,
-      veinResource: 'sulfuric_acid',
-      veinPorts: 3,
-    },
-  },
-  {
-    id: `${LAVA_ACID_BOARD_ID}-vein-titanium-01`,
-    anchor: { x: 3860, y: 1540 },
-    jitterX: 80,
-    jitterY: 60,
-    data: {
-      buildingId: 'ore_vein',
-      label: '火山钛矿簇 #01',
-      enabled: true,
-      stackCount: 1,
-      veinResource: 'titanium_ore',
-      veinPorts: 3,
-    },
-  },
-  {
     id: `${LAVA_ACID_BOARD_ID}-vein-iron-01`,
-    anchor: { x: 280, y: 2780 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 560, y: 500 },
+    jitterX: 140,
+    jitterY: 110,
     data: {
       buildingId: 'ore_vein',
       label: '熔岩富铁矿 #01',
@@ -791,9 +708,9 @@ const LAVA_ACID_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: `${LAVA_ACID_BOARD_ID}-vein-copper-01`,
-    anchor: { x: 2020, y: 2780 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 1640, y: 940 },
+    jitterX: 160,
+    jitterY: 120,
     data: {
       buildingId: 'ore_vein',
       label: '熔岩红铜矿 #01',
@@ -805,9 +722,9 @@ const LAVA_ACID_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: `${LAVA_ACID_BOARD_ID}-vein-coal-01`,
-    anchor: { x: 3820, y: 2820 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 3420, y: 460 },
+    jitterX: 300,
+    jitterY: 220,
     data: {
       buildingId: 'ore_vein',
       label: '焦炭黑煤矿 #01',
@@ -817,101 +734,28 @@ const LAVA_ACID_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
       veinPorts: 2,
     },
   },
-];
-
-const BLUE_GIANT_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   {
-    id: `${BLUE_GIANT_BOARD_ID}-vein-unipolar-01`,
-    anchor: { x: 280, y: 280 },
-    jitterX: 80,
-    jitterY: 60,
+    id: `${LAVA_ACID_BOARD_ID}-vein-acid-01`,
+    anchor: { x: 1360, y: 3080 },
+    jitterX: 340,
+    jitterY: 240,
     data: {
       buildingId: 'ore_vein',
-      label: '单极磁石脉 #01',
+      label: '硫酸海洋 #01',
       enabled: true,
       stackCount: 1,
-      veinResource: 'unipolar_magnet',
+      veinResource: 'sulfuric_acid',
       veinPorts: 3,
     },
   },
   {
-    id: `${BLUE_GIANT_BOARD_ID}-vein-fractal-01`,
-    anchor: { x: 1980, y: 260 },
-    jitterX: 80,
-    jitterY: 60,
+    id: `${LAVA_ACID_BOARD_ID}-vein-titanium-01`,
+    anchor: { x: 4880, y: 2060 },
+    jitterX: 360,
+    jitterY: 260,
     data: {
       buildingId: 'ore_vein',
-      label: '分形硅石簇 #01',
-      enabled: true,
-      stackCount: 1,
-      veinResource: 'fractal_silicon',
-      veinPorts: 3,
-    },
-  },
-  {
-    id: `${BLUE_GIANT_BOARD_ID}-vein-unipolar-02`,
-    anchor: { x: 3760, y: 320 },
-    jitterX: 80,
-    jitterY: 60,
-    data: {
-      buildingId: 'ore_vein',
-      label: '单极磁石脉 #02',
-      enabled: true,
-      stackCount: 1,
-      veinResource: 'unipolar_magnet',
-      veinPorts: 3,
-    },
-  },
-  {
-    id: `${BLUE_GIANT_BOARD_ID}-vein-kimberlite-01`,
-    anchor: { x: 320, y: 1540 },
-    jitterX: 80,
-    jitterY: 60,
-    data: {
-      buildingId: 'ore_vein',
-      label: '蓝星金伯利 #01',
-      enabled: true,
-      stackCount: 1,
-      veinResource: 'kimberlite_ore',
-      veinPorts: 3,
-    },
-  },
-  {
-    id: `${BLUE_GIANT_BOARD_ID}-vein-fractal-02`,
-    anchor: { x: 2040, y: 1520 },
-    jitterX: 80,
-    jitterY: 60,
-    data: {
-      buildingId: 'ore_vein',
-      label: '分形硅石簇 #02',
-      enabled: true,
-      stackCount: 1,
-      veinResource: 'fractal_silicon',
-      veinPorts: 3,
-    },
-  },
-  {
-    id: `${BLUE_GIANT_BOARD_ID}-vein-silicon-01`,
-    anchor: { x: 3860, y: 1560 },
-    jitterX: 80,
-    jitterY: 60,
-    data: {
-      buildingId: 'ore_vein',
-      label: '蓝星硅石矿 #01',
-      enabled: true,
-      stackCount: 1,
-      veinResource: 'silicon_ore',
-      veinPorts: 3,
-    },
-  },
-  {
-    id: `${BLUE_GIANT_BOARD_ID}-vein-titanium-01`,
-    anchor: { x: 280, y: 2800 },
-    jitterX: 80,
-    jitterY: 60,
-    data: {
-      buildingId: 'ore_vein',
-      label: '蓝星钛石矿 #01',
+      label: '火山钛矿簇 #01',
       enabled: true,
       stackCount: 1,
       veinResource: 'titanium_ore',
@@ -919,10 +763,69 @@ const BLUE_GIANT_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
     },
   },
   {
+    id: `${LAVA_ACID_BOARD_ID}-vein-organic-01`,
+    anchor: { x: 7180, y: 1180 },
+    jitterX: 380,
+    jitterY: 280,
+    data: {
+      buildingId: 'ore_vein',
+      label: '天然有机晶体 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'organic_crystal',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${LAVA_ACID_BOARD_ID}-vein-spiniform-01`,
+    anchor: { x: 4320, y: 4640 },
+    jitterX: 380,
+    jitterY: 280,
+    data: {
+      buildingId: 'ore_vein',
+      label: '刺笋结晶簇 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'spiniform_stalagmite_crystal',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${LAVA_ACID_BOARD_ID}-vein-acid-02`,
+    anchor: { x: 8340, y: 3620 },
+    jitterX: 400,
+    jitterY: 300,
+    data: {
+      buildingId: 'ore_vein',
+      label: '硫酸海洋 #02',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'sulfuric_acid',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${LAVA_ACID_BOARD_ID}-vein-grating-01`,
+    anchor: { x: 2240, y: 5840 },
+    jitterX: 400,
+    jitterY: 300,
+    data: {
+      buildingId: 'ore_vein',
+      label: '光栅石晶脉 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'optical_grating_crystal',
+      veinPorts: 3,
+    },
+  },
+];
+
+const BLUE_GIANT_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
+  {
     id: `${BLUE_GIANT_BOARD_ID}-vein-iron-01`,
-    anchor: { x: 2020, y: 2780 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 540, y: 480 },
+    jitterX: 140,
+    jitterY: 110,
     data: {
       buildingId: 'ore_vein',
       label: '蓝星富铁矿 #01',
@@ -934,15 +837,113 @@ const BLUE_GIANT_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
   },
   {
     id: `${BLUE_GIANT_BOARD_ID}-vein-copper-01`,
-    anchor: { x: 3820, y: 2820 },
-    jitterX: 80,
-    jitterY: 60,
+    anchor: { x: 1600, y: 900 },
+    jitterX: 160,
+    jitterY: 120,
     data: {
       buildingId: 'ore_vein',
       label: '蓝星红铜矿 #01',
       enabled: true,
       stackCount: 1,
       veinResource: 'copper_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${BLUE_GIANT_BOARD_ID}-vein-silicon-01`,
+    anchor: { x: 3580, y: 520 },
+    jitterX: 320,
+    jitterY: 220,
+    data: {
+      buildingId: 'ore_vein',
+      label: '蓝星硅石矿 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'silicon_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${BLUE_GIANT_BOARD_ID}-vein-titanium-01`,
+    anchor: { x: 1220, y: 3140 },
+    jitterX: 340,
+    jitterY: 240,
+    data: {
+      buildingId: 'ore_vein',
+      label: '蓝星钛石矿 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'titanium_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${BLUE_GIANT_BOARD_ID}-vein-fractal-01`,
+    anchor: { x: 5060, y: 2260 },
+    jitterX: 360,
+    jitterY: 260,
+    data: {
+      buildingId: 'ore_vein',
+      label: '分形硅石簇 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'fractal_silicon',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${BLUE_GIANT_BOARD_ID}-vein-unipolar-01`,
+    anchor: { x: 7340, y: 1140 },
+    jitterX: 380,
+    jitterY: 280,
+    data: {
+      buildingId: 'ore_vein',
+      label: '单极磁石脉 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'unipolar_magnet',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${BLUE_GIANT_BOARD_ID}-vein-kimberlite-01`,
+    anchor: { x: 4540, y: 4820 },
+    jitterX: 380,
+    jitterY: 280,
+    data: {
+      buildingId: 'ore_vein',
+      label: '蓝星金伯利 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'kimberlite_ore',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${BLUE_GIANT_BOARD_ID}-vein-fractal-02`,
+    anchor: { x: 8460, y: 3580 },
+    jitterX: 400,
+    jitterY: 300,
+    data: {
+      buildingId: 'ore_vein',
+      label: '分形硅石簇 #02',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'fractal_silicon',
+      veinPorts: 3,
+    },
+  },
+  {
+    id: `${BLUE_GIANT_BOARD_ID}-vein-unipolar-02`,
+    anchor: { x: 2380, y: 5920 },
+    jitterX: 400,
+    jitterY: 300,
+    data: {
+      buildingId: 'ore_vein',
+      label: '单极磁石脉 #02',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'unipolar_magnet',
       veinPorts: 3,
     },
   },
@@ -986,12 +987,12 @@ function resolveOrganicPositions(
 
   for (const bp of blueprints) {
     let chosen = { ...bp.anchor };
-    for (let attempt = 0; attempt < 8; attempt++) {
+    for (let attempt = 0; attempt < 24; attempt++) {
       const offsetX = (rand() * 2 - 1) * bp.jitterX;
       const offsetY = (rand() * 2 - 1) * bp.jitterY;
       const candidate = {
-        x: Math.max(40, snapToGrid(bp.anchor.x + offsetX)),
-        y: Math.max(40, snapToGrid(bp.anchor.y + offsetY)),
+        x: Math.max(80, snapToGrid(bp.anchor.x + offsetX)),
+        y: Math.max(80, snapToGrid(bp.anchor.y + offsetY)),
       };
       if (hasSufficientCorridorClearance(candidate, placed)) {
         chosen = candidate;
@@ -1161,9 +1162,9 @@ export function createExpansionPlanetGraph(
   const expansionBlueprints: TerrainNodeBlueprint[] = [
     {
       id: `${boardId}-vein-iron-01`,
-      anchor: { x: 260, y: 320 },
-      jitterX: 90,
-      jitterY: 70,
+      anchor: { x: 540, y: 480 },
+      jitterX: 150,
+      jitterY: 110,
       data: {
         buildingId: 'ore_vein',
         label: '富铁矿簇 #01',
@@ -1175,9 +1176,9 @@ export function createExpansionPlanetGraph(
     },
     {
       id: `${boardId}-vein-copper-01`,
-      anchor: { x: 2080, y: 240 },
-      jitterX: 90,
-      jitterY: 70,
+      anchor: { x: 1580, y: 920 },
+      jitterX: 170,
+      jitterY: 130,
       data: {
         buildingId: 'ore_vein',
         label: '红铜矿簇 #01',
@@ -1189,9 +1190,9 @@ export function createExpansionPlanetGraph(
     },
     {
       id: `${boardId}-vein-stone-01`,
-      anchor: { x: 420, y: 1580 },
-      jitterX: 90,
-      jitterY: 70,
+      anchor: { x: 3720, y: 480 },
+      jitterX: 320,
+      jitterY: 220,
       data: {
         buildingId: 'ore_vein',
         label: '灰岩石矿簇 #01',
@@ -1203,9 +1204,9 @@ export function createExpansionPlanetGraph(
     },
     {
       id: `${boardId}-vein-coal-01`,
-      anchor: { x: 2240, y: 1480 },
-      jitterX: 90,
-      jitterY: 70,
+      anchor: { x: 1340, y: 3260 },
+      jitterX: 340,
+      jitterY: 240,
       data: {
         buildingId: 'ore_vein',
         label: '黑煤矿簇 #01',
@@ -1217,9 +1218,9 @@ export function createExpansionPlanetGraph(
     },
     {
       id: `${boardId}-vein-iron-02`,
-      anchor: { x: 4120, y: 540 },
-      jitterX: 90,
-      jitterY: 70,
+      anchor: { x: 6860, y: 1540 },
+      jitterX: 380,
+      jitterY: 280,
       data: {
         buildingId: 'ore_vein',
         label: '富铁矿簇 #02',
@@ -1231,9 +1232,9 @@ export function createExpansionPlanetGraph(
     },
     {
       id: `${boardId}-vein-water-01`,
-      anchor: { x: 280, y: 2820 },
-      jitterX: 90,
-      jitterY: 70,
+      anchor: { x: 4820, y: 4380 },
+      jitterX: 380,
+      jitterY: 280,
       data: {
         buildingId: 'ore_vein',
         label: '海岸水源 #01',
@@ -1245,9 +1246,9 @@ export function createExpansionPlanetGraph(
     },
     {
       id: `${boardId}-vein-oil-01`,
-      anchor: { x: 3860, y: 2560 },
-      jitterX: 90,
-      jitterY: 70,
+      anchor: { x: 8140, y: 3680 },
+      jitterX: 400,
+      jitterY: 300,
       data: {
         buildingId: 'ore_vein',
         label: '原油渗出点 #01',

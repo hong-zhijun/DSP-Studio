@@ -9,6 +9,7 @@ import {
   // Package,
   Plane,
   Plus,
+  Radar,
   Redo2,
   RotateCcw,
   Undo2,
@@ -17,6 +18,7 @@ import { useEffect, useMemo, useState } from 'react';
 // import { PackBlueprintDialog } from '@/app/components/PackBlueprintDialog';
 import {
   AppButton,
+  AppPopover,
   AppTooltip,
   GameIcon,
   IconButton,
@@ -56,7 +58,7 @@ function formatUnitCost(cost: Partial<Record<ItemId, number>>): string {
 }
 
 export function CanvasToolbar() {
-  const { zoomIn, zoomOut, fitView, setViewport } = useReactFlow();
+  const { zoomIn, zoomOut, fitView, setViewport, setCenter } = useReactFlow();
   const { zoom } = useViewport();
   const showGrid = usePreferencesStore((s) => s.showGrid);
   const setShowGrid = usePreferencesStore((s) => s.setShowGrid);
@@ -73,8 +75,10 @@ export function CanvasToolbar() {
   const maxUnlockedTier = getMaxBeltTier(unlockedTechIds);
   const effectiveBeltTier = Math.min(activeBeltTier, maxUnlockedTier) as BeltTier;
 
+  const activeBoardId = useGraphStore((s) => s.activeBoardId);
   const activeGraph = useGraphStore((s) => s.graphs[s.activeBoardId]);
   const selectedNodeId = useGraphStore((s) => s.selectedNodeId);
+  const setSelectedNodeId = useGraphStore((s) => s.setSelectedNodeId);
   const selectedEdgeId = useGraphStore((s) => s.selectedEdgeId);
   const canUndo = useGraphStore(
     (s) => (s.historyByBoard[s.activeBoardId]?.past.length ?? 0) > 0,
@@ -105,6 +109,71 @@ export function CanvasToolbar() {
       unlockedTechIds,
     ],
   );
+
+  const [veinLocatorOpen, setVeinLocatorOpen] = useState(false);
+  const [selectedVeinResource, setSelectedVeinResource] = useState<ItemId | null>(null);
+
+  const veinGroups = useMemo(() => {
+    const map = new Map<
+      ItemId,
+      {
+        resourceId: ItemId;
+        resourceName: string;
+        nodes: NonNullable<typeof activeGraph>['nodes'];
+      }
+    >();
+    const veins = (activeGraph?.nodes ?? []).filter(
+      (n) => n.data.buildingId === 'ore_vein' && Boolean(n.data.veinResource),
+    );
+    for (const node of veins) {
+      const resourceId = node.data.veinResource!;
+      const existing = map.get(resourceId);
+      if (existing) {
+        existing.nodes.push(node);
+      } else {
+        map.set(resourceId, {
+          resourceId,
+          resourceName: ITEMS_BY_ID[resourceId]?.name ?? resourceId,
+          nodes: [node],
+        });
+      }
+    }
+    return Array.from(map.values()).map((group) => ({
+      ...group,
+      nodes: [...group.nodes].sort((a, b) =>
+        a.data.label.localeCompare(b.data.label, 'zh-CN', { numeric: true }),
+      ),
+    }));
+  }, [activeGraph?.nodes]);
+
+  const totalVeinCount = useMemo(
+    () => veinGroups.reduce((sum, g) => sum + g.nodes.length, 0),
+    [veinGroups],
+  );
+
+  useEffect(() => {
+    setSelectedVeinResource(null);
+  }, [activeBoardId]);
+
+  const activeVeinGroup = useMemo(
+    () =>
+      selectedVeinResource
+        ? veinGroups.find((g) => g.resourceId === selectedVeinResource) ?? null
+        : null,
+    [selectedVeinResource, veinGroups],
+  );
+
+  const handleLocateVeinNode = (
+    node: NonNullable<typeof activeGraph>['nodes'][number],
+  ) => {
+    const width = node.measured?.width ?? 220;
+    const height = node.measured?.height ?? 116;
+    const cx = node.position.x + width / 2;
+    const cy = node.position.y + height / 2;
+    const targetZoom = Math.min(1.2, Math.max(zoom, 0.85));
+    setSelectedNodeId(node.id);
+    void setCenter(cx, cy, { zoom: targetZoom, duration: 320 });
+  };
 
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() =>
     typeof document !== 'undefined' ? Boolean(document.fullscreenElement) : false,
@@ -353,6 +422,151 @@ export function CanvasToolbar() {
         >
           <Redo2 className="h-3.5 w-3.5" />
         </IconButton>
+
+        <div className="mx-0.5 h-4 w-px bg-subtle" />
+
+        <AppPopover
+          open={veinLocatorOpen}
+          onOpenChange={setVeinLocatorOpen}
+          side="top"
+          align="start"
+          title="VEIN LOCATOR // 资源矿脉定位"
+          className="w-[348px]"
+          trigger={
+            <AppButton
+              size="xs"
+              active={veinLocatorOpen}
+              disabled={totalVeinCount === 0}
+              className="gap-1 tabular-nums"
+              title="按资源类型与序号快速定位画布上的矿脉节点"
+              aria-label="筛选并定位资源矿脉"
+            >
+              <Radar className="h-3.5 w-3.5 text-teal" />
+              <span>[资源定位]</span>
+              <span className="rounded-[2px] border border-subtle bg-base px-1 text-[10px] text-fg-muted">
+                {totalVeinCount}
+              </span>
+            </AppButton>
+          }
+        >
+          <div className="space-y-2.5 text-[11.5px]">
+            {/* Step 1: Resource Type */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[10.5px] font-semibold tracking-wider text-fg-muted uppercase">
+                <span>01 // 选择资源类型</span>
+                <span className="tabular-nums text-fg-secondary">
+                  共 {veinGroups.length} 类 / {totalVeinCount} 处
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {veinGroups.map((group) => {
+                  const isSelected = selectedVeinResource === group.resourceId;
+                  return (
+                    <button
+                      key={group.resourceId}
+                      type="button"
+                      onClick={() => setSelectedVeinResource(group.resourceId)}
+                      className={cn(
+                        'flex cursor-pointer items-center justify-between gap-1.5 rounded-[3px] border px-2 py-1.5 text-left transition-colors',
+                        isSelected
+                          ? 'border-teal bg-teal-soft font-semibold text-teal'
+                          : 'border-subtle bg-header text-fg-primary hover:border-strong hover:bg-hover',
+                      )}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <GameIcon
+                          kind="item"
+                          id={group.resourceId}
+                          size={16}
+                          alt={group.resourceName}
+                        />
+                        <span className="truncate">{group.resourceName}</span>
+                      </span>
+                      <span
+                        className={cn(
+                          'shrink-0 rounded-[2px] border px-1 text-[10px] font-bold tabular-nums',
+                          isSelected
+                            ? 'border-teal/40 bg-panel text-teal'
+                            : 'border-subtle bg-base text-fg-muted',
+                        )}
+                      >
+                        ×{group.nodes.length}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Step 2: Vein Number & Jump */}
+            <div className="space-y-1.5 border-t border-subtle pt-2">
+              <div className="flex items-center justify-between text-[10.5px] font-semibold tracking-wider text-fg-muted uppercase">
+                <span>
+                  02 // 选择资源序号
+                  {activeVeinGroup ? ` (${activeVeinGroup.resourceName})` : ''}
+                </span>
+                {activeVeinGroup ? (
+                  <StateTag tone="teal">
+                    {activeVeinGroup.nodes.length} 处可选
+                  </StateTag>
+                ) : null}
+              </div>
+
+              {!activeVeinGroup ? (
+                <div className="rounded-[3px] border border-subtle bg-base px-2.5 py-2 text-[11px] text-fg-muted">
+                  请先在上方点击选择一种资源类型，再选择对应序号将画布定位到该矿脉节点。
+                </div>
+              ) : (
+                <div className="max-h-[180px] space-y-1 overflow-y-auto pr-0.5">
+                  {activeVeinGroup.nodes.map((node, idx) => {
+                    const indexLabel = `#${String(idx + 1).padStart(2, '0')}`;
+                    const isCurrent = selectedNodeId === node.id;
+                    return (
+                      <button
+                        key={node.id}
+                        type="button"
+                        onClick={() => handleLocateVeinNode(node)}
+                        className={cn(
+                          'flex w-full cursor-pointer items-center justify-between gap-2 rounded-[3px] border border-l-2 px-2 py-1.5 text-left transition-colors',
+                          isCurrent
+                            ? 'border-teal border-l-teal bg-teal-soft/50 text-teal'
+                            : 'border-subtle border-l-sky bg-header text-fg-primary hover:border-strong hover:bg-hover',
+                        )}
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span
+                            className={cn(
+                              'shrink-0 rounded-[2px] border px-1 py-[0.5px] text-[10px] font-bold tabular-nums',
+                              isCurrent
+                                ? 'border-teal bg-panel text-teal'
+                                : 'border-subtle bg-base text-sky',
+                            )}
+                          >
+                            {indexLabel}
+                          </span>
+                          <span className="truncate font-medium">
+                            {node.data.label}
+                          </span>
+                        </span>
+                        <span className="flex shrink-0 items-center gap-1.5 text-[10.5px] text-fg-muted tabular-nums">
+                          <span>
+                            ({Math.round(node.position.x)}, {Math.round(node.position.y)})
+                          </span>
+                          <LocateFixed
+                            className={cn(
+                              'h-3 w-3',
+                              isCurrent ? 'text-teal' : 'text-fg-secondary',
+                            )}
+                          />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </AppPopover>
 
         <div className="mx-0.5 h-4 w-px bg-subtle" />
 
