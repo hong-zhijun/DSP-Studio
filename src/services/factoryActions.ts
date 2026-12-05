@@ -40,6 +40,7 @@ import {
   STORAGE_SLOTS_PER_STACK,
   calcSlotHeadroom,
   getStorageSlotsPerStack,
+  isResearchMatrix,
   type ItemId,
 } from '@/data/items';
 import {
@@ -1029,6 +1030,13 @@ export function tryMergeBeltOntoEdge(params: {
     tgtPort?.kind === 'item' && tgtPort.itemId
       ? tgtPort.itemId
       : (edgeRuntimeItem ?? targetEdge.data?.itemId ?? null);
+
+  if (srcPort.itemId && tgtPort?.kind === 'matrix' && !isResearchMatrix(srcPort.itemId)) {
+    toast.warning('物料不匹配，无法并入科研矩阵主干带', {
+      description: `矩阵研究站科研上传口仅接收六色科研矩阵，不支持 ${ITEMS_BY_ID[srcPort.itemId].name}。`,
+    });
+    return false;
+  }
 
   if (srcPort.itemId && mainExpectedItem && srcPort.itemId !== mainExpectedItem) {
     toast.warning('物料不匹配，无法并入该主干带', {
@@ -4137,7 +4145,7 @@ export function sanitizeAndRecomputeBlueprint(
         label: typeof p.label === 'string' && p.label.trim() ? p.label : matched.label,
         internalNodeId: p.internalNodeId,
         internalHandleId: p.internalHandleId,
-        itemId: matched.itemId ?? p.itemId,
+        itemId: matched.kind === 'matrix' ? undefined : (matched.itemId ?? p.itemId),
         kind: matched.kind,
       });
     }

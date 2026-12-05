@@ -24,6 +24,7 @@ import {
   PUMPABLE_FLUID_VEIN_IDS,
   SOLID_ORE_IDS,
   STORAGE_MK2_SLOTS_PER_STACK,
+  calcStorageCapacityMetrics,
   getStorageSlotsPerStack,
   isConstructionMaterial,
   isMinableSolidVein,
@@ -1197,14 +1198,20 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
     expect(excPorts.outputs[0].itemId).toBe('accumulator_full');
 
     const labPorts = getNodePorts(nodes[8].data);
-    expect(labPorts.inputs.map((p) => p.itemId)).toEqual([
-      'em_matrix',
-      'energy_matrix',
-      'structure_matrix',
-      'information_matrix',
-      'gravity_matrix',
-      'universe_matrix',
-    ]);
+    expect(labPorts.inputs).toHaveLength(6);
+    expect(labPorts.inputs.every((p) => p.kind === 'matrix' && p.itemId === undefined)).toBe(true);
+
+    // Research lab accepts any matrix color on any input handle (in-0..in-5), rejects non-matrix items & fluids
+    const labTestNodes = [
+      ...nodes,
+      { id: 'craft-red', data: { buildingId: 'matrix_lab' as const, label: '红糖制造', enabled: true, stackCount: 1, labMode: 'craft' as const, recipeId: 'matrix_red' as const } },
+      { id: 'craft-white', data: { buildingId: 'matrix_lab' as const, label: '白糖制造', enabled: true, stackCount: 1, labMode: 'craft' as const, recipeId: 'matrix_white' as const } },
+    ];
+    expect(validateConnection({ source: 'craft-red', sourceHandle: 'out-0', target: 'lab', targetHandle: 'in-0' }, labTestNodes, []).valid).toBe(true);
+    expect(validateConnection({ source: 'craft-white', sourceHandle: 'out-0', target: 'lab', targetHandle: 'in-0' }, labTestNodes, []).valid).toBe(true);
+    expect(validateConnection({ source: 'craft-red', sourceHandle: 'out-0', target: 'lab', targetHandle: 'in-5' }, labTestNodes, []).valid).toBe(true);
+    expect(validateConnection({ source: 'sml', sourceHandle: 'out-0', target: 'lab', targetHandle: 'in-0' }, labTestNodes, []).valid).toBe(false);
+    expect(validateConnection({ source: 'orb', sourceHandle: 'out-0', target: 'lab', targetHandle: 'in-0' }, labTestNodes, []).valid).toBe(false);
   });
 
   it('simulates per-planet independent power grids, solar multipliers, and accumulator peak shaving', () => {
@@ -2302,6 +2309,69 @@ describe('FixedTimestepEngine (DSP-Studio V4 Vanilla Sync Research & Queue)', ()
     const doneTel = engine.getTelemetrySnapshot();
     expect(doneTel.global.techProgress.vertical_logistics_1.em_matrix).toBe(400);
     expect(doneTel.global.techProgress.vertical_logistics_1.energy_matrix).toBe(200);
+  });
+
+  it('accepts any research matrix color on any matrix_lab research input handle (color-agnostic ports, including unfiltered PLS/storage)', () => {
+    const unlocked: TechId[] = [
+      'basic_industry',
+      'fluid_optics',
+      'plasma_refining',
+      'energy_matrix_tech',
+      'planetary_logistics',
+    ];
+
+    // Intentionally wire reversed/arbitrary handles:
+    // - energy_matrix (red) into in-0
+    // - em_matrix (blue) from an unfiltered PLS into in-5
+    const graph: EngineGraphSnapshot = {
+      activeBoardId: 'b1',
+      nodes: [
+        { id: 'pod', boardId: 'b1', buildingId: 'landing_pod', enabled: true, stackCount: 1 },
+        { id: 'str-r', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1, storageOutFilter: 'energy_matrix' },
+        {
+          id: 'pls-b',
+          boardId: 'b1',
+          buildingId: 'planetary_logistics_station',
+          enabled: true,
+          stackCount: 1,
+          logisticsSlots: [
+            { itemId: 'em_matrix', localMode: 'storage', maxQuota: 1000 },
+            { itemId: null, localMode: 'storage', maxQuota: 1000 },
+            { itemId: null, localMode: 'storage', maxQuota: 1000 },
+          ],
+        },
+        { id: 'lab', boardId: 'b1', buildingId: 'matrix_lab', enabled: true, stackCount: 2, labMode: 'research' },
+      ],
+      edges: [
+        { id: 'e-r-in0', boardId: 'b1', source: 'str-r', sourceHandle: 'out-0', target: 'lab', targetHandle: 'in-0', beltTier: 2 },
+        { id: 'e-b-in5', boardId: 'b1', source: 'pls-b', sourceHandle: 'out-0', target: 'lab', targetHandle: 'in-5', beltTier: 2 },
+      ],
+    };
+
+    const engine = new FixedTimestepEngine({ tickRateHz: 60 });
+    engine.initFromSnapshot(
+      graph,
+      makeEngineState({
+        unlockedTechIds: unlocked,
+        researchQueue: ['vertical_logistics_1'],
+        activeTechId: 'vertical_logistics_1',
+        techProgress: {
+          vertical_logistics_1: { em_matrix: 390, energy_matrix: 195 },
+        },
+        nodeStates: {
+          'str-r': { inputs: {}, outputs: {}, storage: { energy_matrix: 30 } },
+          'pls-b': { inputs: {}, outputs: {}, storage: { em_matrix: 40 } },
+        },
+      }),
+      1,
+    );
+
+    // 2-layer lab uploads 40/m blue + 20/m red -> 10 blue + 5 red completes within ~16s (1200 ticks = 20s)
+    for (let i = 0; i < 1200; i++) engine.stepOnce(1 / 60);
+    expect(engine.getUnlockedTechIds()).toContain('vertical_logistics_1');
+    const tel = engine.getTelemetrySnapshot();
+    expect(tel.global.techProgress.vertical_logistics_1.em_matrix).toBe(400);
+    expect(tel.global.techProgress.vertical_logistics_1.energy_matrix).toBe(200);
   });
 
   it('strictly forbids wireless matrix pulling from unconnected storage_mk1, storage_mk2, or backpack warehouse', () => {
@@ -4049,5 +4119,40 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
     expect(transitRestored.getBackpackTotals().iron_ore ?? 0).toBe(
       oreInBackpackBefore + inFlightBeforeRemove,
     );
+  });
+
+  it('computes total stored count and scaled item capacity across stacked storage containers', () => {
+    // 1. Empty 2-layer storage_mk1 (60 slots) -> 6000 baseline capacity (100/slot)
+    const empty2Layer = calcStorageCapacityMetrics([], 60, 60, null);
+    expect(empty2Layer.totalStored).toBe(0);
+    expect(empty2Layer.maxItemCapacity).toBe(6000);
+    expect(empty2Layer.autoLimitItemCapacity).toBe(6000);
+    expect(empty2Layer.isEstimated).toBe(false);
+
+    // 2. 4-layer storage_mk2 (240 slots) holding 200/slot circuit_board with 50% auto-limit (120 slots)
+    const mk2Stacked = calcStorageCapacityMetrics(
+      [{ itemId: 'circuit_board', amount: 1500 }],
+      240,
+      120,
+      'circuit_board',
+    );
+    expect(mk2Stacked.totalStored).toBe(1500);
+    expect(mk2Stacked.maxItemCapacity).toBe(48000);
+    expect(mk2Stacked.autoLimitItemCapacity).toBe(24000);
+    expect(mk2Stacked.isEstimated).toBe(false);
+
+    // 3. Mixed stack sizes (200/slot circuit_board + 100/slot iron_ingot) -> estimated cap never below stored
+    const mixed = calcStorageCapacityMetrics(
+      [
+        { itemId: 'circuit_board', amount: 200 }, // 1 slot = 200
+        { itemId: 'iron_ingot', amount: 150 }, // 2 slots = 200
+      ],
+      30,
+      30,
+      'iron_ingot',
+    );
+    expect(mixed.totalStored).toBe(350);
+    expect(mixed.maxItemCapacity).toBe(200 + 200 + 27 * 100);
+    expect(mixed.isEstimated).toBe(true);
   });
 });

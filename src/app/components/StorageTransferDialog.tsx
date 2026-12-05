@@ -6,7 +6,7 @@ import {
   Droplets,
   Trash2,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AppButton,
   AppDialog,
@@ -20,6 +20,7 @@ import {
   ITEMS_BY_ID,
   ITEMS_LIST,
   calcSlotHeadroom,
+  calcStorageCapacityMetrics,
   getItemStackSize,
   getStorageSlotsPerStack,
   type ItemId,
@@ -38,6 +39,7 @@ export interface StorageTransferDialogProps {
   onOpenChange: (open: boolean) => void;
   nodeId: string;
   nodeLabel: string;
+  initialTab?: 'withdraw' | 'deposit';
 }
 
 type TransferTab = 'withdraw' | 'deposit';
@@ -47,9 +49,16 @@ export function StorageTransferDialog({
   onOpenChange,
   nodeId,
   nodeLabel,
+  initialTab = 'withdraw',
 }: StorageTransferDialogProps) {
-  const [tab, setTab] = useState<TransferTab>('withdraw');
+  const [tab, setTab] = useState<TransferTab>(initialTab);
   const [customAmounts, setCustomAmounts] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (open) {
+      setTab(initialTab);
+    }
+  }, [initialTab, open]);
 
   const confirm = useConfirm();
   const runtime = useNodeRuntime(nodeId);
@@ -107,15 +116,34 @@ export function StorageTransferDialog({
   );
 
   const storageUsedSlots = runtime?.storageUsedSlots ?? 0;
+  const stackCount = Math.max(1, targetNode?.data.stackCount || 1);
   const fallbackSlotLimit = targetNode
-    ? getStorageSlotsPerStack(targetNode.data.buildingId) *
-      Math.max(1, targetNode.data.stackCount || 1)
+    ? getStorageSlotsPerStack(targetNode.data.buildingId) * stackCount
     : isFluidTank
       ? 50
-      : 20;
-  const storageSlotLimit = runtime?.storageSlotLimit ?? fallbackSlotLimit;
-  const storageAutoLimitSlots =
-    runtime?.storageAutoLimitSlots ?? storageSlotLimit;
+      : 30;
+  const storageSlotLimit = targetNode
+    ? fallbackSlotLimit
+    : (runtime?.storageSlotLimit ?? fallbackSlotLimit);
+  const storageAutoLimitSlots = targetNode
+    ? Math.max(
+        1,
+        Math.round(storageSlotLimit * (targetNode.data.storageLimitRatio ?? 1)),
+      )
+    : (runtime?.storageAutoLimitSlots ?? storageSlotLimit);
+  const storageRefItemId: ItemId | null =
+    targetNode?.data.buildingId === 'storage_mk1'
+      ? (targetNode.data.storageOutFilter ?? storageEntries[0]?.itemId ?? null)
+      : (storageEntries[0]?.itemId ??
+        targetNode?.data.portOutFilters?.['out-0'] ??
+        targetNode?.data.portOutFilters?.['out-1'] ??
+        null);
+  const storageCapMetrics = calcStorageCapacityMetrics(
+    runtime?.storageSummary,
+    storageSlotLimit,
+    storageAutoLimitSlots,
+    storageRefItemId,
+  );
 
   const storageMap = useMemo(() => {
     const map: Partial<Record<ItemId, number>> = {};
@@ -264,15 +292,27 @@ export function StorageTransferDialog({
                 <Box className="h-4 w-4 text-sky" />
               )}
               <span>当前{containerName}</span>
-            </span>
-            <span className="text-[12.5px] font-bold text-sky">
-              {storageUsedSlots} / {storageSlotLimit} 格
-              {storageAutoLimitSlots < storageSlotLimit ? (
-                <span className="ml-1 text-[11px] text-amber">
-                  (自动限 {storageAutoLimitSlots} 格)
-                </span>
+              {stackCount > 1 ? (
+                <StateTag tone="teal">×{stackCount}层</StateTag>
               ) : null}
             </span>
+            <div className="text-right">
+              <div className="text-[12.5px] font-bold text-sky">
+                {storageCapMetrics.totalStored.toLocaleString()} /{' '}
+                {storageCapMetrics.isEstimated ? '~' : ''}
+                {storageCapMetrics.maxItemCapacity.toLocaleString()}
+              </div>
+              <div className="text-[10.5px] text-fg-muted">
+                {storageUsedSlots} / {storageSlotLimit} 格
+                {storageAutoLimitSlots < storageSlotLimit ? (
+                  <span className="ml-1 text-amber">
+                    (自动限 {storageAutoLimitSlots} 格 /{' '}
+                    {storageCapMetrics.isEstimated ? '~' : ''}
+                    {storageCapMetrics.autoLimitItemCapacity.toLocaleString()})
+                  </span>
+                ) : null}
+              </div>
+            </div>
           </div>
 
           <div

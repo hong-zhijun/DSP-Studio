@@ -5,6 +5,7 @@ import {
   isFluidItem,
   isMinableSolidVein,
   isPumpableFluidVein,
+  isResearchMatrix,
   isThermalFuel,
   type ItemId,
 } from './items';
@@ -170,50 +171,12 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
     case 'matrix_lab_mk2': {
       if (data.labMode === 'research') {
         return {
-          inputs: [
-            {
-              id: 'in-0',
-              direction: 'in',
-              label: '电磁矩阵 (蓝糖)',
-              kind: 'item',
-              itemId: 'em_matrix',
-            },
-            {
-              id: 'in-1',
-              direction: 'in',
-              label: '能量矩阵 (红糖)',
-              kind: 'item',
-              itemId: 'energy_matrix',
-            },
-            {
-              id: 'in-2',
-              direction: 'in',
-              label: '结构矩阵 (黄糖)',
-              kind: 'item',
-              itemId: 'structure_matrix',
-            },
-            {
-              id: 'in-3',
-              direction: 'in',
-              label: '信息矩阵 (紫糖)',
-              kind: 'item',
-              itemId: 'information_matrix',
-            },
-            {
-              id: 'in-4',
-              direction: 'in',
-              label: '引力矩阵 (绿糖)',
-              kind: 'item',
-              itemId: 'gravity_matrix',
-            },
-            {
-              id: 'in-5',
-              direction: 'in',
-              label: '宇宙矩阵 (白糖)',
-              kind: 'item',
-              itemId: 'universe_matrix',
-            },
-          ],
+          inputs: [0, 1, 2, 3, 4, 5].map((idx) => ({
+            id: `in-${idx}`,
+            direction: 'in' as const,
+            label: `矩阵输入 #${idx + 1}`,
+            kind: 'matrix' as const,
+          })),
           outputs: [],
         };
       }
@@ -730,6 +693,12 @@ export function validateConnection(
   }
 
   // Rule 4: Item & fluid state compatibility when concrete types are known
+  if (srcPort.kind === 'fluid' && tgtPort.kind === 'matrix') {
+    return {
+      valid: false,
+      reason: '流体端口仅输出流体，矩阵研究站科研上传口仅接收六色科研矩阵。',
+    };
+  }
   if (srcPort.kind === 'fluid' && tgtPort.kind === 'item' && tgtPort.itemId && !isFluidItem(tgtPort.itemId)) {
     return {
       valid: false,
@@ -764,6 +733,12 @@ export function validateConnection(
       return {
         valid: false,
         reason: `该端口仅接收工程建材（当前产出：${ITEMS_BY_ID[srcPort.itemId].name}）。`,
+      };
+    }
+    if (tgtPort.kind === 'matrix' && !isResearchMatrix(srcPort.itemId)) {
+      return {
+        valid: false,
+        reason: `矩阵研究站科研上传口仅接收六色科研矩阵，不支持 ${ITEMS_BY_ID[srcPort.itemId].name}。`,
       };
     }
     if (tgtPort.kind === 'item' && tgtPort.itemId && tgtPort.itemId !== srcPort.itemId) {

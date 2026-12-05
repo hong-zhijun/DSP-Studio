@@ -8,6 +8,7 @@ import {
   BatteryCharging,
   Copy,
   Flame,
+  LayoutGrid,
   Layers,
   Lock,
   Orbit,
@@ -29,6 +30,7 @@ import {
 } from '@/canvas';
 import { RecipePickerPopover } from '@/components/RecipePickerPopover';
 import { DysonSphereDialog } from './DysonSphereDialog';
+import { StorageContentsDialog } from './StorageContentsDialog';
 import { StorageTransferDialog } from './StorageTransferDialog';
 import {
   AppButton,
@@ -60,7 +62,6 @@ import {
 import {
   BACKPACK_SLOT_LIMIT,
   BUILDING_MATERIAL_IDS,
-  FLUID_TANK_SLOTS_PER_STACK,
   ITEMS_BY_ID,
   ITEMS_LIST,
   PROLIFERATOR_SPECS,
@@ -68,8 +69,10 @@ import {
   STORAGE_MK2_SLOTS_PER_STACK,
   STORAGE_SLOTS_PER_STACK,
   calcSlotHeadroom,
+  calcStorageCapacityMetrics,
   getStorageSlotsPerStack,
   isMinableSolidVein,
+  isResearchMatrix,
   type ItemId,
 } from '@/data/items';
 import { getNodePorts } from '@/data/ports';
@@ -628,7 +631,11 @@ function SelectedNodeInspector({
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
   const unpackBlueprintNode = useGraphStore((s) => s.unpackBlueprintNode);
   const confirm = useConfirm();
+  const [contentsOpen, setContentsOpen] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
+  const [transferInitialTab, setTransferInitialTab] = useState<
+    'withdraw' | 'deposit'
+  >('withdraw');
 
   const buildingDef = BUILDINGS_BY_ID[data.buildingId];
   const nodePorts = useMemo(() => getNodePorts(data), [data]);
@@ -657,6 +664,34 @@ function SelectedNodeInspector({
   );
   const isMatrixLab =
     data.buildingId === 'matrix_lab' || data.buildingId === 'matrix_lab_mk2';
+  const isSlotStorage =
+    data.buildingId === 'storage_mk1' ||
+    data.buildingId === 'storage_mk2' ||
+    data.buildingId === 'fluid_tank';
+  const storageSlotLimit = isSlotStorage
+    ? getStorageSlotsPerStack(data.buildingId) * Math.max(1, data.stackCount || 1)
+    : 0;
+  const storageAutoLimitSlots = isSlotStorage
+    ? Math.max(1, Math.round(storageSlotLimit * (data.storageLimitRatio ?? 1)))
+    : 0;
+  const storageRefItemId: ItemId | null =
+    data.buildingId === 'storage_mk1'
+      ? (data.storageOutFilter ?? runtime?.storageSummary?.[0]?.itemId ?? null)
+      : isSlotStorage
+        ? (runtime?.storageSummary?.[0]?.itemId ??
+          data.portOutFilters?.['out-0'] ??
+          data.portOutFilters?.['out-1'] ??
+          null)
+        : null;
+  const storageCapMetrics = isSlotStorage
+    ? calcStorageCapacityMetrics(
+        runtime?.storageSummary,
+        storageSlotLimit,
+        storageAutoLimitSlots,
+        storageRefItemId,
+      )
+    : null;
+  const storageCapPrefix = storageCapMetrics?.isEstimated ? '~' : '';
 
   const handleSetRotation = (nextRotation: NodeRotation) => {
     if (isVisitor || nextRotation === currentRotation) return;
@@ -914,7 +949,11 @@ function SelectedNodeInspector({
     const tgtPort = getNodePorts(tgtNode.data).inputs.find(
       (p) => p.id === (outEdge.targetHandle ?? 'in-0'),
     );
-    if (tgtPort?.kind === 'item' && tgtPort.itemId && tgtPort.itemId !== nextFilter) {
+    if (tgtPort?.kind === 'matrix' && !isResearchMatrix(nextFilter)) {
+      toast.warning(`出口 [${handleId}] 过滤与下游端口不匹配`, {
+        description: `当前锁定输出 ${ITEMS_BY_ID[nextFilter].name}，但下游矩阵研究站科研上传口仅接收六色科研矩阵；出口已停发以防串货。`,
+      });
+    } else if (tgtPort?.kind === 'item' && tgtPort.itemId && tgtPort.itemId !== nextFilter) {
       toast.warning(`出口 [${handleId}] 过滤与下游端口不匹配`, {
         description: `当前锁定输出 ${ITEMS_BY_ID[nextFilter].name}，但下游需要 ${ITEMS_BY_ID[tgtPort.itemId].name}；出口已停发以防串货。`,
       });
@@ -940,7 +979,11 @@ function SelectedNodeInspector({
     const tgtPort = getNodePorts(tgtNode.data).inputs.find(
       (p) => p.id === (outEdge.targetHandle ?? 'in-0'),
     );
-    if (tgtPort?.kind === 'item' && tgtPort.itemId && tgtPort.itemId !== nextFilter) {
+    if (tgtPort?.kind === 'matrix' && !isResearchMatrix(nextFilter)) {
+      toast.warning('出仓过滤与下游端口不匹配', {
+        description: `当前锁定出仓 ${ITEMS_BY_ID[nextFilter].name}，但下游矩阵研究站科研上传口仅接收六色科研矩阵；出口已停发以防串货。`,
+      });
+    } else if (tgtPort?.kind === 'item' && tgtPort.itemId && tgtPort.itemId !== nextFilter) {
       toast.warning('出仓过滤与下游端口不匹配', {
         description: `当前锁定出仓 ${ITEMS_BY_ID[nextFilter].name}，但下游需要 ${ITEMS_BY_ID[tgtPort.itemId].name}；出口已停发以防串货。`,
       });
@@ -1456,7 +1499,11 @@ function SelectedNodeInspector({
               </div>
               <div className="text-[9.5px] text-fg-muted tabular-nums">
                 当前科技上限: ×{maxStack}
-                {buildingDef.powerKw < 0 ? ' · 停工 5% 待机' : ''}
+                {isSlotStorage && storageCapMetrics
+                  ? ` · 共 ${storageSlotLimit} 格 (${storageCapPrefix}${storageCapMetrics.maxItemCapacity.toLocaleString()})`
+                  : buildingDef.powerKw < 0
+                    ? ' · 停工 5% 待机'
+                    : ''}
               </div>
             </div>
             <NumberStepper
@@ -1524,16 +1571,29 @@ function SelectedNodeInspector({
       {/* Storage Controls: Transfer + Output Filter + DSP Slot Lock Limit */}
       {data.buildingId === 'storage_mk1' ? (
         <div className="space-y-2 border-t border-subtle pt-2">
-          <AppButton
-            size="sm"
-            variant="primary"
-            disabled={isVisitor}
-            onClick={() => setTransferOpen(true)}
-            className="w-full"
-          >
-            <ArrowUpFromLine className="h-3.5 w-3.5" />
-            <span>取出到背包 / 存入储物仓</span>
-          </AppButton>
+          <div className="grid grid-cols-2 gap-1.5">
+            <AppButton
+              size="sm"
+              onClick={() => setContentsOpen(true)}
+              className="w-full"
+            >
+              <LayoutGrid className="h-3.5 w-3.5 text-sky" />
+              <span>查看仓内内容</span>
+            </AppButton>
+            <AppButton
+              size="sm"
+              variant="primary"
+              disabled={isVisitor}
+              onClick={() => {
+                setTransferInitialTab('withdraw');
+                setTransferOpen(true);
+              }}
+              className="w-full"
+            >
+              <ArrowUpFromLine className="h-3.5 w-3.5" />
+              <span>存取背包</span>
+            </AppButton>
+          </div>
 
           <div className="space-y-1.5 rounded-[3px] border border-subtle bg-panel px-2 py-2">
             <div className="flex items-center justify-between gap-2">
@@ -1649,14 +1709,16 @@ function SelectedNodeInspector({
             <div className="flex items-center justify-between text-[11.5px] tabular-nums">
               <span className="text-fg-muted">自动入库上限（锁格）</span>
               <span className="font-semibold text-sky">
-                {runtime?.storageAutoLimitSlots ??
-                  Math.round(
-                    STORAGE_SLOTS_PER_STACK *
-                      data.stackCount *
-                      (data.storageLimitRatio ?? 1),
-                  )}{' '}
-                / {runtime?.storageSlotLimit ?? STORAGE_SLOTS_PER_STACK * data.stackCount}{' '}
-                格
+                {storageAutoLimitSlots} / {storageSlotLimit} 格
+                {storageCapMetrics ? (
+                  <span className="ml-1 text-[10px] text-fg-muted">
+                    (
+                    {storageAutoLimitSlots < storageSlotLimit
+                      ? `限 ${storageCapPrefix}${storageCapMetrics.autoLimitItemCapacity.toLocaleString()}`
+                      : `共 ${storageCapPrefix}${storageCapMetrics.maxItemCapacity.toLocaleString()}`}
+                    )
+                  </span>
+                ) : null}
               </span>
             </div>
             <div className="grid grid-cols-4 gap-1">
@@ -1676,12 +1738,26 @@ function SelectedNodeInspector({
             </div>
           </div>
 
+          {contentsOpen ? (
+            <StorageContentsDialog
+              open={contentsOpen}
+              onOpenChange={setContentsOpen}
+              nodeId={nodeId}
+              nodeLabel={data.label}
+              onOpenTransfer={(tab) => {
+                setTransferInitialTab(tab ?? 'withdraw');
+                setTransferOpen(true);
+              }}
+            />
+          ) : null}
+
           {transferOpen ? (
             <StorageTransferDialog
               open={transferOpen}
               onOpenChange={setTransferOpen}
               nodeId={nodeId}
               nodeLabel={data.label}
+              initialTab={transferInitialTab}
             />
           ) : null}
         </div>
@@ -1690,16 +1766,29 @@ function SelectedNodeInspector({
       {/* Storage Mk.II Controls: Transfer + Dual Output Filters + Sync Materials + Slot Lock */}
       {data.buildingId === 'storage_mk2' ? (
         <div className="space-y-2 border-t border-subtle pt-2">
-          <AppButton
-            size="sm"
-            variant="primary"
-            disabled={isVisitor}
-            onClick={() => setTransferOpen(true)}
-            className="w-full"
-          >
-            <ArrowUpFromLine className="h-3.5 w-3.5" />
-            <span>存取物品到背包</span>
-          </AppButton>
+          <div className="grid grid-cols-2 gap-1.5">
+            <AppButton
+              size="sm"
+              onClick={() => setContentsOpen(true)}
+              className="w-full"
+            >
+              <LayoutGrid className="h-3.5 w-3.5 text-sky" />
+              <span>查看仓内内容</span>
+            </AppButton>
+            <AppButton
+              size="sm"
+              variant="primary"
+              disabled={isVisitor}
+              onClick={() => {
+                setTransferInitialTab('withdraw');
+                setTransferOpen(true);
+              }}
+              className="w-full"
+            >
+              <ArrowUpFromLine className="h-3.5 w-3.5" />
+              <span>存取背包</span>
+            </AppButton>
+          </div>
 
           <div className="space-y-1.5 rounded-[3px] border border-subtle bg-panel px-2 py-2">
             <div className="flex items-center justify-between gap-2">
@@ -1830,16 +1919,16 @@ function SelectedNodeInspector({
             <div className="flex items-center justify-between text-[11.5px] tabular-nums">
               <span className="text-fg-muted">自动入库上限（锁格）</span>
               <span className="font-semibold text-sky">
-                {runtime?.storageAutoLimitSlots ??
-                  Math.round(
-                    STORAGE_MK2_SLOTS_PER_STACK *
-                      data.stackCount *
-                      (data.storageLimitRatio ?? 1),
-                  )}{' '}
-                /{' '}
-                {runtime?.storageSlotLimit ??
-                  STORAGE_MK2_SLOTS_PER_STACK * data.stackCount}{' '}
-                格
+                {storageAutoLimitSlots} / {storageSlotLimit} 格
+                {storageCapMetrics ? (
+                  <span className="ml-1 text-[10px] text-fg-muted">
+                    (
+                    {storageAutoLimitSlots < storageSlotLimit
+                      ? `限 ${storageCapPrefix}${storageCapMetrics.autoLimitItemCapacity.toLocaleString()}`
+                      : `共 ${storageCapPrefix}${storageCapMetrics.maxItemCapacity.toLocaleString()}`}
+                    )
+                  </span>
+                ) : null}
               </span>
             </div>
             <div className="grid grid-cols-4 gap-1">
@@ -1859,12 +1948,26 @@ function SelectedNodeInspector({
             </div>
           </div>
 
+          {contentsOpen ? (
+            <StorageContentsDialog
+              open={contentsOpen}
+              onOpenChange={setContentsOpen}
+              nodeId={nodeId}
+              nodeLabel={data.label}
+              onOpenTransfer={(tab) => {
+                setTransferInitialTab(tab ?? 'withdraw');
+                setTransferOpen(true);
+              }}
+            />
+          ) : null}
+
           {transferOpen ? (
             <StorageTransferDialog
               open={transferOpen}
               onOpenChange={setTransferOpen}
               nodeId={nodeId}
               nodeLabel={data.label}
+              initialTab={transferInitialTab}
             />
           ) : null}
         </div>
@@ -1873,16 +1976,29 @@ function SelectedNodeInspector({
       {/* Fluid Tank Controls: Transfer + Independent Fluid Output Filters + Slot Limit */}
       {data.buildingId === 'fluid_tank' ? (
         <div className="space-y-2 border-t border-subtle pt-2">
-          <AppButton
-            size="sm"
-            variant="primary"
-            disabled={isVisitor}
-            onClick={() => setTransferOpen(true)}
-            className="w-full"
-          >
-            <ArrowUpFromLine className="h-3.5 w-3.5" />
-            <span>取出到背包 / 存入储液罐</span>
-          </AppButton>
+          <div className="grid grid-cols-2 gap-1.5">
+            <AppButton
+              size="sm"
+              onClick={() => setContentsOpen(true)}
+              className="w-full"
+            >
+              <LayoutGrid className="h-3.5 w-3.5 text-sky" />
+              <span>查看罐内内容</span>
+            </AppButton>
+            <AppButton
+              size="sm"
+              variant="primary"
+              disabled={isVisitor}
+              onClick={() => {
+                setTransferInitialTab('withdraw');
+                setTransferOpen(true);
+              }}
+              className="w-full"
+            >
+              <ArrowUpFromLine className="h-3.5 w-3.5" />
+              <span>存取背包</span>
+            </AppButton>
+          </div>
 
           <div className="space-y-1.5">
             <div className="text-[11px] font-semibold text-fg-muted">
@@ -1923,14 +2039,16 @@ function SelectedNodeInspector({
             <div className="flex items-center justify-between text-[11px] tabular-nums">
               <span className="text-fg-muted">自动入罐上限（锁格）</span>
               <span className="font-semibold text-sky">
-                {runtime?.storageAutoLimitSlots ??
-                  Math.round(
-                    FLUID_TANK_SLOTS_PER_STACK *
-                      data.stackCount *
-                      (data.storageLimitRatio ?? 1),
-                  )}{' '}
-                / {runtime?.storageSlotLimit ?? FLUID_TANK_SLOTS_PER_STACK * data.stackCount}{' '}
-                格
+                {storageAutoLimitSlots} / {storageSlotLimit} 格
+                {storageCapMetrics ? (
+                  <span className="ml-1 text-[10px] text-fg-muted">
+                    (
+                    {storageAutoLimitSlots < storageSlotLimit
+                      ? `限 ${storageCapMetrics.autoLimitItemCapacity.toLocaleString()}`
+                      : `共 ${storageCapMetrics.maxItemCapacity.toLocaleString()}`}
+                    )
+                  </span>
+                ) : null}
               </span>
             </div>
             <div className="grid grid-cols-4 gap-1">
@@ -1950,12 +2068,26 @@ function SelectedNodeInspector({
             </div>
           </div>
 
+          {contentsOpen ? (
+            <StorageContentsDialog
+              open={contentsOpen}
+              onOpenChange={setContentsOpen}
+              nodeId={nodeId}
+              nodeLabel={data.label}
+              onOpenTransfer={(tab) => {
+                setTransferInitialTab(tab ?? 'withdraw');
+                setTransferOpen(true);
+              }}
+            />
+          ) : null}
+
           {transferOpen ? (
             <StorageTransferDialog
               open={transferOpen}
               onOpenChange={setTransferOpen}
               nodeId={nodeId}
               nodeLabel={data.label}
+              initialTab={transferInitialTab}
             />
           ) : null}
         </div>
@@ -2898,9 +3030,9 @@ function SelectedNodeInspector({
 
             <div className="space-y-1.5 border-t border-subtle pt-1.5">
               {RESEARCH_MATRIX_PORTS.map((port) => {
-                const buf = runtime?.inputBuffers.find(
-                  (b) => b.handleId === port.handleId,
-                );
+                const buf =
+                  runtime?.inputBuffers.find((b) => b.itemId === port.itemId) ??
+                  runtime?.inputBuffers.find((b) => b.handleId === port.handleId);
                 const amount = buf?.amount ?? 0;
                 const capacity = buf?.capacity ?? 20;
                 const item = ITEMS_BY_ID[port.itemId];
@@ -2910,7 +3042,7 @@ function SelectedNodeInspector({
 
                 return (
                   <div
-                    key={port.handleId}
+                    key={port.itemId}
                     className={cn(
                       'space-y-0.5 tabular-nums',
                       !isRequired && 'opacity-55',
@@ -2931,7 +3063,7 @@ function SelectedNodeInspector({
                             isMissing && 'font-semibold text-danger',
                           )}
                         >
-                          [{port.handleId}] {port.shortLabel}
+                          {port.shortLabel} · {item.name}
                         </span>
                         {isMissing ? (
                           <StateTag tone="red">缺料</StateTag>
@@ -2986,7 +3118,7 @@ function SelectedNodeInspector({
             ) : null}
 
             <p className="border-t border-subtle pt-1.5 text-[10px] leading-relaxed text-fg-muted">
-              原版同步规则：必需各色矩阵须经左侧传送带端子同时供货，按剩余成本配比同步扣减；缺任一色将停机等待。
+              原版同步规则：6 个矩阵输入口均不限颜色，输入何种科研矩阵即自动归入对应色槽；必需各色矩阵按剩余成本配比同步扣减，缺任一色将停机等待。
             </p>
           </div>
         );
@@ -3066,17 +3198,19 @@ function SelectedNodeInspector({
             />
           );
         })}
-        {data.buildingId === 'storage_mk1' ||
-        data.buildingId === 'storage_mk2' ||
-        data.buildingId === 'fluid_tank' ? (
-          <KvRow
-            label="已用格位"
-            value={`${runtime?.storageUsedSlots ?? 0} / ${
-              runtime?.storageSlotLimit ??
-              getStorageSlotsPerStack(data.buildingId) * data.stackCount
-            } 格`}
-            tone="blue"
-          />
+        {isSlotStorage && storageCapMetrics ? (
+          <>
+            <KvRow
+              label="已用格位"
+              value={`${runtime?.storageUsedSlots ?? 0} / ${storageSlotLimit} 格`}
+              tone="blue"
+            />
+            <KvRow
+              label={data.buildingId === 'fluid_tank' ? '罐内总液量' : '仓内总数量'}
+              value={`${storageCapMetrics.totalStored.toLocaleString()} / ${storageCapPrefix}${storageCapMetrics.maxItemCapacity.toLocaleString()}`}
+              tone="teal"
+            />
+          </>
         ) : null}
         {!isStation &&
         data.buildingId !== 'orbital_collector' &&

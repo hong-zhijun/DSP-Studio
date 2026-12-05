@@ -51,6 +51,7 @@ export type PortKind =
   | 'fluid'
   | 'fuel'
   | 'material'
+  | 'matrix'
   | 'any';
 
 export interface LogisticsSlotConfig {

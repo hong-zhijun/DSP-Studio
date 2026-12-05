@@ -1059,6 +1059,21 @@ export function isThermalFuel(itemId: ItemId): boolean {
   return ITEMS_BY_ID[itemId]?.fuelBurnRatePerMin !== undefined;
 }
 
+export const RESEARCH_MATRIX_IDS: readonly ItemId[] = [
+  'em_matrix',
+  'energy_matrix',
+  'structure_matrix',
+  'information_matrix',
+  'gravity_matrix',
+  'universe_matrix',
+] as const;
+
+const RESEARCH_MATRIX_SET = new Set<ItemId>(RESEARCH_MATRIX_IDS);
+
+export function isResearchMatrix(itemId: ItemId): boolean {
+  return RESEARCH_MATRIX_SET.has(itemId);
+}
+
 export function getItemStackSize(itemId: ItemId): number {
   return ITEMS_BY_ID[itemId]?.stackSize ?? 100;
 }
@@ -1101,4 +1116,75 @@ export function calcSlotHeadroom(
 
   const freeSlots = Math.max(0, slotLimit - usedSlots);
   return partialSpace + freeSlots * stackSize;
+}
+
+export interface StorageCapacityMetrics {
+  /** Total item count currently stored across all items in the container */
+  totalStored: number;
+  /** Exact or estimated maximum item count across all slots */
+  maxItemCapacity: number;
+  /** Exact or estimated auto-intake item cap under slot lock */
+  autoLimitItemCapacity: number;
+  /** True when the container mixes items with differing stack sizes */
+  isEstimated: boolean;
+  /** Reference per-slot stack size used for empty slots */
+  refStackSize: number;
+}
+
+/**
+ * Computes total stored item count and total/auto-limit item capacity for a slot-based
+ * container (storage_mk1, storage_mk2, fluid_tank) taking vertical stackCount into account.
+ */
+export function calcStorageCapacityMetrics(
+  storageSummary: ReadonlyArray<{ itemId: ItemId; amount: number }> | undefined,
+  slotLimit: number,
+  autoLimitSlots = slotLimit,
+  referenceItemId?: ItemId | null,
+): StorageCapacityMetrics {
+  const safeLimit = Math.max(0, Math.floor(slotLimit));
+  const safeAutoLimit = Math.max(
+    0,
+    Math.min(safeLimit, Math.floor(autoLimitSlots)),
+  );
+  const entries = (storageSummary ?? []).filter((e) => e.amount > 0.0001);
+
+  let totalStored = 0;
+  let usedSlots = 0;
+  let usedSlotItemCap = 0;
+  const distinctStackSizes = new Set<number>();
+
+  for (const entry of entries) {
+    const stackSize = getItemStackSize(entry.itemId);
+    distinctStackSizes.add(stackSize);
+    totalStored += entry.amount;
+    const itemSlots = calcItemSlots(entry.itemId, entry.amount);
+    usedSlots += itemSlots;
+    usedSlotItemCap += itemSlots * stackSize;
+  }
+
+  const refItem = referenceItemId ?? entries[0]?.itemId ?? null;
+  const refStackSize = refItem ? getItemStackSize(refItem) : 100;
+  const freeSlots = Math.max(0, safeLimit - usedSlots);
+  const maxItemCapacity = usedSlotItemCap + freeSlots * refStackSize;
+
+  const autoLimitItemCapacity =
+    safeAutoLimit >= safeLimit
+      ? maxItemCapacity
+      : usedSlots >= safeAutoLimit
+        ? Math.max(Math.round(totalStored), safeAutoLimit * refStackSize)
+        : usedSlotItemCap + Math.max(0, safeAutoLimit - usedSlots) * refStackSize;
+
+  const isEstimated =
+    distinctStackSizes.size > 1 ||
+    (distinctStackSizes.size === 1 &&
+      Boolean(referenceItemId) &&
+      !distinctStackSizes.has(refStackSize));
+
+  return {
+    totalStored: Math.round(totalStored),
+    maxItemCapacity,
+    autoLimitItemCapacity,
+    isEstimated,
+    refStackSize,
+  };
 }

@@ -323,6 +323,30 @@ const MATRIX_RESEARCH_CHANNELS = [
   { handleId: 'in-5', itemId: 'universe_matrix' as const },
 ] as const;
 
+const MATRIX_ITEM_TO_SLOT_KEY: Partial<Record<ItemId, string>> = {
+  em_matrix: 'in-0',
+  energy_matrix: 'in-1',
+  structure_matrix: 'in-2',
+  information_matrix: 'in-3',
+  gravity_matrix: 'in-4',
+  universe_matrix: 'in-5',
+};
+
+function isResearchModeLab(node: InternalSimNode): boolean {
+  return (
+    (node.buildingId === 'matrix_lab' || node.buildingId === 'matrix_lab_mk2') &&
+    node.labMode === 'research'
+  );
+}
+
+function getResearchMatrixSlot(
+  state: NodeSimState,
+  itemId: ItemId,
+): SlotBuffer | undefined {
+  const slotKey = MATRIX_ITEM_TO_SLOT_KEY[itemId];
+  return slotKey ? state.inputs[slotKey] : undefined;
+}
+
 function cloneStarterWarehouse(): Partial<Record<ItemId, number>> {
   const out: Partial<Record<ItemId, number>> = {};
   for (const key of BUILDING_MATERIAL_IDS) {
@@ -1155,16 +1179,37 @@ export class FixedTimestepEngine {
         const state = this.nodeStates.get(nodeId);
         if (!node || !state || !saved) continue;
         if (saved.inputs) {
-          for (const [handleId, slot] of Object.entries(saved.inputs)) {
-            const target = state.inputs[handleId];
-            if (target && slot && Number.isFinite(slot.amount)) {
-              target.itemId = slot.itemId ?? target.itemId;
-              target.amount = Math.max(0, Math.min(target.capacity, slot.amount));
+          if (isResearchModeLab(node)) {
+            for (const [handleId, slot] of Object.entries(saved.inputs)) {
+              if (!slot || !Number.isFinite(slot.amount) || slot.amount <= 0) {
+                continue;
+              }
+              const routedKey =
+                slot.itemId && MATRIX_ITEM_TO_SLOT_KEY[slot.itemId]
+                  ? MATRIX_ITEM_TO_SLOT_KEY[slot.itemId]!
+                  : handleId;
+              const target = state.inputs[routedKey];
+              if (!target || !target.itemId) continue;
+              if (slot.itemId && slot.itemId !== target.itemId) continue;
               const rawPts = Number(slot.sprayPoints);
-              target.sprayPoints =
-                Number.isFinite(rawPts) && rawPts > 0 && target.amount > 1e-6
-                  ? Math.min(rawPts, target.amount * 4)
+              const avgSpray =
+                Number.isFinite(rawPts) && rawPts > 0 && slot.amount > 1e-6
+                  ? Math.min(4, rawPts / slot.amount)
                   : 0;
+              addToSlot(target, target.itemId, slot.amount, avgSpray);
+            }
+          } else {
+            for (const [handleId, slot] of Object.entries(saved.inputs)) {
+              const target = state.inputs[handleId];
+              if (target && slot && Number.isFinite(slot.amount)) {
+                target.itemId = slot.itemId ?? target.itemId;
+                target.amount = Math.max(0, Math.min(target.capacity, slot.amount));
+                const rawPts = Number(slot.sprayPoints);
+                target.sprayPoints =
+                  Number.isFinite(rawPts) && rawPts > 0 && target.amount > 1e-6
+                    ? Math.min(rawPts, target.amount * 4)
+                    : 0;
+              }
             }
           }
         }
@@ -3100,6 +3145,15 @@ export class FixedTimestepEngine {
             itemId = filterItem;
             available = qty;
           }
+        } else if (isResearchModeLab(tgt)) {
+          const picked = this.pickResearchMatrixFromStorage(
+            srcState,
+            tgt,
+            tgtState,
+            tgtHandle,
+          );
+          itemId = picked.itemId;
+          available = picked.available;
         } else {
           let blockedCandidate: ItemId | null = null;
           let blockedQty = 0;
@@ -3142,6 +3196,15 @@ export class FixedTimestepEngine {
             itemId = filterItem;
             available = qty;
           }
+        } else if (isResearchModeLab(tgt)) {
+          const picked = this.pickResearchMatrixFromStorage(
+            srcState,
+            tgt,
+            tgtState,
+            tgtHandle,
+          );
+          itemId = picked.itemId;
+          available = picked.available;
         } else {
           let blockedCandidate: ItemId | null = null;
           let blockedQty = 0;
@@ -3173,16 +3236,27 @@ export class FixedTimestepEngine {
       ) {
         sourceUsesStorage = true;
         const filterItem = src.portOutFilters?.[srcHandle] ?? null;
-        const desiredItem =
-          filterItem ??
-          lockedBeltItem ??
-          tgtState.inputs[tgtHandle]?.itemId ??
-          null;
-        if (desiredItem && (!lockedBeltItem || desiredItem === lockedBeltItem)) {
-          const qty = srcState.storage[desiredItem] ?? 0;
-          if (qty > 0.00001) {
-            itemId = desiredItem;
-            available = qty;
+        if (!filterItem && !lockedBeltItem && isResearchModeLab(tgt)) {
+          const picked = this.pickResearchMatrixFromStorage(
+            srcState,
+            tgt,
+            tgtState,
+            tgtHandle,
+          );
+          itemId = picked.itemId;
+          available = picked.available;
+        } else {
+          const desiredItem =
+            filterItem ??
+            lockedBeltItem ??
+            tgtState.inputs[tgtHandle]?.itemId ??
+            null;
+          if (desiredItem && (!lockedBeltItem || desiredItem === lockedBeltItem)) {
+            const qty = srcState.storage[desiredItem] ?? 0;
+            if (qty > 0.00001) {
+              itemId = desiredItem;
+              available = qty;
+            }
           }
         }
       } else if (src.buildingId === 'orbital_collector') {
@@ -5428,6 +5502,57 @@ export class FixedTimestepEngine {
     }
   }
 
+  private pickResearchMatrixFromStorage(
+    srcState: NodeSimState,
+    tgt: InternalSimNode,
+    tgtState: NodeSimState,
+    tgtHandle: string,
+  ): { itemId: ItemId | null; available: number } {
+    const activeTechId = this.activeTechId;
+    if (activeTechId && canResearchTech(activeTechId, this.unlockedTechIds)) {
+      const effectiveCost = getTechCostForLevel(
+        activeTechId,
+        this.infiniteTechLevels,
+      );
+      const progress = this.techProgress[activeTechId];
+      for (const ch of MATRIX_RESEARCH_CHANNELS) {
+        const remaining =
+          (effectiveCost[ch.itemId] ?? 0) - (progress?.[ch.itemId] ?? 0);
+        if (remaining <= 1e-4) continue;
+        const qty = srcState.storage[ch.itemId] ?? 0;
+        if (
+          qty > 0.00001 &&
+          this.canTargetAcceptItem(tgt, tgtState, tgtHandle, ch.itemId)
+        ) {
+          return { itemId: ch.itemId, available: qty };
+        }
+      }
+    }
+
+    let blockedCandidate: ItemId | null = null;
+    let blockedQty = 0;
+    for (const ch of MATRIX_RESEARCH_CHANNELS) {
+      const qty = srcState.storage[ch.itemId] ?? 0;
+      if (qty > 0.00001) {
+        if (this.canTargetAcceptItem(tgt, tgtState, tgtHandle, ch.itemId)) {
+          return { itemId: ch.itemId, available: qty };
+        }
+        if (
+          !blockedCandidate &&
+          this.isTargetPortCompatibleWithItem(tgt, tgtState, tgtHandle, ch.itemId)
+        ) {
+          blockedCandidate = ch.itemId;
+          blockedQty = qty;
+        }
+      }
+    }
+
+    if (blockedCandidate) {
+      return { itemId: blockedCandidate, available: blockedQty };
+    }
+    return { itemId: null, available: 0 };
+  }
+
   private isTargetPortCompatibleWithItem(
     tgt: InternalSimNode,
     tgtState: NodeSimState,
@@ -5448,6 +5573,16 @@ export class FixedTimestepEngine {
           itemId === 'space_warper' ||
           getEffectiveLogisticsSlots(tgt).some((s) => s.itemId === itemId)
         );
+      case 'matrix_lab':
+      case 'matrix_lab_mk2': {
+        if (tgt.labMode === 'research') {
+          return Boolean(
+            tgtState.inputs[tgtHandle] && getResearchMatrixSlot(tgtState, itemId),
+          );
+        }
+        const slot = tgtState.inputs[tgtHandle];
+        return Boolean(slot && slot.itemId === itemId);
+      }
       case 'spray_coater': {
         if (tgtHandle === 'in-1' && !getProliferatorTierForItem(itemId)) {
           return false;
@@ -5521,6 +5656,17 @@ export class FixedTimestepEngine {
           return WARPER_AUTO_FILL_CAP - tgtState.warperCount > 0.001;
         }
         return false;
+      }
+      case 'matrix_lab':
+      case 'matrix_lab_mk2': {
+        if (tgt.labMode === 'research') {
+          if (!tgtState.inputs[tgtHandle]) return false;
+          const slot = getResearchMatrixSlot(tgtState, itemId);
+          return Boolean(slot && slot.amount < slot.capacity - 0.001);
+        }
+        const slot = tgtState.inputs[tgtHandle];
+        if (!slot) return false;
+        return slot.itemId === itemId && slot.amount < slot.capacity - 0.001;
       }
       case 'spray_coater': {
         if (tgtHandle === 'in-1' && !getProliferatorTierForItem(itemId)) {
@@ -5609,6 +5755,17 @@ export class FixedTimestepEngine {
           return slotRoom + Math.max(0, WARPER_AUTO_FILL_CAP - tgtState.warperCount);
         }
         return slotRoom;
+      }
+      case 'matrix_lab':
+      case 'matrix_lab_mk2': {
+        if (tgt.labMode === 'research') {
+          if (!tgtState.inputs[tgtHandle]) return 0;
+          const slot = getResearchMatrixSlot(tgtState, itemId);
+          return slot ? Math.max(0, slot.capacity - slot.amount) : 0;
+        }
+        const slot = tgtState.inputs[tgtHandle];
+        if (!slot || slot.itemId !== itemId) return 0;
+        return Math.max(0, slot.capacity - slot.amount);
       }
       case 'spray_coater': {
         if (tgtHandle === 'in-1' && !getProliferatorTierForItem(itemId)) return 0;
@@ -5712,6 +5869,13 @@ export class FixedTimestepEngine {
         return;
       }
       addToStorage(tgtState, itemId, amount, avgSprayPoints);
+      return;
+    }
+    if (isResearchModeLab(tgt)) {
+      const slot = getResearchMatrixSlot(tgtState, itemId);
+      if (slot) {
+        addToSlot(slot, itemId, amount, avgSprayPoints);
+      }
       return;
     }
     const slot = tgtState.inputs[tgtHandle];

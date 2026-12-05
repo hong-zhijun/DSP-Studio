@@ -83,7 +83,7 @@ export interface ItemDetailDialogProps {
   itemId: ItemId | null;
   onClose: () => void;
   onSelectItem: (itemId: ItemId) => void;
-  onOpenCraftQueue: () => void;
+  onOpenCraftQueue?: () => void;
 }
 
 function getFacilityBuildingIds(facility: RecipeFacility): BuildingId[] {
@@ -299,7 +299,7 @@ export function ItemDetailDialog({
   const handleCraft = (count: number) => {
     if (!handRecipe) return;
     if (enqueueManualCraft(handRecipe.id, count)) {
-      onOpenCraftQueue();
+      onOpenCraftQueue?.();
     }
   };
 
@@ -464,7 +464,7 @@ export function ItemDetailDialog({
                 <span>返回 {prevItemName}</span>
               </AppButton>
             ) : null}
-            {queuedTotal > 0 ? (
+            {queuedTotal > 0 && onOpenCraftQueue ? (
               <AppButton
                 size="sm"
                 variant="primary"

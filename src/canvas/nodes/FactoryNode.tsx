@@ -5,6 +5,7 @@ import {
   ArrowUpCircle,
   ArrowUpFromLine,
   Copy,
+  LayoutGrid,
   PackageOpen,
   Pickaxe,
   Plane,
@@ -14,6 +15,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { memo, useEffect, useMemo, useState } from 'react';
+import { StorageContentsDialog } from '@/app/components/StorageContentsDialog';
 import { StorageTransferDialog } from '@/app/components/StorageTransferDialog';
 import { RecipePickerPopover } from '@/components/RecipePickerPopover';
 import {
@@ -36,6 +38,7 @@ import {
 import {
   ITEMS_BY_ID,
   SOLID_ORE_IDS,
+  calcStorageCapacityMetrics,
   getStorageSlotsPerStack,
   type ItemId,
 } from '@/data/items';
@@ -277,7 +280,11 @@ export const FactoryNode = memo(function FactoryNode({
   const updateNodeInternals = useUpdateNodeInternals();
   const [recipePickerOpen, setRecipePickerOpen] = useState(false);
   const [prolifPopoverOpen, setProlifPopoverOpen] = useState(false);
+  const [storageContentsOpen, setStorageContentsOpen] = useState(false);
   const [storageTransferOpen, setStorageTransferOpen] = useState(false);
+  const [storageTransferInitialTab, setStorageTransferInitialTab] = useState<
+    'withdraw' | 'deposit'
+  >('withdraw');
   const [minePulse, setMinePulse] = useState(0);
 
   const hasInputConnected = useGraphStore((s) => {
@@ -373,22 +380,7 @@ export const FactoryNode = memo(function FactoryNode({
         ? (data.blueprint?.code ?? 'MOD')
         : buildingDef.code;
 
-    if (isVisitor) {
-      return [
-        { type: 'label', id: 'hdr', label: `READ-ONLY // ${code}` },
-        {
-          id: 'inspect',
-          label: '在检视面板查看详情',
-          onSelect: () => useGraphStore.getState().setSelectedNodeId(id),
-        },
-      ];
-    }
-
-    const entries: AppMenuEntry[] = [
-      { type: 'label', id: 'hdr', label: `UNIT // ${code}` },
-    ];
-
-    const canTransferStorage =
+    const canInspectStorage =
       data.buildingId === 'storage_mk1' ||
       data.buildingId === 'storage_mk2' ||
       data.buildingId === 'fluid_tank' ||
@@ -396,12 +388,45 @@ export const FactoryNode = memo(function FactoryNode({
       data.buildingId === 'interstellar_logistics_station' ||
       data.buildingId === 'orbital_collector';
 
-    if (canTransferStorage) {
+    if (isVisitor) {
+      const visitorEntries: AppMenuEntry[] = [
+        { type: 'label', id: 'hdr', label: `READ-ONLY // ${code}` },
+      ];
+      if (canInspectStorage) {
+        visitorEntries.push({
+          id: 'storage-contents',
+          label: '查看仓内内容',
+          icon: <LayoutGrid className="h-3.5 w-3.5 text-sky" />,
+          onSelect: () => setStorageContentsOpen(true),
+        });
+      }
+      visitorEntries.push({
+        id: 'inspect',
+        label: '在检视面板查看详情',
+        onSelect: () => useGraphStore.getState().setSelectedNodeId(id),
+      });
+      return visitorEntries;
+    }
+
+    const entries: AppMenuEntry[] = [
+      { type: 'label', id: 'hdr', label: `UNIT // ${code}` },
+    ];
+
+    if (canInspectStorage) {
+      entries.push({
+        id: 'storage-contents',
+        label: '查看仓内内容',
+        icon: <LayoutGrid className="h-3.5 w-3.5 text-sky" />,
+        onSelect: () => setStorageContentsOpen(true),
+      });
       entries.push({
         id: 'storage-transfer',
         label: '取出材料到背包 / 存取',
         icon: <ArrowUpFromLine className="h-3.5 w-3.5 text-teal" />,
-        onSelect: () => setStorageTransferOpen(true),
+        onSelect: () => {
+          setStorageTransferInitialTab('withdraw');
+          setStorageTransferOpen(true);
+        },
       });
     }
 
@@ -588,16 +613,14 @@ export const FactoryNode = memo(function FactoryNode({
     data.buildingId === 'storage_mk1' ||
     data.buildingId === 'storage_mk2' ||
     data.buildingId === 'fluid_tank';
-  const storedCount = isSlotStorageNode
-    ? Math.round(
-        (runtime?.storageSummary ?? []).reduce((a, b) => a + b.amount, 0),
-      )
-    : 0;
   const storageUsedSlots = runtime?.storageUsedSlots ?? 0;
-  const storageSlotLimit =
-    runtime?.storageSlotLimit ??
-    getStorageSlotsPerStack(data.buildingId) * stackCount;
+  const storageSlotLimit = isSlotStorageNode
+    ? getStorageSlotsPerStack(data.buildingId) * stackCount
+    : (runtime?.storageSlotLimit ?? 0);
   const storageAutoLimitRatio = data.storageLimitRatio ?? 1;
+  const storageAutoLimitSlots = isSlotStorageNode
+    ? Math.max(1, Math.round(storageSlotLimit * storageAutoLimitRatio))
+    : (runtime?.storageAutoLimitSlots ?? storageSlotLimit);
   const topStoredItem =
     isSlotStorageNode && runtime?.storageSummary?.[0]
       ? ITEMS_BY_ID[runtime.storageSummary[0].itemId]
@@ -606,6 +629,24 @@ export const FactoryNode = memo(function FactoryNode({
     data.buildingId === 'storage_mk1' && data.storageOutFilter
       ? ITEMS_BY_ID[data.storageOutFilter]
       : null;
+  const storagePrimaryRefItemId: ItemId | null =
+    data.buildingId === 'storage_mk1'
+      ? (data.storageOutFilter ?? topStoredItem?.id ?? null)
+      : isSlotStorageNode
+        ? (topStoredItem?.id ??
+          data.portOutFilters?.['out-0'] ??
+          data.portOutFilters?.['out-1'] ??
+          null)
+        : null;
+  const storageCapMetrics = isSlotStorageNode
+    ? calcStorageCapacityMetrics(
+        runtime?.storageSummary,
+        storageSlotLimit,
+        storageAutoLimitSlots,
+        storagePrimaryRefItemId,
+      )
+    : null;
+  const storedCount = storageCapMetrics?.totalStored ?? 0;
 
   const rayReceiverLensBuf =
     data.buildingId === 'ray_receiver'
@@ -1189,12 +1230,12 @@ export const FactoryNode = memo(function FactoryNode({
                   {topStoredItem ? topStoredItem.name : '待入库仓储'}
                 </span>
               )}
-              <span className="truncate text-[15px] font-extrabold leading-tight text-sky tabular-nums">
-                {filteredStock}{' '}
-                <span className="text-[10.5px] font-semibold text-fg-muted">
+              <span className="truncate text-[14.5px] font-extrabold leading-tight text-sky tabular-nums">
+                {filteredStock.toLocaleString()}{' '}
+                <span className="text-[10px] font-semibold text-fg-muted">
                   {storageFilterItem && storedCount !== filteredStock
-                    ? `/ 总 ${storedCount}`
-                    : '· 右键取货'}
+                    ? `(总 ${storedCount.toLocaleString()}/${storageCapMetrics?.isEstimated ? '~' : ''}${(storageCapMetrics?.maxItemCapacity ?? storageSlotLimit * 100).toLocaleString()})`
+                    : `/ ${storageCapMetrics?.isEstimated ? '~' : ''}${(storageCapMetrics?.maxItemCapacity ?? storageSlotLimit * 100).toLocaleString()}`}
                 </span>
               </span>
             </div>
@@ -1263,12 +1304,15 @@ export const FactoryNode = memo(function FactoryNode({
             </div>
             <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
               <span className="truncate text-[11.5px] font-bold leading-tight text-fg-primary">
-                {topStoredItem ? topStoredItem.name : '大型储物仓 (60格/层)'}
+                {topStoredItem
+                  ? topStoredItem.name
+                  : `大型储物仓 (${storageSlotLimit}格)`}
               </span>
               <span className="truncate text-[14.5px] font-extrabold leading-tight text-sky tabular-nums">
-                {storedCount}{' '}
+                {storedCount.toLocaleString()}{' '}
                 <span className="text-[10px] font-semibold text-fg-muted">
-                  · {storageUsedSlots}/{storageSlotLimit}格
+                  / {storageCapMetrics?.isEstimated ? '~' : ''}
+                  {(storageCapMetrics?.maxItemCapacity ?? storageSlotLimit * 100).toLocaleString()}
                 </span>
               </span>
             </div>
@@ -1374,9 +1418,9 @@ export const FactoryNode = memo(function FactoryNode({
                 {topStoredItem ? topStoredItem.name : '流体专用储罐'}
               </span>
               <span className="truncate text-[14px] font-extrabold leading-tight text-sky tabular-nums">
-                {storedCount}{' '}
+                {storedCount.toLocaleString()}{' '}
                 <span className="text-[10px] font-semibold text-fg-muted">
-                  / {storageSlotLimit * 100}
+                  / {(storageCapMetrics?.maxItemCapacity ?? storageSlotLimit * 100).toLocaleString()}
                 </span>
               </span>
             </div>
@@ -2320,8 +2364,8 @@ export const FactoryNode = memo(function FactoryNode({
             : '';
       const missingDetailTitle =
         missingChannels.length > 0
-          ? `同步缺料停机，请从${rotationSpec.inputSideLabel}传送带接入：${missingChannels
-              .map((ch) => `${ch.name}[${ch.handleId}]`)
+          ? `同步缺料停机，请从${rotationSpec.inputSideLabel}任意输入口接入：${missingChannels
+              .map((ch) => ch.name)
               .join('、')}`
           : undefined;
 
@@ -2354,6 +2398,7 @@ export const FactoryNode = memo(function FactoryNode({
           <div className="grid grid-cols-6 gap-1">
             {RESEARCH_MATRIX_CHANNELS.map((ch, idx) => {
               const buf =
+                runtime?.inputBuffers.find((b) => b.itemId === ch.id) ??
                 runtime?.inputBuffers.find((b) => b.handleId === ch.handleId) ??
                 runtime?.inputBuffers[idx];
               const rawAmount = buf?.amount ?? 0;
@@ -2366,12 +2411,12 @@ export const FactoryNode = memo(function FactoryNode({
               const required = Boolean(activeTech && costVal > 0);
               const isMissing = required && missingSet.has(ch.id);
               const slotTitle = isMissing
-                ? `${ch.name} · 缺料停机（请从${rotationSpec.inputSideLabel} ${ch.handleId} 接入传送带）`
+                ? `${ch.name} · 缺料停机（可从${rotationSpec.inputSideLabel}任意输入口接入传送带）`
                 : hasStock
-                  ? `${ch.name} [${ch.handleId}] · 缓冲 ${stockDisplay}`
+                  ? `${ch.name} · 缓冲 ${stockDisplay}`
                   : required
-                    ? `${ch.name} [${ch.handleId}] · 课题必需 · 缓冲 0`
-                    : `${ch.name} [${ch.handleId}] · 当前课题无需`;
+                    ? `${ch.name} · 课题必需 · 缓冲 0`
+                    : `${ch.name} · 当前课题无需`;
 
               return (
                 <div
@@ -2727,6 +2772,25 @@ export const FactoryNode = memo(function FactoryNode({
         </div>
       </AppContextMenu>
 
+      {storageContentsOpen &&
+      (data.buildingId === 'storage_mk1' ||
+        data.buildingId === 'storage_mk2' ||
+        data.buildingId === 'fluid_tank' ||
+        data.buildingId === 'planetary_logistics_station' ||
+        data.buildingId === 'interstellar_logistics_station' ||
+        data.buildingId === 'orbital_collector') ? (
+        <StorageContentsDialog
+          open={storageContentsOpen}
+          onOpenChange={setStorageContentsOpen}
+          nodeId={id}
+          nodeLabel={data.label}
+          onOpenTransfer={(tab) => {
+            setStorageTransferInitialTab(tab ?? 'withdraw');
+            setStorageTransferOpen(true);
+          }}
+        />
+      ) : null}
+
       {storageTransferOpen &&
       (data.buildingId === 'storage_mk1' ||
         data.buildingId === 'storage_mk2' ||
@@ -2739,6 +2803,7 @@ export const FactoryNode = memo(function FactoryNode({
           onOpenChange={setStorageTransferOpen}
           nodeId={id}
           nodeLabel={data.label}
+          initialTab={storageTransferInitialTab}
         />
       ) : null}
     </>

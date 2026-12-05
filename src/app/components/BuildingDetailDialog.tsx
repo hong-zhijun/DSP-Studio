@@ -796,7 +796,7 @@ export function BuildingDetailDialog({
               {building.id === 'matrix_lab' || building.id === 'matrix_lab_mk2' ? (
                 <div className="space-y-1 rounded-[3px] border border-sky/40 bg-sky-soft/40 px-2.5 py-1.5 text-[11px] leading-relaxed text-fg-secondary tabular-nums">
                   <div>
-                    科研上传模式通过左侧 6 个传送带端子（<span className="font-semibold text-fg-primary">in-0 ~ in-5</span>）分别接入蓝 / 红 / 黄 / 紫 / 绿 / 白六色矩阵，每层基准速率{' '}
+                    科研上传模式提供左侧 6 个通用矩阵输入口（<span className="font-semibold text-fg-primary">in-0 ~ in-5</span>，不限定接口颜色，输入何种矩阵即自动接收归槽），每层基准速率{' '}
                     <strong className="text-sky">
                       {Math.round(20 * building.speedMultiplier)}/m
                     </strong>
