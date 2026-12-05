@@ -27,6 +27,8 @@ const MUTATING_ENGINE_COMMANDS = new Set<EngineCommand['type']>([
   'TRANSFER_BACKPACK_TO_STORAGE',
   'DISCARD_BACKPACK_ITEM',
   'SET_LOGISTICS_VEHICLES',
+  'SET_BACKPACK_QUOTA',
+  'UPDATE_DYSON_CONFIG',
 ]);
 
 export class EngineWorkerClient {

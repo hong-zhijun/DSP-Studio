@@ -30,6 +30,7 @@ import {
   createExpansionPlanetGraph,
   createStarterPlanetWorkspace,
   ensureUnlockedPlanetBoards,
+  getStarSystemForBoard,
   isFixedTerrainBuilding,
   normalizeTerrainBoardGraph,
 } from '@/data/starterPlanet';
@@ -55,6 +56,7 @@ import type {
   FactoryNodeData,
   NodeRotation,
   SaveSummary,
+  StarSystemId,
 } from '@/types';
 
 let idCounter = 100;
@@ -179,6 +181,7 @@ export function computeSaveSummary(
     purpleRate: Number((global.purpleRatePerMin ?? 0).toFixed(1)),
     greenRate: Number((global.greenRatePerMin ?? 0).toFixed(1)),
     whiteRate: Number((global.whiteRatePerMin ?? 0).toFixed(1)),
+    totalUniverseMatrixUploaded: Math.floor(global.totalUniverseMatrixUploaded ?? 0),
     techUnlocked: global.unlockedTechIds.length,
     nodeCount,
     boardCount: boards.length,
@@ -1104,7 +1107,11 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           ? { labMode: 'craft' as const }
           : {}),
         ...(buildingId === 'splitter'
-          ? { splitterMode: 'even' as const, splitterFilterItem: null }
+          ? {
+              splitterMode: 'even' as const,
+              splitterInputPriority: 'balanced' as const,
+              splitterFilterItem: null,
+            }
           : {}),
         ...(buildingId === 'storage_mk1'
           ? { storageLimitRatio: 1, storageOutFilter: null }
@@ -1134,6 +1141,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
               portOutFilters: {},
               droneCount: 0,
               vesselCount: 0,
+              warperCount: 0,
             }
           : {}),
         ...(buildingId === 'energy_exchanger'
@@ -1605,6 +1613,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       clonedData.droneCount = 0;
       if (clonedData.buildingId === 'interstellar_logistics_station') {
         clonedData.vesselCount = 0;
+        clonedData.warperCount = 0;
       }
     }
 
@@ -1693,6 +1702,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         data.droneCount = 0;
         if (data.buildingId === 'interstellar_logistics_station') {
           data.vesselCount = 0;
+          data.warperCount = 0;
         }
       }
       if (data.buildingId === 'underground_tunnel') {
@@ -2703,6 +2713,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         data.droneCount = 0;
         if (data.buildingId === 'interstellar_logistics_station') {
           data.vesselCount = 0;
+          data.warperCount = 0;
         }
       }
       if (data.buildingId === 'underground_tunnel') {
@@ -2903,8 +2914,10 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           veinPorts: n.data.veinPorts,
           veinYieldRate: n.data.veinYieldRate,
           recipeId: n.data.recipeId,
+          proliferatorMode: n.data.proliferatorMode,
           labMode: n.data.labMode,
           splitterMode: n.data.splitterMode,
+          splitterInputPriority: n.data.splitterInputPriority,
           splitterFilterItem: n.data.splitterFilterItem,
           storageSyncMaterials: n.data.storageSyncMaterials,
           storageLimitRatio: n.data.storageLimitRatio,
@@ -2913,6 +2926,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           logisticsSlots: n.data.logisticsSlots,
           droneCount: n.data.droneCount,
           vesselCount: n.data.vesselCount,
+          warperCount: n.data.warperCount,
           exchangerMode: n.data.exchangerMode,
           receiverMode: n.data.receiverMode,
           tunnelRole: n.data.tunnelRole,
@@ -2934,13 +2948,22 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       }
     }
 
-    return {
-      activeBoardId: state.activeBoardId,
-      boards: state.boards.map((b) => ({
+    const boardStarSystems: Record<string, StarSystemId> = {};
+    const boards = state.boards.map((b) => {
+      const starSystem = b.starSystem ?? getStarSystemForBoard(b.id);
+      boardStarSystems[b.id] = starSystem;
+      return {
         id: b.id,
         planetKind: b.planetKind,
         solarMultiplier: b.solarMultiplier,
-      })),
+        starSystem,
+      };
+    });
+
+    return {
+      activeBoardId: state.activeBoardId,
+      boards,
+      boardStarSystems,
       nodes,
       edges,
     };

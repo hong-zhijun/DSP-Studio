@@ -9,16 +9,23 @@ import {
   BUILDING_MATERIAL_IDS,
   ITEMS_BY_ID,
   ITEMS_LIST,
+  PROLIFERATOR_SPECS,
   SOLID_ORE_IDS,
   STARTER_MATERIALS,
   calcInventoryUsedSlots,
   calcSlotHeadroom,
+  getProliferatorTierForItem,
   getStorageSlotsPerStack,
   isConstructionMaterial,
   isFluidItem,
+  isMinableSolidVein,
+  isPumpableFluidVein,
   isThermalFuel,
+  sprayPointsToTier,
+  tierToSprayPoints,
   type ItemId,
   type MaterialPool,
+  type ProliferatorTier,
 } from '@/data/items';
 import {
   RECIPES_BY_ID,
@@ -32,9 +39,16 @@ import {
   buildEnqueuedResearchQueue,
   canResearchTech,
   getBackpackSlotLimit,
+  getEffectiveMiningMultiplier,
+  getInfiniteTechLevel,
   getLogisticsBonusMultiplier,
-  getMiningBonusMultiplier,
+  getLogisticsCarrierMultiplier,
+  getMaxBeltStack,
+  getMaxUnlockedPlanetSlot,
+  getRayTransmissionEfficiency,
   getRequiredTechMatrices,
+  getResearchSpeedMultiplier,
+  getTechCostForLevel,
   getUnlockedRecipes,
   isReceiverPhotonUnlocked,
   normalizeResearchQueue,
@@ -42,7 +56,11 @@ import {
   reorderResearchQueue as reorderTechQueue,
   type TechId,
 } from '@/data/techTree';
-import type { LogisticsSlotConfig } from '@/types';
+import type {
+  DysonShellLayerConfig,
+  LogisticsSlotConfig,
+  StarSystemId,
+} from '@/types';
 import type {
   BoardPowerMetrics,
   EdgeRuntimeMetrics,
@@ -79,6 +97,7 @@ interface SlotBuffer {
   itemId: ItemId | null;
   amount: number;
   capacity: number;
+  sprayPoints: number;
 }
 
 interface InternalSimNode extends EngineNodeDescriptor {
@@ -90,14 +109,23 @@ interface NodeSimState {
   inputs: Record<string, SlotBuffer>;
   outputs: Record<string, SlotBuffer>;
   storage: Partial<Record<ItemId, number>>;
+  storageSprayPoints: Partial<Record<ItemId, number>>;
   status: EngineNodeStatus;
   powerKw: number;
+  standby: boolean;
+  activeSprayTier: ProliferatorTier;
+  proliferatorCharges: number;
+  proliferatorTier: ProliferatorTier;
+  piledLayers: 1 | 2 | 4;
   smoothedOutputPerMin: number;
   activeItemId: ItemId | null;
   splitterToggle: number;
   energyKj: number;
   droneCount: number;
   vesselCount: number;
+  warperCount: number;
+  warpStarved: boolean;
+  warpTripCredit: number;
   logisticsLoadRatio: number;
   activeDrones: number;
   activeVessels: number;
@@ -109,6 +137,8 @@ interface EdgeSimState {
   lastItemId: ItemId | null;
   blocked: boolean;
   active: boolean;
+  stackLayers: 1 | 2 | 4;
+  sprayLevel: ProliferatorTier;
 }
 
 interface SmoothedRatePair {
@@ -118,12 +148,12 @@ interface SmoothedRatePair {
 
 const DYSON_SAIL_POWER_KW = 36;
 const DYSON_STRUCTURE_POWER_KW = 96;
+const DYSON_STRUCTURE_PER_ROCKET = 10;
 const DYSON_SAILS_PER_STRUCTURE = 20;
-const DYSON_SHELL_ABSORB_PER_MIN = 60;
+const DYSON_ABSORB_BASE_PER_MIN = 15;
+const DYSON_ABSORB_PER_STRUCTURE_PER_MIN = 0.15;
 const DYSON_SAIL_HALF_LIFE_SEC = 3600;
 const RAY_RECEIVER_MAX_OUT_KW = 15000;
-const RAY_RECEIVER_EFFICIENCY = 0.8;
-const RAY_RECEIVER_MAX_DRAW_KW = RAY_RECEIVER_MAX_OUT_KW / RAY_RECEIVER_EFFICIENCY;
 const RAY_RECEIVER_PHOTON_DRAW_KW = 60_000;
 const RAY_RECEIVER_PHOTON_RATE_PER_MIN = 6.0;
 const RAY_RECEIVER_LENS_BURN_PER_MIN = 0.1;
@@ -153,19 +183,117 @@ const PLS_SLOT_MAX_QUOTA = 5000;
 const ILS_SLOT_MAX_QUOTA = 10000;
 const MAX_STATION_DRONES = 50;
 const MAX_STATION_VESSELS = 10;
+const MAX_STATION_WARPERS = 200;
+const WARPER_AUTO_FILL_CAP = 50;
+const WARPER_COST_PER_TRIP = 2;
+const BASE_VESSEL_BATCH_SIZE = 200;
 const DRONE_RATE_PER_MIN = 24;
 const VESSEL_RATE_PER_MIN = 180;
 const PLS_STANDBY_KW = 500;
 const PLS_MAX_KW = 4000;
 const ILS_STANDBY_KW = 1000;
 const ILS_MAX_KW = 10000;
+const STANDBY_POWER_RATIO = 0.05;
 
 const DEFAULT_BOARD_SOLAR_MULTIPLIER: Record<string, number> = {
   'board-mediterranean': 1.0,
   'board-desert': 1.3,
   'board-cryo': 0.85,
   'board-gas-giant': 0.6,
+  'planet-5': 1.45,
+  'planet-6': 1.8,
 };
+
+export function createDefaultDysonLayers(
+  initialStructurePoints = 0,
+  initialCellPoints = 0,
+): DysonShellLayerConfig[] {
+  return [
+    {
+      layerIndex: 1,
+      enabled: true,
+      orbitRadiusAu: 1.0,
+      inclinationDeg: 12,
+      targetStructurePoints: 2000,
+      structurePoints: Math.max(0, initialStructurePoints),
+      cellPoints: Math.max(0, initialCellPoints),
+    },
+    {
+      layerIndex: 2,
+      enabled: false,
+      orbitRadiusAu: 1.35,
+      inclinationDeg: -28,
+      targetStructurePoints: 4000,
+      structurePoints: 0,
+      cellPoints: 0,
+    },
+    {
+      layerIndex: 3,
+      enabled: false,
+      orbitRadiusAu: 1.75,
+      inclinationDeg: 45,
+      targetStructurePoints: 6000,
+      structurePoints: 0,
+      cellPoints: 0,
+    },
+    {
+      layerIndex: 4,
+      enabled: false,
+      orbitRadiusAu: 2.2,
+      inclinationDeg: -60,
+      targetStructurePoints: 10000,
+      structurePoints: 0,
+      cellPoints: 0,
+    },
+  ];
+}
+
+export function normalizeDysonLayers(
+  rawLayers: readonly Partial<DysonShellLayerConfig>[] | undefined,
+  fallbackStructure = 0,
+  fallbackCells = 0,
+): DysonShellLayerConfig[] {
+  const defaults = createDefaultDysonLayers(fallbackStructure, fallbackCells);
+  if (!Array.isArray(rawLayers) || rawLayers.length === 0) {
+    return defaults;
+  }
+  const byIdx = new Map<number, Partial<DysonShellLayerConfig>>();
+  for (const l of rawLayers) {
+    if (l && typeof l === 'object' && typeof l.layerIndex === 'number') {
+      byIdx.set(l.layerIndex, l);
+    }
+  }
+  const normalized: DysonShellLayerConfig[] = defaults.map((def) => {
+    const raw = byIdx.get(def.layerIndex);
+    if (!raw) {
+      return { ...def, structurePoints: 0, cellPoints: 0 };
+    }
+    const radius = Number(raw.orbitRadiusAu);
+    const inc = Number(raw.inclinationDeg);
+    const target = Number(raw.targetStructurePoints);
+    const struct = Number(raw.structurePoints);
+    const cells = Number(raw.cellPoints);
+    return {
+      layerIndex: def.layerIndex,
+      enabled: typeof raw.enabled === 'boolean' ? raw.enabled : def.enabled,
+      orbitRadiusAu: Number.isFinite(radius)
+        ? Math.max(0.5, Math.min(2.4, radius))
+        : def.orbitRadiusAu,
+      inclinationDeg: Number.isFinite(inc)
+        ? Math.max(-75, Math.min(75, inc))
+        : def.inclinationDeg,
+      targetStructurePoints: Number.isFinite(target)
+        ? Math.max(100, Math.min(1_000_000, Math.round(target)))
+        : def.targetStructurePoints,
+      structurePoints: Number.isFinite(struct) ? Math.max(0, struct) : 0,
+      cellPoints: Number.isFinite(cells) ? Math.max(0, cells) : 0,
+    };
+  });
+  if (!normalized.some((l) => l.enabled)) {
+    normalized[0].enabled = true;
+  }
+  return normalized;
+}
 
 const MATRIX_RESEARCH_CHANNELS = [
   { handleId: 'in-0', itemId: 'em_matrix' as const },
@@ -184,8 +312,135 @@ function cloneStarterWarehouse(): Partial<Record<ItemId, number>> {
   return out;
 }
 
-function makeSlot(itemId: ItemId | null, capacity: number, amount = 0): SlotBuffer {
-  return { itemId, amount, capacity };
+function makeSlot(
+  itemId: ItemId | null,
+  capacity: number,
+  amount = 0,
+  sprayPoints = 0,
+): SlotBuffer {
+  const safeAmt = Math.max(0, amount);
+  return {
+    itemId,
+    amount: safeAmt,
+    capacity,
+    sprayPoints: safeAmt > 1e-6 ? Math.max(0, sprayPoints) : 0,
+  };
+}
+
+function getSlotAvgSprayPoints(slot: SlotBuffer | undefined): number {
+  if (!slot || slot.amount <= 1e-6) return 0;
+  return Math.max(0, (slot.sprayPoints || 0) / slot.amount);
+}
+
+function getSlotSprayTier(slot: SlotBuffer | undefined): ProliferatorTier {
+  return sprayPointsToTier(getSlotAvgSprayPoints(slot));
+}
+
+function addToSlot(
+  slot: SlotBuffer,
+  itemId: ItemId,
+  amount: number,
+  avgSprayPoints = 0,
+): number {
+  if (amount <= 0) return 0;
+  const headroom = Math.max(0, slot.capacity - slot.amount);
+  const actual = Math.min(amount, headroom);
+  if (actual <= 0) return 0;
+  slot.itemId = itemId;
+  slot.amount += actual;
+  slot.sprayPoints = Math.max(
+    0,
+    (slot.sprayPoints || 0) + actual * Math.max(0, avgSprayPoints),
+  );
+  return actual;
+}
+
+function takeFromSlot(
+  slot: SlotBuffer,
+  amount: number,
+  clearItemWhenEmpty = false,
+): { taken: number; avgSprayPoints: number } {
+  if (amount <= 0 || slot.amount <= 1e-6) {
+    return { taken: 0, avgSprayPoints: 0 };
+  }
+  const avg = getSlotAvgSprayPoints(slot);
+  const taken = Math.min(slot.amount, amount);
+  slot.amount = Math.max(0, slot.amount - taken);
+  slot.sprayPoints = Math.max(0, (slot.sprayPoints || 0) - taken * avg);
+  if (slot.amount <= 1e-5) {
+    slot.amount = 0;
+    slot.sprayPoints = 0;
+    if (clearItemWhenEmpty) {
+      slot.itemId = null;
+    }
+  }
+  return { taken, avgSprayPoints: avg };
+}
+
+function carrySlotBuffer(
+  prevSlot: SlotBuffer | undefined,
+  expectedItemId: ItemId | null,
+  capacity: number,
+): SlotBuffer {
+  if (!prevSlot) return makeSlot(expectedItemId, capacity, 0, 0);
+  if (expectedItemId && prevSlot.itemId !== expectedItemId) {
+    return makeSlot(expectedItemId, capacity, 0, 0);
+  }
+  const avg = getSlotAvgSprayPoints(prevSlot);
+  const carried = Math.min(prevSlot.amount, capacity);
+  return makeSlot(
+    expectedItemId ?? prevSlot.itemId,
+    capacity,
+    carried,
+    carried * avg,
+  );
+}
+
+function getStorageAvgSprayPoints(state: NodeSimState, itemId: ItemId): number {
+  const amt = state.storage[itemId] ?? 0;
+  if (amt <= 1e-6) return 0;
+  return Math.max(0, (state.storageSprayPoints[itemId] ?? 0) / amt);
+}
+
+function addToStorage(
+  state: NodeSimState,
+  itemId: ItemId,
+  amount: number,
+  avgSprayPoints = 0,
+): void {
+  if (amount <= 0) return;
+  state.storage[itemId] = (state.storage[itemId] ?? 0) + amount;
+  if (avgSprayPoints > 1e-6) {
+    state.storageSprayPoints[itemId] =
+      (state.storageSprayPoints[itemId] ?? 0) + amount * avgSprayPoints;
+  }
+}
+
+function takeFromStorage(
+  state: NodeSimState,
+  itemId: ItemId,
+  amount: number,
+): { taken: number; avgSprayPoints: number } {
+  const avail = state.storage[itemId] ?? 0;
+  if (amount <= 0 || avail <= 1e-6) {
+    return { taken: 0, avgSprayPoints: 0 };
+  }
+  const avg = getStorageAvgSprayPoints(state, itemId);
+  const taken = Math.min(avail, amount);
+  const left = avail - taken;
+  if (left <= 1e-5) {
+    delete state.storage[itemId];
+    delete state.storageSprayPoints[itemId];
+  } else {
+    state.storage[itemId] = left;
+    const leftPoints = Math.max(0, (state.storageSprayPoints[itemId] ?? 0) - taken * avg);
+    if (leftPoints <= 1e-5) {
+      delete state.storageSprayPoints[itemId];
+    } else {
+      state.storageSprayPoints[itemId] = leftPoints;
+    }
+  }
+  return { taken, avgSprayPoints: avg };
 }
 
 function clampInt(val: number, min: number, max: number): number {
@@ -261,18 +516,9 @@ function buildInitialNodeState(
     case 'water_pump':
     case 'oil_extractor': {
       const fixedItem: ItemId | null =
-        node.buildingId === 'water_pump'
-          ? 'water'
-          : node.buildingId === 'oil_extractor'
-            ? 'crude_oil'
-            : null;
+        node.buildingId === 'oil_extractor' ? 'crude_oil' : null;
       const cap = node.buildingId === 'miner_mk2' ? 100 : 50;
-      const prevOut = prev?.outputs['out-0'];
-      outputs['out-0'] = makeSlot(
-        fixedItem ?? prevOut?.itemId ?? null,
-        cap,
-        prevOut ? Math.min(prevOut.amount, cap) : 0,
-      );
+      outputs['out-0'] = carrySlotBuffer(prev?.outputs['out-0'], fixedItem, cap);
       break;
     }
 
@@ -291,21 +537,11 @@ function buildInitialNodeState(
       if (recipe) {
         recipe.inputs.forEach((slot, idx) => {
           const cap = Math.max(12, Math.ceil(slot.amount * 8 * stack * speedScale));
-          const prevSlot = prev?.inputs[`in-${idx}`];
-          const carry =
-            prevSlot && prevSlot.itemId === slot.itemId
-              ? Math.min(prevSlot.amount, cap)
-              : 0;
-          inputs[`in-${idx}`] = makeSlot(slot.itemId, cap, carry);
+          inputs[`in-${idx}`] = carrySlotBuffer(prev?.inputs[`in-${idx}`], slot.itemId, cap);
         });
         recipe.outputs.forEach((slot, idx) => {
           const cap = Math.max(12, Math.ceil(slot.amount * 8 * stack * speedScale));
-          const prevSlot = prev?.outputs[`out-${idx}`];
-          const carry =
-            prevSlot && prevSlot.itemId === slot.itemId
-              ? Math.min(prevSlot.amount, cap)
-              : 0;
-          outputs[`out-${idx}`] = makeSlot(slot.itemId, cap, carry);
+          outputs[`out-${idx}`] = carrySlotBuffer(prev?.outputs[`out-${idx}`], slot.itemId, cap);
         });
       }
       break;
@@ -314,24 +550,9 @@ function buildInitialNodeState(
     case 'fractionator': {
       const h2Cap = Math.max(40, 40 * stack);
       const d2Cap = Math.max(20, 20 * stack);
-      const pIn = prev?.inputs['in-0'];
-      const pOut0 = prev?.outputs['out-0'];
-      const pOut1 = prev?.outputs['out-1'];
-      inputs['in-0'] = makeSlot(
-        'hydrogen',
-        h2Cap,
-        pIn?.itemId === 'hydrogen' ? Math.min(pIn.amount, h2Cap) : 0,
-      );
-      outputs['out-0'] = makeSlot(
-        'hydrogen',
-        h2Cap,
-        pOut0?.itemId === 'hydrogen' ? Math.min(pOut0.amount, h2Cap) : 0,
-      );
-      outputs['out-1'] = makeSlot(
-        'deuterium',
-        d2Cap,
-        pOut1?.itemId === 'deuterium' ? Math.min(pOut1.amount, d2Cap) : 0,
-      );
+      inputs['in-0'] = carrySlotBuffer(prev?.inputs['in-0'], 'hydrogen', h2Cap);
+      outputs['out-0'] = carrySlotBuffer(prev?.outputs['out-0'], 'hydrogen', h2Cap);
+      outputs['out-1'] = carrySlotBuffer(prev?.outputs['out-1'], 'deuterium', d2Cap);
       break;
     }
 
@@ -342,12 +563,7 @@ function buildInitialNodeState(
       if (node.labMode === 'research') {
         const cap = Math.ceil(20 * stack * speedScale);
         for (const ch of MATRIX_RESEARCH_CHANNELS) {
-          const p = prev?.inputs[ch.handleId];
-          inputs[ch.handleId] = makeSlot(
-            ch.itemId,
-            cap,
-            p?.itemId === ch.itemId ? Math.min(p.amount, cap) : 0,
-          );
+          inputs[ch.handleId] = carrySlotBuffer(prev?.inputs[ch.handleId], ch.itemId, cap);
         }
       } else {
         const recipe = node.recipeId
@@ -356,21 +572,11 @@ function buildInitialNodeState(
         if (recipe && recipe.facility === 'matrix_lab') {
           recipe.inputs.forEach((slot, idx) => {
             const cap = Math.max(12, Math.ceil(slot.amount * 8 * stack * speedScale));
-            const prevSlot = prev?.inputs[`in-${idx}`];
-            const carry =
-              prevSlot && prevSlot.itemId === slot.itemId
-                ? Math.min(prevSlot.amount, cap)
-                : 0;
-            inputs[`in-${idx}`] = makeSlot(slot.itemId, cap, carry);
+            inputs[`in-${idx}`] = carrySlotBuffer(prev?.inputs[`in-${idx}`], slot.itemId, cap);
           });
           recipe.outputs.forEach((slot, idx) => {
             const cap = Math.max(12, Math.ceil(slot.amount * 8 * stack * speedScale));
-            const prevSlot = prev?.outputs[`out-${idx}`];
-            const carry =
-              prevSlot && prevSlot.itemId === slot.itemId
-                ? Math.min(prevSlot.amount, cap)
-                : 0;
-            outputs[`out-${idx}`] = makeSlot(slot.itemId, cap, carry);
+            outputs[`out-${idx}`] = carrySlotBuffer(prev?.outputs[`out-${idx}`], slot.itemId, cap);
           });
         }
       }
@@ -378,83 +584,80 @@ function buildInitialNodeState(
     }
 
     case 'splitter': {
-      inputs['in-0'] = prev?.inputs['in-0'] ? { ...prev.inputs['in-0'], capacity: 32 } : makeSlot(null, 32);
-      inputs['in-1'] = prev?.inputs['in-1'] ? { ...prev.inputs['in-1'], capacity: 32 } : makeSlot(null, 32);
-      outputs['out-0'] = prev?.outputs['out-0'] ? { ...prev.outputs['out-0'], capacity: 32 } : makeSlot(null, 32);
-      outputs['out-1'] = prev?.outputs['out-1'] ? { ...prev.outputs['out-1'], capacity: 32 } : makeSlot(null, 32);
+      inputs['in-0'] = carrySlotBuffer(prev?.inputs['in-0'], null, 32);
+      inputs['in-1'] = carrySlotBuffer(prev?.inputs['in-1'], null, 32);
+      outputs['out-0'] = carrySlotBuffer(prev?.outputs['out-0'], null, 32);
+      outputs['out-1'] = carrySlotBuffer(prev?.outputs['out-1'], null, 32);
+      break;
+    }
+
+    case 'spray_coater': {
+      inputs['in-0'] = carrySlotBuffer(prev?.inputs['in-0'], null, 64);
+      inputs['in-1'] = carrySlotBuffer(prev?.inputs['in-1'], null, 20);
+      outputs['out-0'] = carrySlotBuffer(prev?.outputs['out-0'], null, 64);
+      break;
+    }
+
+    case 'automatic_piler': {
+      inputs['in-0'] = carrySlotBuffer(prev?.inputs['in-0'], null, 64);
+      inputs['in-1'] = carrySlotBuffer(prev?.inputs['in-1'], null, 64);
+      outputs['out-0'] = carrySlotBuffer(prev?.outputs['out-0'], null, 64);
       break;
     }
 
     case 'belt_junction': {
-      inputs['in-0'] = prev?.inputs['in-0'] ? { ...prev.inputs['in-0'], capacity: 32 } : makeSlot(null, 32);
-      inputs['in-1'] = prev?.inputs['in-1'] ? { ...prev.inputs['in-1'], capacity: 32 } : makeSlot(null, 32);
-      inputs['in-2'] = prev?.inputs['in-2'] ? { ...prev.inputs['in-2'], capacity: 32 } : makeSlot(null, 32);
-      outputs['out-0'] = prev?.outputs['out-0'] ? { ...prev.outputs['out-0'], capacity: 32 } : makeSlot(null, 32);
+      inputs['in-0'] = carrySlotBuffer(prev?.inputs['in-0'], null, 32);
+      inputs['in-1'] = carrySlotBuffer(prev?.inputs['in-1'], null, 32);
+      inputs['in-2'] = carrySlotBuffer(prev?.inputs['in-2'], null, 32);
+      outputs['out-0'] = carrySlotBuffer(prev?.outputs['out-0'], null, 32);
       break;
     }
 
     case 'underground_tunnel': {
       if (node.tunnelRole === 'exit') {
-        inputs['ug-in'] = prev?.inputs['ug-in']
-          ? { ...prev.inputs['ug-in'], capacity: 32 }
-          : makeSlot(null, 32);
-        outputs['out-0'] = prev?.outputs['out-0']
-          ? { ...prev.outputs['out-0'], capacity: 32 }
-          : makeSlot(null, 32);
+        inputs['ug-in'] = carrySlotBuffer(prev?.inputs['ug-in'], null, 32);
+        outputs['out-0'] = carrySlotBuffer(prev?.outputs['out-0'], null, 32);
       } else {
-        inputs['in-0'] = prev?.inputs['in-0']
-          ? { ...prev.inputs['in-0'], capacity: 32 }
-          : makeSlot(null, 32);
-        outputs['ug-out'] = prev?.outputs['ug-out']
-          ? { ...prev.outputs['ug-out'], capacity: 32 }
-          : makeSlot(null, 32);
+        inputs['in-0'] = carrySlotBuffer(prev?.inputs['in-0'], null, 32);
+        outputs['ug-out'] = carrySlotBuffer(prev?.outputs['ug-out'], null, 32);
       }
       break;
     }
 
     case 'thermal_power_plant': {
-      const prevFuel = prev?.inputs['in-0'];
-      inputs['in-0'] = prevFuel
-        ? { ...prevFuel, capacity: 40 }
-        : makeSlot(null, 40);
+      inputs['in-0'] = carrySlotBuffer(prev?.inputs['in-0'], null, 40 * stack);
       break;
     }
 
     case 'mini_fusion_plant': {
-      const prevRod = prev?.inputs['in-0'];
-      inputs['in-0'] = makeSlot(
+      inputs['in-0'] = carrySlotBuffer(
+        prev?.inputs['in-0'],
         'deuteron_fuel_rod',
-        20,
-        prevRod?.itemId === 'deuteron_fuel_rod' ? Math.min(prevRod.amount, 20) : 0,
+        20 * stack,
       );
       break;
     }
 
     case 'artificial_star': {
-      const prevRod = prev?.inputs['in-0'];
-      inputs['in-0'] = makeSlot(
+      inputs['in-0'] = carrySlotBuffer(
+        prev?.inputs['in-0'],
         'antimatter_fuel_rod',
-        20,
-        prevRod?.itemId === 'antimatter_fuel_rod' ? Math.min(prevRod.amount, 20) : 0,
+        20 * stack,
       );
       break;
     }
 
     case 'ray_receiver': {
-      const prevLens = prev?.inputs['in-0'];
-      inputs['in-0'] = makeSlot(
+      inputs['in-0'] = carrySlotBuffer(
+        prev?.inputs['in-0'],
         'graviton_lens',
-        10,
-        prevLens?.itemId === 'graviton_lens' ? Math.min(prevLens.amount, 10) : 0,
+        10 * stack,
       );
       if (node.receiverMode === 'photon') {
-        const prevPhoton = prev?.outputs['out-0'];
-        outputs['out-0'] = makeSlot(
+        outputs['out-0'] = carrySlotBuffer(
+          prev?.outputs['out-0'],
           'critical_photon',
-          20,
-          prevPhoton?.itemId === 'critical_photon'
-            ? Math.min(prevPhoton.amount, 20)
-            : 0,
+          20 * stack,
         );
       }
       break;
@@ -474,39 +677,25 @@ function buildInitialNodeState(
           : mode === 'discharge'
             ? 'accumulator'
             : null;
-      const pIn = prev?.inputs['in-0'];
-      const pOut = prev?.outputs['out-0'];
-      inputs['in-0'] = makeSlot(
-        inItem,
-        20,
-        inItem && pIn?.itemId === inItem ? Math.min(pIn.amount, 20) : 0,
-      );
-      outputs['out-0'] = makeSlot(
-        outItem,
-        20,
-        outItem && pOut?.itemId === outItem ? Math.min(pOut.amount, 20) : 0,
-      );
+      inputs['in-0'] = carrySlotBuffer(prev?.inputs['in-0'], inItem, 20 * stack);
+      outputs['out-0'] = carrySlotBuffer(prev?.outputs['out-0'], outItem, 20 * stack);
       break;
     }
 
     case 'em_rail_ejector': {
-      const prevSail = prev?.inputs['in-0'];
-      inputs['in-0'] = makeSlot(
+      inputs['in-0'] = carrySlotBuffer(
+        prev?.inputs['in-0'],
         'solar_sail',
-        20,
-        prevSail?.itemId === 'solar_sail' ? Math.min(prevSail.amount, 20) : 0,
+        20 * stack,
       );
       break;
     }
 
     case 'vertical_launching_silo': {
-      const prevRocket = prev?.inputs['in-0'];
-      inputs['in-0'] = makeSlot(
+      inputs['in-0'] = carrySlotBuffer(
+        prev?.inputs['in-0'],
         'small_carrier_rocket',
-        20,
-        prevRocket?.itemId === 'small_carrier_rocket'
-          ? Math.min(prevRocket.amount, 20)
-          : 0,
+        20 * stack,
       );
       break;
     }
@@ -517,6 +706,8 @@ function buildInitialNodeState(
 
   const maxVessels =
     node.buildingId === 'interstellar_logistics_station' ? MAX_STATION_VESSELS : 0;
+  const maxWarpers =
+    node.buildingId === 'interstellar_logistics_station' ? MAX_STATION_WARPERS : 0;
   const isStation =
     node.buildingId === 'planetary_logistics_station' ||
     node.buildingId === 'interstellar_logistics_station';
@@ -531,6 +722,12 @@ function buildInitialNodeState(
       ? clampInt(prev.vesselCount, 0, maxVessels)
       : clampInt(node.vesselCount ?? 0, 0, maxVessels)
     : 0;
+  const initWarperCount =
+    node.buildingId === 'interstellar_logistics_station'
+      ? prev
+        ? clampInt(prev.warperCount, 0, maxWarpers)
+        : clampInt(node.warperCount ?? 0, 0, maxWarpers)
+      : 0;
 
   const accCapKj =
     node.buildingId === 'accumulator_node' ? ACCUMULATOR_CAPACITY_KJ * stack : 0;
@@ -544,14 +741,23 @@ function buildInitialNodeState(
     inputs,
     outputs,
     storage: prev?.storage ? { ...prev.storage } : {},
+    storageSprayPoints: prev?.storageSprayPoints ? { ...prev.storageSprayPoints } : {},
     status: node.enabled ? 'IDLE' : 'HALT',
     powerKw: 0,
+    standby: false,
+    activeSprayTier: prev?.activeSprayTier ?? 0,
+    proliferatorCharges: prev?.proliferatorCharges ?? 0,
+    proliferatorTier: prev?.proliferatorTier ?? 0,
+    piledLayers: prev?.piledLayers ?? 1,
     smoothedOutputPerMin: prev?.smoothedOutputPerMin ?? 0,
     activeItemId: prev?.activeItemId ?? null,
     splitterToggle: prev?.splitterToggle ?? 0,
     energyKj: initEnergyKj,
     droneCount: initDroneCount,
     vesselCount: initVesselCount,
+    warperCount: initWarperCount,
+    warpStarved: prev?.warpStarved ?? false,
+    warpTripCredit: prev?.warpTripCredit ?? 0,
     logisticsLoadRatio: prev?.logisticsLoadRatio ?? 0,
     activeDrones: prev?.activeDrones ?? 0,
     activeVessels: prev?.activeVessels ?? 0,
@@ -592,6 +798,7 @@ export class FixedTimestepEngine {
 
   private activeBoardId = '';
   private boardMeta = new Map<string, EngineBoardDescriptor>();
+  private boardStarSystems = new Map<string, StarSystemId>();
   private topLevelNodes = new Map<string, EngineNodeDescriptor>();
   private topLevelEdges = new Map<string, EngineEdgeDescriptor>();
   private simNodes = new Map<string, InternalSimNode>();
@@ -602,15 +809,21 @@ export class FixedTimestepEngine {
 
   // Persistent game progression state
   private warehouse: Partial<Record<ItemId, number>> = cloneStarterWarehouse();
+  private backpackQuotas: Partial<Record<ItemId, number>> = {};
   private craftQueue: ManualCraftJob[] = [];
   private craftJobSeq = 1;
   private unlockedTechIds: TechId[] = [...INITIAL_UNLOCKED_TECHS];
+  private infiniteTechLevels: Partial<Record<TechId, number>> = {};
+  private totalUniverseMatrixUploaded = 0;
   private researchQueue: TechId[] = ['thermal_power'];
   private activeTechId: TechId | null = 'thermal_power';
   private techProgress: Record<string, TechProgressEntry> = {};
   private solarSails = 0;
   private dysonStructurePoints = 0;
   private dysonCellSails = 0;
+  private dysonLayers: DysonShellLayerConfig[] = createDefaultDysonLayers();
+  private dysonLuminosityMultiplier = 1.0;
+  private dysonAbsorbRatePerMin = DYSON_ABSORB_BASE_PER_MIN;
 
   // Live aggregated metrics
   private powerGenKw = 0;
@@ -802,37 +1015,113 @@ export class FixedTimestepEngine {
         Number.isFinite(engineState.solarSails)
           ? Math.max(0, engineState.solarSails)
           : 0;
-      this.dysonStructurePoints =
+      const legacyStructure =
         typeof engineState.dysonStructurePoints === 'number' &&
         Number.isFinite(engineState.dysonStructurePoints)
           ? Math.max(0, engineState.dysonStructurePoints)
           : 0;
-      this.dysonCellSails =
+      const legacyCells =
         typeof engineState.dysonCellSails === 'number' &&
         Number.isFinite(engineState.dysonCellSails)
           ? Math.max(0, engineState.dysonCellSails)
           : 0;
+      this.dysonLayers = normalizeDysonLayers(
+        engineState.dysonLayers,
+        legacyStructure,
+        legacyCells,
+      );
+      this.dysonStructurePoints = this.dysonLayers.reduce(
+        (sum, l) => sum + l.structurePoints,
+        0,
+      );
+      this.dysonCellSails = this.dysonLayers.reduce(
+        (sum, l) => sum + l.cellPoints,
+        0,
+      );
+      this.dysonAbsorbRatePerMin =
+        DYSON_ABSORB_BASE_PER_MIN +
+        DYSON_ABSORB_PER_STRUCTURE_PER_MIN * this.dysonStructurePoints;
+      const rawLum = Number(engineState.dysonLuminosityMultiplier);
+      const maxAllowedLum =
+        getMaxUnlockedPlanetSlot(this.unlockedTechIds) >= 6 ? 2.4 : 1.0;
+      this.dysonLuminosityMultiplier = Number.isFinite(rawLum)
+        ? Math.max(1.0, Math.min(maxAllowedLum, rawLum))
+        : 1.0;
+
+      this.infiniteTechLevels = {};
+      if (
+        engineState.infiniteTechLevels &&
+        typeof engineState.infiniteTechLevels === 'object'
+      ) {
+        for (const [tid, lv] of Object.entries(engineState.infiniteTechLevels)) {
+          const techId = tid as TechId;
+          if (
+            TECH_BY_ID[techId]?.isInfinite &&
+            typeof lv === 'number' &&
+            Number.isFinite(lv) &&
+            lv > 0
+          ) {
+            this.infiniteTechLevels[techId] = Math.floor(lv);
+          }
+        }
+      }
+      this.totalUniverseMatrixUploaded =
+        typeof engineState.totalUniverseMatrixUploaded === 'number' &&
+        Number.isFinite(engineState.totalUniverseMatrixUploaded)
+          ? Math.max(0, engineState.totalUniverseMatrixUploaded)
+          : 0;
+
+      this.backpackQuotas = {};
+      if (
+        engineState.backpackQuotas &&
+        typeof engineState.backpackQuotas === 'object'
+      ) {
+        for (const [rawId, q] of Object.entries(engineState.backpackQuotas)) {
+          const itemId = rawId as ItemId;
+          if (
+            ITEMS_BY_ID[itemId] &&
+            typeof q === 'number' &&
+            Number.isFinite(q) &&
+            q >= 0
+          ) {
+            this.backpackQuotas[itemId] = Math.floor(q);
+          }
+        }
+      }
     } else {
       this.tickCount = 0;
       this.simTimeSec = 0;
       this.warehouse = cloneStarterWarehouse();
+      this.backpackQuotas = {};
       this.craftQueue = [];
       this.craftJobSeq = 1;
       this.unlockedTechIds = [...INITIAL_UNLOCKED_TECHS];
+      this.infiniteTechLevels = {};
+      this.totalUniverseMatrixUploaded = 0;
       this.researchQueue = ['thermal_power'];
       this.activeTechId = 'thermal_power';
       this.techProgress = {};
       this.solarSails = 0;
+      this.dysonLayers = createDefaultDysonLayers();
       this.dysonStructurePoints = 0;
       this.dysonCellSails = 0;
+      this.dysonLuminosityMultiplier = 1.0;
+      this.dysonAbsorbRatePerMin = DYSON_ABSORB_BASE_PER_MIN;
       if (speedOverride !== undefined) {
         this.speed = this.sanitizeSpeed(speedOverride);
       }
     }
 
-    this.patchGraph(snapshot.activeBoardId, snapshot.nodes, snapshot.edges, snapshot.boards);
+    this.patchGraph(
+      snapshot.activeBoardId,
+      snapshot.nodes,
+      snapshot.edges,
+      snapshot.boards,
+      false,
+      snapshot.boardStarSystems,
+    );
 
-    // Restore serialized per-node buffers, accumulator charge & station vehicles if present
+    // Restore serialized per-node buffers, spray points, accumulator charge & station vehicles/warpers if present
     if (engineState?.nodeStates) {
       for (const [nodeId, saved] of Object.entries(engineState.nodeStates)) {
         const node = this.simNodes.get(nodeId);
@@ -844,6 +1133,11 @@ export class FixedTimestepEngine {
             if (target && slot && Number.isFinite(slot.amount)) {
               target.itemId = slot.itemId ?? target.itemId;
               target.amount = Math.max(0, Math.min(target.capacity, slot.amount));
+              const rawPts = Number(slot.sprayPoints);
+              target.sprayPoints =
+                Number.isFinite(rawPts) && rawPts > 0 && target.amount > 1e-6
+                  ? Math.min(rawPts, target.amount * 4)
+                  : 0;
             }
           }
         }
@@ -853,11 +1147,17 @@ export class FixedTimestepEngine {
             if (target && slot && Number.isFinite(slot.amount)) {
               target.itemId = slot.itemId ?? target.itemId;
               target.amount = Math.max(0, Math.min(target.capacity, slot.amount));
+              const rawPts = Number(slot.sprayPoints);
+              target.sprayPoints =
+                Number.isFinite(rawPts) && rawPts > 0 && target.amount > 1e-6
+                  ? Math.min(rawPts, target.amount * 4)
+                  : 0;
             }
           }
         }
         if (saved.storage) {
           state.storage = {};
+          state.storageSprayPoints = {};
           for (const [itemId, qty] of Object.entries(saved.storage)) {
             if (
               typeof qty === 'number' &&
@@ -866,6 +1166,13 @@ export class FixedTimestepEngine {
               ITEMS_BY_ID[itemId as ItemId]
             ) {
               state.storage[itemId as ItemId] = qty;
+              const rawPts = Number(saved.storageSprayPoints?.[itemId]);
+              if (Number.isFinite(rawPts) && rawPts > 0) {
+                state.storageSprayPoints[itemId as ItemId] = Math.min(
+                  rawPts,
+                  qty * 4,
+                );
+              }
             }
           }
         }
@@ -891,6 +1198,29 @@ export class FixedTimestepEngine {
           Number.isFinite(saved.vesselCount)
         ) {
           state.vesselCount = clampInt(saved.vesselCount, 0, MAX_STATION_VESSELS);
+        }
+        if (
+          node.buildingId === 'interstellar_logistics_station' &&
+          typeof saved.warperCount === 'number' &&
+          Number.isFinite(saved.warperCount)
+        ) {
+          state.warperCount = clampInt(saved.warperCount, 0, MAX_STATION_WARPERS);
+        }
+        if (node.buildingId === 'spray_coater') {
+          if (
+            typeof saved.proliferatorCharges === 'number' &&
+            Number.isFinite(saved.proliferatorCharges) &&
+            saved.proliferatorCharges > 0
+          ) {
+            state.proliferatorCharges = saved.proliferatorCharges;
+          }
+          if (
+            saved.proliferatorTier === 1 ||
+            saved.proliferatorTier === 2 ||
+            saved.proliferatorTier === 3
+          ) {
+            state.proliferatorTier = saved.proliferatorTier;
+          }
         }
       }
     }
@@ -921,12 +1251,21 @@ export class FixedTimestepEngine {
     edges: EngineEdgeDescriptor[],
     boards?: EngineBoardDescriptor[],
     refundRemovedNodes = false,
+    boardStarSystems?: Partial<Record<string, StarSystemId>>,
   ): void {
     this.activeBoardId = activeBoardId;
     if (boards) {
       this.boardMeta.clear();
       for (const b of boards) {
         this.boardMeta.set(b.id, b);
+      }
+    }
+    if (boardStarSystems) {
+      this.boardStarSystems.clear();
+      for (const [bId, sys] of Object.entries(boardStarSystems)) {
+        if (sys === 'home' || sys === 'volcanic' || sys === 'blue_giant') {
+          this.boardStarSystems.set(bId, sys);
+        }
       }
     }
     this.topLevelNodes.clear();
@@ -958,8 +1297,10 @@ export class FixedTimestepEngine {
             veinPorts: inner.data.veinPorts,
             veinYieldRate: inner.data.veinYieldRate,
             recipeId: inner.data.recipeId,
+            proliferatorMode: inner.data.proliferatorMode,
             labMode: inner.data.labMode,
             splitterMode: inner.data.splitterMode,
+            splitterInputPriority: inner.data.splitterInputPriority,
             splitterFilterItem: inner.data.splitterFilterItem,
             storageSyncMaterials: inner.data.storageSyncMaterials,
             storageLimitRatio: inner.data.storageLimitRatio,
@@ -968,6 +1309,7 @@ export class FixedTimestepEngine {
             logisticsSlots: inner.data.logisticsSlots,
             droneCount: inner.data.droneCount,
             vesselCount: inner.data.vesselCount,
+            warperCount: inner.data.warperCount,
             exchangerMode: inner.data.exchangerMode,
             receiverMode: inner.data.receiverMode,
             tunnelRole: inner.data.tunnelRole,
@@ -1078,6 +1420,9 @@ export class FixedTimestepEngine {
           if (removedState.vesselCount > 0) {
             this.refundItemToWarehouse('logistics_vessel', removedState.vesselCount);
           }
+          if (removedState.warperCount > 0) {
+            this.refundItemToWarehouse('space_warper', removedState.warperCount);
+          }
           const itemsToRefund = new Map<ItemId, number>();
           for (const [rawItemId, qty] of Object.entries(removedState.storage)) {
             const itemId = rawItemId as ItemId;
@@ -1123,6 +1468,8 @@ export class FixedTimestepEngine {
           lastItemId: null,
           blocked: false,
           active: false,
+          stackLayers: 1,
+          sprayLevel: 0,
         });
       }
       const inList = this.incomingEdgesByTarget.get(edge.target) ?? [];
@@ -1234,6 +1581,16 @@ export class FixedTimestepEngine {
     return this.activeTechId;
   }
 
+  private getBoardStarSystem(boardId: string): StarSystemId {
+    const explicit = this.boardStarSystems.get(boardId);
+    if (explicit) return explicit;
+    const meta = this.boardMeta.get(boardId);
+    if (meta?.starSystem) return meta.starSystem;
+    if (boardId === 'planet-5') return 'volcanic';
+    if (boardId === 'planet-6') return 'blue_giant';
+    return 'home';
+  }
+
   private getBoardSolarMultiplier(boardId: string): number {
     const meta = this.boardMeta.get(boardId);
     if (meta && typeof meta.solarMultiplier === 'number' && Number.isFinite(meta.solarMultiplier)) {
@@ -1295,6 +1652,76 @@ export class FixedTimestepEngine {
     return calcSlotHeadroom(this.warehouse, itemId, this.getBackpackSlotLimit());
   }
 
+  private getAutoSyncBackpackHeadroom(itemId: ItemId): number {
+    const slotHeadroom = this.getBackpackHeadroom(itemId);
+    const quota = this.backpackQuotas[itemId];
+    if (typeof quota === 'number' && Number.isFinite(quota)) {
+      const current = Math.max(0, this.warehouse[itemId] ?? 0);
+      return Math.min(slotHeadroom, Math.max(0, quota - current));
+    }
+    return slotHeadroom;
+  }
+
+  setBackpackQuota(itemId: ItemId, quota: number | null): void {
+    if (!ITEMS_BY_ID[itemId]) return;
+    if (quota === null || !Number.isFinite(quota) || quota < 0) {
+      delete this.backpackQuotas[itemId];
+    } else {
+      this.backpackQuotas[itemId] = Math.floor(quota);
+    }
+  }
+
+  getBackpackQuotas(): Partial<Record<ItemId, number>> {
+    return { ...this.backpackQuotas };
+  }
+
+  updateDysonConfig(
+    layers: readonly DysonShellLayerConfig[],
+    luminosityMultiplier?: number,
+  ): void {
+    const prevByIdx = new Map(this.dysonLayers.map((l) => [l.layerIndex, l]));
+    const nextLayers = normalizeDysonLayers(layers).map((next) => {
+      const prev = prevByIdx.get(next.layerIndex);
+      return {
+        ...next,
+        // Keep authoritative built structure & cell points intact when user updates orbital parameters
+        structurePoints: prev ? prev.structurePoints : next.structurePoints,
+        cellPoints: prev ? prev.cellPoints : next.cellPoints,
+      };
+    });
+    if (!nextLayers.some((l) => l.enabled)) {
+      nextLayers[0].enabled = true;
+    }
+    this.dysonLayers = nextLayers;
+    if (
+      typeof luminosityMultiplier === 'number' &&
+      Number.isFinite(luminosityMultiplier)
+    ) {
+      const maxAllowed =
+        getMaxUnlockedPlanetSlot(this.unlockedTechIds) >= 6 ? 2.4 : 1.0;
+      this.dysonLuminosityMultiplier = Math.max(
+        1.0,
+        Math.min(maxAllowed, luminosityMultiplier),
+      );
+    }
+  }
+
+  getDysonLayers(): DysonShellLayerConfig[] {
+    return this.dysonLayers.map((l) => ({ ...l }));
+  }
+
+  getDysonLuminosityMultiplier(): number {
+    return this.dysonLuminosityMultiplier;
+  }
+
+  getInfiniteTechLevels(): Partial<Record<TechId, number>> {
+    return { ...this.infiniteTechLevels };
+  }
+
+  getTotalUniverseMatrixUploaded(): number {
+    return this.totalUniverseMatrixUploaded;
+  }
+
   adjustMaterials(deltas: Partial<Record<ItemId, number>>): void {
     for (const [rawId, delta] of Object.entries(deltas)) {
       const itemId = rawId as ItemId;
@@ -1324,7 +1751,7 @@ export class FixedTimestepEngine {
 
   setLogisticsVehicles(
     nodeId: string,
-    kind: 'drone' | 'vessel',
+    kind: 'drone' | 'vessel' | 'warper',
     rawDelta: number,
   ): number {
     if (!Number.isFinite(rawDelta) || rawDelta === 0) return 0;
@@ -1335,12 +1762,26 @@ export class FixedTimestepEngine {
     const isPls = node.buildingId === 'planetary_logistics_station';
     const isIls = node.buildingId === 'interstellar_logistics_station';
     if (!isPls && !isIls) return 0;
-    if (kind === 'vessel' && !isIls) return 0;
+    if ((kind === 'vessel' || kind === 'warper') && !isIls) return 0;
 
     const itemId: ItemId =
-      kind === 'drone' ? 'logistics_drone' : 'logistics_vessel';
-    const maxCap = kind === 'drone' ? MAX_STATION_DRONES : MAX_STATION_VESSELS;
-    const current = kind === 'drone' ? state.droneCount : state.vesselCount;
+      kind === 'drone'
+        ? 'logistics_drone'
+        : kind === 'vessel'
+          ? 'logistics_vessel'
+          : 'space_warper';
+    const maxCap =
+      kind === 'drone'
+        ? MAX_STATION_DRONES
+        : kind === 'vessel'
+          ? MAX_STATION_VESSELS
+          : MAX_STATION_WARPERS;
+    const current =
+      kind === 'drone'
+        ? state.droneCount
+        : kind === 'vessel'
+          ? state.vesselCount
+          : state.warperCount;
 
     if (rawDelta > 0) {
       const want = Math.floor(rawDelta);
@@ -1352,8 +1793,10 @@ export class FixedTimestepEngine {
       this.warehouse[itemId] = left <= 0.00001 ? 0 : left;
       if (kind === 'drone') {
         state.droneCount = current + added;
-      } else {
+      } else if (kind === 'vessel') {
         state.vesselCount = current + added;
+      } else {
+        state.warperCount = current + added;
       }
       return added;
     }
@@ -1364,8 +1807,10 @@ export class FixedTimestepEngine {
     if (removed <= 0) return 0;
     if (kind === 'drone') {
       state.droneCount = current - removed;
-    } else {
+    } else if (kind === 'vessel') {
       state.vesselCount = current - removed;
+    } else {
+      state.warperCount = current - removed;
     }
     this.warehouse[itemId] = (this.warehouse[itemId] ?? 0) + removed;
     return -removed;
@@ -1493,12 +1938,7 @@ export class FixedTimestepEngine {
     const moved = Math.min(stored, Math.floor(rawAmount), headroom);
     if (moved <= 0) return 0;
 
-    const left = (state.storage[itemId] ?? 0) - moved;
-    if (left <= 0.00001) {
-      delete state.storage[itemId];
-    } else {
-      state.storage[itemId] = left;
-    }
+    takeFromStorage(state, itemId, moved);
     this.warehouse[itemId] = (this.warehouse[itemId] ?? 0) + moved;
     return moved;
   }
@@ -1705,7 +2145,14 @@ export class FixedTimestepEngine {
 
     const emaAlpha = Math.min(1, dtSec * 3.2);
     const unlockedRecipes = getUnlockedRecipes(this.unlockedTechIds);
-    const miningBonus = getMiningBonusMultiplier(this.unlockedTechIds);
+    const miningBonus = getEffectiveMiningMultiplier(
+      this.unlockedTechIds,
+      this.infiniteTechLevels,
+    );
+    const maxBeltStack = getMaxBeltStack(this.unlockedTechIds);
+    const rayTransmissionEff = getRayTransmissionEfficiency(
+      this.infiniteTechLevels,
+    );
 
     // Tick production & consumption accumulators
     const tickGlobalProd = new Map<ItemId, number>();
@@ -1736,29 +2183,95 @@ export class FixedTimestepEngine {
     };
 
     // ---------------------------------------------------------
-    // Stage 1: Dyson Swarm/Shell & Per-Planet Independent Power Grid
+    // Stage 1: Dyson Swarm/Shell (Multi-Layer + Dynamic Absorption) & Per-Planet Power Grid
     // ---------------------------------------------------------
     if (this.solarSails > 0) {
       this.solarSails *= Math.exp((-dtSec * Math.LN2) / DYSON_SAIL_HALF_LIFE_SEC);
       if (this.solarSails < 0.0001) this.solarSails = 0;
     }
 
-    const shellCapacity = this.dysonStructurePoints * DYSON_SAILS_PER_STRUCTURE;
-    if (this.solarSails > 0 && this.dysonCellSails < shellCapacity) {
-      const maxAbsorb = (DYSON_SHELL_ABSORB_PER_MIN / 60) * dtSec;
+    const totalStructPoints = this.dysonLayers.reduce(
+      (sum, l) => sum + l.structurePoints,
+      0,
+    );
+    const totalCellPoints = this.dysonLayers.reduce(
+      (sum, l) => sum + l.cellPoints,
+      0,
+    );
+    this.dysonStructurePoints = totalStructPoints;
+    this.dysonCellSails = totalCellPoints;
+
+    const shellCapacity = totalStructPoints * DYSON_SAILS_PER_STRUCTURE;
+    const absorbCapPerMin =
+      DYSON_ABSORB_BASE_PER_MIN +
+      DYSON_ABSORB_PER_STRUCTURE_PER_MIN * totalStructPoints;
+    this.dysonAbsorbRatePerMin = absorbCapPerMin;
+
+    if (this.solarSails > 0 && totalCellPoints < shellCapacity) {
+      const maxAbsorb = (absorbCapPerMin / 60) * dtSec;
       const absorbed = Math.min(
         this.solarSails,
-        shellCapacity - this.dysonCellSails,
+        shellCapacity - totalCellPoints,
         maxAbsorb,
       );
-      this.solarSails = Math.max(0, this.solarSails - absorbed);
-      this.dysonCellSails += absorbed;
+      if (absorbed > 0) {
+        this.solarSails = Math.max(0, this.solarSails - absorbed);
+        // Distribute absorbed sails across enabled layers (fallback to any layer with room) weighted by structurePoints
+        const eligibleEnabled = this.dysonLayers.filter(
+          (l) =>
+            l.enabled &&
+            l.structurePoints > 0 &&
+            l.structurePoints * DYSON_SAILS_PER_STRUCTURE - l.cellPoints > 1e-5,
+        );
+        const eligible =
+          eligibleEnabled.length > 0
+            ? eligibleEnabled
+            : this.dysonLayers.filter(
+                (l) =>
+                  l.structurePoints > 0 &&
+                  l.structurePoints * DYSON_SAILS_PER_STRUCTURE - l.cellPoints > 1e-5,
+              );
+        let remainingAbsorb = absorbed;
+        const totalWeight = eligible.reduce((s, l) => s + l.structurePoints, 0);
+        if (totalWeight > 0) {
+          for (const layer of eligible) {
+            const room = Math.max(
+              0,
+              layer.structurePoints * DYSON_SAILS_PER_STRUCTURE - layer.cellPoints,
+            );
+            const share = Math.min(
+              room,
+              remainingAbsorb,
+              absorbed * (layer.structurePoints / totalWeight),
+            );
+            layer.cellPoints += share;
+            remainingAbsorb = Math.max(0, remainingAbsorb - share);
+          }
+          if (remainingAbsorb > 1e-6) {
+            for (const layer of eligible) {
+              const room = Math.max(
+                0,
+                layer.structurePoints * DYSON_SAILS_PER_STRUCTURE - layer.cellPoints,
+              );
+              const extra = Math.min(room, remainingAbsorb);
+              layer.cellPoints += extra;
+              remainingAbsorb = Math.max(0, remainingAbsorb - extra);
+              if (remainingAbsorb <= 1e-6) break;
+            }
+          }
+        }
+        this.dysonCellSails = this.dysonLayers.reduce(
+          (sum, l) => sum + l.cellPoints,
+          0,
+        );
+      }
     }
 
     this.dysonOrbitPowerKw =
-      this.solarSails * DYSON_SAIL_POWER_KW +
-      this.dysonStructurePoints * DYSON_STRUCTURE_POWER_KW +
-      this.dysonCellSails * DYSON_SAIL_POWER_KW;
+      (this.solarSails * DYSON_SAIL_POWER_KW +
+        this.dysonStructurePoints * DYSON_STRUCTURE_POWER_KW +
+        this.dysonCellSails * DYSON_SAIL_POWER_KW) *
+      this.dysonLuminosityMultiplier;
 
     interface BoardPowerAcc {
       genKw: number;
@@ -1834,6 +2347,7 @@ export class FixedTimestepEngine {
         }
         case 'thermal_power_plant': {
           const fuelBuf = state.inputs['in-0'];
+          const stack = Math.max(1, node.stackCount);
           if (
             fuelBuf &&
             fuelBuf.itemId &&
@@ -1841,18 +2355,20 @@ export class FixedTimestepEngine {
             fuelBuf.amount > 0.00001
           ) {
             const burnedItem = fuelBuf.itemId;
-            const burnPerMin = ITEMS_BY_ID[burnedItem].fuelBurnRatePerMin ?? 10;
-            const need = (burnPerMin / 60) * dtSec;
-            const taken = Math.min(fuelBuf.amount, need);
-            fuelBuf.amount -= taken;
-            if (fuelBuf.amount <= 0.00001) {
-              fuelBuf.amount = 0;
-              fuelBuf.itemId = null;
-            }
+            const sprayTier = getSlotSprayTier(fuelBuf);
+            const fuelEffBonus =
+              sprayTier !== 0 ? PROLIFERATOR_SPECS[sprayTier].extraBonus : 0;
+            const burnPerMin =
+              (ITEMS_BY_ID[burnedItem].fuelBurnRatePerMin ?? 10) /
+              (1 + fuelEffBonus);
+            const need = ((burnPerMin * stack) / 60) * dtSec;
+            const { taken } = takeFromSlot(fuelBuf, need, true);
             recordCons(node.boardId, burnedItem, taken);
             const frac = need > 0 ? taken / need : 0;
-            const gen = THERMAL_PLANT_POWER_KW * frac;
+            const gen = THERMAL_PLANT_POWER_KW * stack * frac;
             state.powerKw = gen;
+            state.standby = false;
+            state.activeSprayTier = sprayTier;
             state.status = 'RUN';
             state.activeItemId = burnedItem;
             state.smoothedOutputPerMin +=
@@ -1860,6 +2376,8 @@ export class FixedTimestepEngine {
             bAcc.genKw += gen;
           } else {
             state.powerKw = 0;
+            state.standby = false;
+            state.activeSprayTier = 0;
             state.status = 'STARVED';
             state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
           }
@@ -1867,19 +2385,24 @@ export class FixedTimestepEngine {
         }
         case 'mini_fusion_plant': {
           const rodBuf = state.inputs['in-0'];
+          const stack = Math.max(1, node.stackCount);
           if (
             rodBuf &&
             rodBuf.itemId === 'deuteron_fuel_rod' &&
             rodBuf.amount > 0.00001
           ) {
-            const need = (MINI_FUSION_BURN_PER_MIN / 60) * dtSec;
-            const taken = Math.min(rodBuf.amount, need);
-            rodBuf.amount -= taken;
-            if (rodBuf.amount <= 0.00001) rodBuf.amount = 0;
+            const sprayTier = getSlotSprayTier(rodBuf);
+            const fuelEffBonus =
+              sprayTier !== 0 ? PROLIFERATOR_SPECS[sprayTier].extraBonus : 0;
+            const need =
+              ((MINI_FUSION_BURN_PER_MIN * stack) / (1 + fuelEffBonus) / 60) * dtSec;
+            const { taken } = takeFromSlot(rodBuf, need, false);
             recordCons(node.boardId, 'deuteron_fuel_rod', taken);
             const frac = need > 0 ? taken / need : 0;
-            const gen = MINI_FUSION_POWER_KW * frac;
+            const gen = MINI_FUSION_POWER_KW * stack * frac;
             state.powerKw = gen;
+            state.standby = false;
+            state.activeSprayTier = sprayTier;
             state.status = 'RUN';
             state.activeItemId = 'deuteron_fuel_rod';
             state.smoothedOutputPerMin +=
@@ -1887,6 +2410,8 @@ export class FixedTimestepEngine {
             bAcc.genKw += gen;
           } else {
             state.powerKw = 0;
+            state.standby = false;
+            state.activeSprayTier = 0;
             state.status = 'STARVED';
             state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
           }
@@ -1894,19 +2419,25 @@ export class FixedTimestepEngine {
         }
         case 'artificial_star': {
           const rodBuf = state.inputs['in-0'];
+          const stack = Math.max(1, node.stackCount);
           if (
             rodBuf &&
             rodBuf.itemId === 'antimatter_fuel_rod' &&
             rodBuf.amount > 0.00001
           ) {
-            const need = (ARTIFICIAL_STAR_BURN_PER_MIN / 60) * dtSec;
-            const taken = Math.min(rodBuf.amount, need);
-            rodBuf.amount -= taken;
-            if (rodBuf.amount <= 0.00001) rodBuf.amount = 0;
+            const sprayTier = getSlotSprayTier(rodBuf);
+            const fuelEffBonus =
+              sprayTier !== 0 ? PROLIFERATOR_SPECS[sprayTier].extraBonus : 0;
+            const need =
+              ((ARTIFICIAL_STAR_BURN_PER_MIN * stack) / (1 + fuelEffBonus) / 60) *
+              dtSec;
+            const { taken } = takeFromSlot(rodBuf, need, false);
             recordCons(node.boardId, 'antimatter_fuel_rod', taken);
             const frac = need > 0 ? taken / need : 0;
-            const gen = ARTIFICIAL_STAR_POWER_KW * frac;
+            const gen = ARTIFICIAL_STAR_POWER_KW * stack * frac;
             state.powerKw = gen;
+            state.standby = false;
+            state.activeSprayTier = sprayTier;
             state.status = 'RUN';
             state.activeItemId = 'antimatter_fuel_rod';
             state.smoothedOutputPerMin +=
@@ -1914,6 +2445,8 @@ export class FixedTimestepEngine {
             bAcc.genKw += gen;
           } else {
             state.powerKw = 0;
+            state.standby = false;
+            state.activeSprayTier = 0;
             state.status = 'STARVED';
             state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
           }
@@ -1929,8 +2462,10 @@ export class FixedTimestepEngine {
         }
         case 'energy_exchanger': {
           const mode = node.exchangerMode ?? 'standby';
+          const stack = Math.max(1, node.stackCount);
           const inSlot = state.inputs['in-0'];
           const outSlot = state.outputs['out-0'];
+          state.standby = false;
           if (mode === 'discharge') {
             if (!outSlot || outSlot.capacity - outSlot.amount <= 0.001) {
               state.powerKw = 0;
@@ -1941,16 +2476,15 @@ export class FixedTimestepEngine {
               state.status = 'STARVED';
               state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
             } else {
-              const maxUnits = (ENERGY_EXCHANGER_POWER_KW / ACCUMULATOR_CAPACITY_KJ) * dtSec;
+              const maxUnits =
+                ((ENERGY_EXCHANGER_POWER_KW * stack) / ACCUMULATOR_CAPACITY_KJ) * dtSec;
               const processed = Math.min(
                 inSlot.amount,
                 outSlot.capacity - outSlot.amount,
                 maxUnits,
               );
-              inSlot.amount = Math.max(0, inSlot.amount - processed);
-              if (inSlot.amount <= 0.00001) inSlot.amount = 0;
-              outSlot.itemId = 'accumulator';
-              outSlot.amount = Math.min(outSlot.capacity, outSlot.amount + processed);
+              takeFromSlot(inSlot, processed, false);
+              addToSlot(outSlot, 'accumulator', processed, 0);
               recordCons(node.boardId, 'accumulator_full', processed);
               recordProd(node.boardId, 'accumulator', processed);
               const gen = (processed * ACCUMULATOR_CAPACITY_KJ) / dtSec;
@@ -1974,7 +2508,7 @@ export class FixedTimestepEngine {
               const maxPotential = Math.min(
                 inSlot.amount,
                 outSlot.capacity - outSlot.amount,
-                (ENERGY_EXCHANGER_POWER_KW / ACCUMULATOR_CAPACITY_KJ) * dtSec,
+                ((ENERGY_EXCHANGER_POWER_KW * stack) / ACCUMULATOR_CAPACITY_KJ) * dtSec,
               );
               const reqKw = (maxPotential * ACCUMULATOR_CAPACITY_KJ) / dtSec;
               state.powerKw = -reqKw;
@@ -1992,6 +2526,7 @@ export class FixedTimestepEngine {
           const load = Math.max(0, Math.min(1, state.logisticsLoadRatio));
           const req = PLS_STANDBY_KW + (PLS_MAX_KW - PLS_STANDBY_KW) * load;
           state.powerKw = -req;
+          state.standby = load <= 0.001;
           bAcc.reqKw += req;
           break;
         }
@@ -1999,31 +2534,45 @@ export class FixedTimestepEngine {
           const load = Math.max(0, Math.min(1, state.logisticsLoadRatio));
           const req = ILS_STANDBY_KW + (ILS_MAX_KW - ILS_STANDBY_KW) * load;
           state.powerKw = -req;
+          state.standby = load <= 0.001;
           bAcc.reqKw += req;
           break;
         }
         default: {
           if (def.powerKw < 0) {
-            const req = Math.abs(def.powerKw) * node.stackCount;
+            const readiness = this.assessConsumerWorkReadiness(
+              node,
+              state,
+              unlockedRecipes,
+            );
+            const baseReq = Math.abs(def.powerKw) * Math.max(1, node.stackCount);
+            const req = readiness.active
+              ? baseReq * readiness.prolifPowerMult
+              : baseReq * STANDBY_POWER_RATIO;
             state.powerKw = -req;
+            state.standby = !readiness.active;
             bAcc.reqKw += req;
           } else {
             state.powerKw = 0;
+            state.standby = false;
           }
           break;
         }
       }
     }
 
-    // Allocate Dyson Swarm/Shell power to enabled Ray Receivers (power + photon generation + graviton lens 2x boost)
+    // Allocate Dyson Swarm/Shell power to enabled Ray Receivers (power + photon generation + graviton lens catalytic boost + infinite transmission efficiency)
     let rayReceivedKw = 0;
     if (enabledReceivers.length > 0) {
       const photonUnlocked = isReceiverPhotonUnlocked(this.unlockedTechIds);
       const hasDysonPower = this.dysonOrbitPowerKw > 0.1;
+      const receiverMaxDrawKw = RAY_RECEIVER_MAX_OUT_KW / Math.max(0.1, rayTransmissionEff);
       interface ActiveReceiverEntry {
         node: InternalSimNode;
         state: NodeSimState;
+        stack: number;
         isPhoton: boolean;
+        hasLens: boolean;
         lensBoost: number;
       }
       const activeEntries: ActiveReceiverEntry[] = [];
@@ -2032,6 +2581,7 @@ export class FixedTimestepEngine {
       for (const rec of enabledReceivers) {
         const state = this.nodeStates.get(rec.id);
         if (!state) continue;
+        const stack = Math.max(1, rec.stackCount);
         const isPhoton = rec.receiverMode === 'photon' && photonUnlocked;
 
         if (isPhoton) {
@@ -2050,9 +2600,15 @@ export class FixedTimestepEngine {
               lensSlot.itemId === 'graviton_lens' &&
               lensSlot.amount > 1e-5,
           );
-          const lensBoost = hasLens ? 2 : 1;
-          totalMaxDraw += RAY_RECEIVER_PHOTON_DRAW_KW * lensBoost;
-          activeEntries.push({ node: rec, state, isPhoton: true, lensBoost });
+          const lensSprayTier = hasLens ? getSlotSprayTier(lensSlot) : 0;
+          state.activeSprayTier = lensSprayTier;
+          const lensBoost = hasLens
+            ? lensSprayTier !== 0
+              ? 2 + 4 * PROLIFERATOR_SPECS[lensSprayTier].extraBonus
+              : 2
+            : 1;
+          totalMaxDraw += RAY_RECEIVER_PHOTON_DRAW_KW * lensBoost * stack;
+          activeEntries.push({ node: rec, state, stack, isPhoton: true, hasLens, lensBoost });
         } else {
           const lensSlot = state.inputs['in-0'];
           const hasLens = Boolean(
@@ -2061,9 +2617,15 @@ export class FixedTimestepEngine {
               lensSlot.itemId === 'graviton_lens' &&
               lensSlot.amount > 1e-5,
           );
-          const lensBoost = hasLens ? 2 : 1;
-          totalMaxDraw += RAY_RECEIVER_MAX_DRAW_KW * lensBoost;
-          activeEntries.push({ node: rec, state, isPhoton: false, lensBoost });
+          const lensSprayTier = hasLens ? getSlotSprayTier(lensSlot) : 0;
+          state.activeSprayTier = lensSprayTier;
+          const lensBoost = hasLens
+            ? lensSprayTier !== 0
+              ? 2 + 4 * PROLIFERATOR_SPECS[lensSprayTier].extraBonus
+              : 2
+            : 1;
+          totalMaxDraw += receiverMaxDrawKw * lensBoost * stack;
+          activeEntries.push({ node: rec, state, stack, isPhoton: false, hasLens, lensBoost });
         }
       }
 
@@ -2073,16 +2635,15 @@ export class FixedTimestepEngine {
           : 0;
 
       for (const entry of activeEntries) {
-        const { node: rec, state, isPhoton, lensBoost } = entry;
-        if (hasDysonPower && lensBoost === 2) {
+        const { node: rec, state, stack, isPhoton, hasLens, lensBoost } = entry;
+        if (hasDysonPower && hasLens) {
           const lensSlot = state.inputs['in-0'];
           if (lensSlot && lensSlot.amount > 1e-5) {
-            const lensTake = Math.min(
-              lensSlot.amount,
-              (RAY_RECEIVER_LENS_BURN_PER_MIN / 60) * dtSec,
+            const { taken: lensTake } = takeFromSlot(
+              lensSlot,
+              ((RAY_RECEIVER_LENS_BURN_PER_MIN * stack) / 60) * dtSec,
+              false,
             );
-            lensSlot.amount = Math.max(0, lensSlot.amount - lensTake);
-            if (lensSlot.amount <= 1e-5) lensSlot.amount = 0;
             recordCons(rec.boardId, 'graviton_lens', lensTake);
           }
         }
@@ -2096,11 +2657,8 @@ export class FixedTimestepEngine {
             state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
           } else {
             const rawProd =
-              ((RAY_RECEIVER_PHOTON_RATE_PER_MIN * lensBoost * ratio) / 60) * dtSec;
-            const room = Math.max(0, outSlot.capacity - outSlot.amount);
-            const produced = Math.min(rawProd, room);
-            outSlot.itemId = 'critical_photon';
-            outSlot.amount = Math.min(outSlot.capacity, outSlot.amount + produced);
+              ((RAY_RECEIVER_PHOTON_RATE_PER_MIN * lensBoost * stack * ratio) / 60) * dtSec;
+            const produced = addToSlot(outSlot, 'critical_photon', rawProd, 0);
             if (produced > 0) {
               recordProd(rec.boardId, 'critical_photon', produced);
             }
@@ -2109,7 +2667,7 @@ export class FixedTimestepEngine {
               ((produced / dtSec) * 60 - state.smoothedOutputPerMin) * emaAlpha;
           }
         } else {
-          const genKw = RAY_RECEIVER_MAX_OUT_KW * lensBoost * ratio;
+          const genKw = RAY_RECEIVER_MAX_OUT_KW * lensBoost * stack * ratio;
           state.powerKw = genKw;
           state.status = hasDysonPower && genKw > 1 ? 'RUN' : 'IDLE';
           state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
@@ -2239,12 +2797,13 @@ export class FixedTimestepEngine {
     for (const excNode of activeChargingExchangers) {
       const state = this.nodeStates.get(excNode.id);
       if (!state) continue;
+      const stack = Math.max(1, excNode.stackCount);
       const eta = this.boardEta.get(excNode.boardId) ?? 1;
       const inSlot = state.inputs['in-0'];
       const outSlot = state.outputs['out-0'];
       if (!inSlot || !outSlot) continue;
       const allocatedPowerKw = Math.min(
-        ENERGY_EXCHANGER_POWER_KW,
+        ENERGY_EXCHANGER_POWER_KW * stack,
         Math.abs(state.powerKw),
       );
       const maxUnits =
@@ -2254,10 +2813,8 @@ export class FixedTimestepEngine {
         outSlot.capacity - outSlot.amount,
         maxUnits,
       );
-      inSlot.amount = Math.max(0, inSlot.amount - processed);
-      if (inSlot.amount <= 0.00001) inSlot.amount = 0;
-      outSlot.itemId = 'accumulator_full';
-      outSlot.amount = Math.min(outSlot.capacity, outSlot.amount + processed);
+      takeFromSlot(inSlot, processed, false);
+      addToSlot(outSlot, 'accumulator_full', processed, 0);
       recordCons(excNode.boardId, 'accumulator', processed);
       recordProd(excNode.boardId, 'accumulator_full', processed);
       state.activeItemId = 'accumulator_full';
@@ -2267,7 +2824,7 @@ export class FixedTimestepEngine {
     }
 
     // ---------------------------------------------------------
-    // Stage 2: Splitter routing, Logistics Pub/Sub & Manual Craft Queue
+    // Stage 2: Splitter, Spray Coater, Automatic Piler, Logistics & Manual Craft Queue
     // ---------------------------------------------------------
     this.stepCraftQueue(dtSec);
 
@@ -2275,6 +2832,7 @@ export class FixedTimestepEngine {
       if (!node.enabled) continue;
       const state = this.nodeStates.get(node.id);
       if (!state) continue;
+      const eta = this.boardEta.get(node.boardId) ?? 1;
 
       if (node.buildingId === 'splitter') {
         this.stepSplitter(node, state, dtSec, emaAlpha);
@@ -2282,13 +2840,17 @@ export class FixedTimestepEngine {
         this.stepBeltJunction(state, dtSec, emaAlpha);
       } else if (node.buildingId === 'underground_tunnel') {
         this.stepUndergroundTunnel(node, state, dtSec, emaAlpha);
+      } else if (node.buildingId === 'spray_coater') {
+        this.stepSprayCoater(node, state, dtSec, eta, emaAlpha, recordCons);
+      } else if (node.buildingId === 'automatic_piler') {
+        this.stepAutomaticPiler(node, state, dtSec, eta, maxBeltStack, emaAlpha);
       }
     }
 
-    this.stepLogisticsNetwork(dtSec, emaAlpha);
+    this.stepLogisticsNetwork(dtSec, emaAlpha, recordCons);
 
     // ---------------------------------------------------------
-    // Stage 3: Belt transport pass (non-vein edges)
+    // Stage 3: Belt transport pass (non-vein edges, with stackLayers & sprayPoints)
     // ---------------------------------------------------------
     for (const edge of this.simEdges.values()) {
       const eState = this.edgeStates.get(edge.id);
@@ -2299,6 +2861,8 @@ export class FixedTimestepEngine {
       if (!src || !tgt || !src.enabled || !tgt.enabled) {
         eState.active = false;
         eState.blocked = false;
+        eState.stackLayers = 1;
+        eState.sprayLevel = 0;
         eState.smoothedFlowPerMin += (0 - eState.smoothedFlowPerMin) * emaAlpha;
         continue;
       }
@@ -2312,7 +2876,14 @@ export class FixedTimestepEngine {
       const tgtState = this.nodeStates.get(tgt.id);
       if (!srcState || !tgtState) continue;
 
-      const beltCapPerSec = BELT_SPECS[edge.beltTier]?.ratePerSec ?? 6;
+      const stackLayers = this.resolveEdgeStackLayers(
+        edge,
+        maxBeltStack,
+        new Set<string>(),
+      );
+      eState.stackLayers = stackLayers;
+
+      const beltCapPerSec = (BELT_SPECS[edge.beltTier]?.ratePerSec ?? 6) * stackLayers;
       const maxMove = beltCapPerSec * dtSec;
       const srcHandle = edge.sourceHandle ?? 'out-0';
       const tgtHandle = edge.targetHandle ?? 'in-0';
@@ -2454,35 +3025,38 @@ export class FixedTimestepEngine {
 
       const moved = Math.min(available, headroom, maxMove);
       if (moved > 0) {
+        let movedAvgSprayPoints = 0;
         if (sourceUsesStorage) {
-          const nextQty = (srcState.storage[itemId] ?? 0) - moved;
-          if (nextQty <= 0.00001) {
-            delete srcState.storage[itemId];
-          } else {
-            srcState.storage[itemId] = nextQty;
-          }
+          const res = takeFromStorage(srcState, itemId, moved);
+          movedAvgSprayPoints = res.avgSprayPoints;
         } else {
           const outSlot = srcState.outputs[srcHandle];
           if (outSlot) {
-            outSlot.amount = Math.max(0, outSlot.amount - moved);
-            if (
-              outSlot.amount <= 0.00001 &&
-              (src.buildingId === 'splitter' ||
-                src.buildingId === 'belt_junction' ||
-                src.buildingId === 'underground_tunnel')
-            ) {
-              outSlot.amount = 0;
-              outSlot.itemId = null;
-            }
+            const clearEmpty =
+              src.buildingId === 'splitter' ||
+              src.buildingId === 'belt_junction' ||
+              src.buildingId === 'underground_tunnel' ||
+              src.buildingId === 'spray_coater' ||
+              src.buildingId === 'automatic_piler';
+            const res = takeFromSlot(outSlot, moved, clearEmpty);
+            movedAvgSprayPoints = res.avgSprayPoints;
           }
         }
 
-        this.depositToTarget(tgt, tgtState, tgtHandle, itemId, moved);
+        this.depositToTarget(
+          tgt,
+          tgtState,
+          tgtHandle,
+          itemId,
+          moved,
+          movedAvgSprayPoints,
+        );
 
         const instPerMin = (moved / dtSec) * 60;
         eState.smoothedFlowPerMin +=
           (instPerMin - eState.smoothedFlowPerMin) * emaAlpha;
         eState.lastItemId = itemId;
+        eState.sprayLevel = sprayPointsToTier(movedAvgSprayPoints);
         eState.active = true;
         eState.blocked = false;
       }
@@ -2602,14 +3176,19 @@ export class FixedTimestepEngine {
 
         case 'em_rail_ejector': {
           const inSlot = state.inputs['in-0'];
+          const stack = Math.max(1, node.stackCount);
           if (!inSlot || inSlot.amount <= 0.00001) {
             state.status = 'STARVED';
+            state.activeSprayTier = 0;
             state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
           } else {
-            const maxFire = (EJECTOR_MAX_PER_MIN / 60) * eta * dtSec;
-            const fired = Math.min(inSlot.amount, maxFire);
-            inSlot.amount -= fired;
-            if (inSlot.amount <= 0.00001) inSlot.amount = 0;
+            const sprayTier = getSlotSprayTier(inSlot);
+            state.activeSprayTier = sprayTier;
+            const speedBonus =
+              sprayTier !== 0 ? PROLIFERATOR_SPECS[sprayTier].speedBonus : 0;
+            const maxFire =
+              ((EJECTOR_MAX_PER_MIN * stack * (1 + speedBonus)) / 60) * eta * dtSec;
+            const { taken: fired } = takeFromSlot(inSlot, maxFire, false);
             this.solarSails += fired;
             recordCons(node.boardId, 'solar_sail', fired);
             state.activeItemId = 'solar_sail';
@@ -2622,15 +3201,35 @@ export class FixedTimestepEngine {
 
         case 'vertical_launching_silo': {
           const inSlot = state.inputs['in-0'];
+          const stack = Math.max(1, node.stackCount);
           if (!inSlot || inSlot.amount <= 0.00001) {
             state.status = 'STARVED';
+            state.activeSprayTier = 0;
             state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
           } else {
-            const maxFire = (SILO_MAX_PER_MIN / 60) * eta * dtSec;
-            const fired = Math.min(inSlot.amount, maxFire);
-            inSlot.amount -= fired;
-            if (inSlot.amount <= 0.00001) inSlot.amount = 0;
-            this.dysonStructurePoints += fired;
+            const sprayTier = getSlotSprayTier(inSlot);
+            state.activeSprayTier = sprayTier;
+            const speedBonus =
+              sprayTier !== 0 ? PROLIFERATOR_SPECS[sprayTier].speedBonus : 0;
+            const maxFire =
+              ((SILO_MAX_PER_MIN * stack * (1 + speedBonus)) / 60) * eta * dtSec;
+            const { taken: fired } = takeFromSlot(inSlot, maxFire, false);
+            const addedStructure = fired * DYSON_STRUCTURE_PER_ROCKET;
+            if (addedStructure > 0) {
+              const targetLayer =
+                this.dysonLayers.find(
+                  (l) => l.enabled && l.structurePoints < l.targetStructurePoints,
+                ) ??
+                [...this.dysonLayers].reverse().find((l) => l.enabled) ??
+                this.dysonLayers[0];
+              if (targetLayer) {
+                targetLayer.structurePoints += addedStructure;
+              }
+              this.dysonStructurePoints = this.dysonLayers.reduce(
+                (sum, l) => sum + l.structurePoints,
+                0,
+              );
+            }
             recordCons(node.boardId, 'small_carrier_rocket', fired);
             state.activeItemId = 'small_carrier_rocket';
             state.status = eta < 0.99 ? 'LOW_PWR' : 'FIRING';
@@ -2643,6 +3242,38 @@ export class FixedTimestepEngine {
         case 'storage_mk1':
         case 'storage_mk2':
         case 'fluid_tank': {
+          if (
+            node.buildingId !== 'fluid_tank' &&
+            node.storageSyncMaterials === true
+          ) {
+            for (const [rawId, rawAmt] of Object.entries(state.storage)) {
+              const itemId = rawId as ItemId;
+              if (
+                typeof rawAmt !== 'number' ||
+                rawAmt <= 1e-5 ||
+                !isConstructionMaterial(itemId)
+              ) {
+                continue;
+              }
+              const bpHeadroom = this.getAutoSyncBackpackHeadroom(itemId);
+              if (bpHeadroom <= 1e-5) continue;
+              const toSync = Math.min(rawAmt, bpHeadroom);
+              if (toSync <= 1e-5) continue;
+              const prevAmt = state.storage[itemId] ?? 0;
+              const prevPts = state.storageSprayPoints[itemId] ?? 0;
+              const nextAmt = Math.max(0, prevAmt - toSync);
+              if (nextAmt <= 1e-5) {
+                delete state.storage[itemId];
+                delete state.storageSprayPoints[itemId];
+              } else {
+                state.storage[itemId] = nextAmt;
+                if (prevAmt > 1e-5 && prevPts > 0) {
+                  state.storageSprayPoints[itemId] = prevPts * (nextAmt / prevAmt);
+                }
+              }
+              this.warehouse[itemId] = (this.warehouse[itemId] ?? 0) + toSync;
+            }
+          }
           const total = getStorageTotal(state.storage);
           state.status = total > 0 ? 'RUN' : 'IDLE';
           break;
@@ -2725,11 +3356,227 @@ export class FixedTimestepEngine {
     }
   }
 
-  private stepLogisticsNetwork(dtSec: number, emaAlpha: number): void {
+  private assessConsumerWorkReadiness(
+    node: InternalSimNode,
+    state: NodeSimState,
+    unlockedRecipes: Set<string>,
+  ): { active: boolean; prolifPowerMult: number } {
+    const getProlifMult = (tier: ProliferatorTier): number =>
+      tier !== 0 ? PROLIFERATOR_SPECS[tier].powerMultiplier : 1;
+
+    switch (node.buildingId) {
+      case 'miner_mk1':
+      case 'miner_mk2':
+      case 'water_pump':
+      case 'oil_extractor': {
+        const incoming = this.incomingEdgesByTarget.get(node.id) ?? [];
+        const hasValidVein = incoming.some((e) => {
+          const src = this.simNodes.get(e.source);
+          if (!src || src.buildingId !== 'ore_vein') return false;
+          const res = src.veinResource;
+          if (!res) return false;
+          if (node.buildingId === 'miner_mk1' || node.buildingId === 'miner_mk2') {
+            return isMinableSolidVein(res);
+          }
+          if (node.buildingId === 'water_pump') return isPumpableFluidVein(res);
+          if (node.buildingId === 'oil_extractor') return res === 'crude_oil';
+          return false;
+        });
+        const outSlot = state.outputs['out-0'];
+        const hasRoom = Boolean(outSlot && outSlot.capacity - outSlot.amount > 0.001);
+        return { active: hasValidVein && hasRoom, prolifPowerMult: 1 };
+      }
+
+      case 'arc_smelter':
+      case 'plane_smelter':
+      case 'assembler_mk1':
+      case 'assembler_mk2':
+      case 'assembler_mk3':
+      case 'oil_refinery':
+      case 'chemical_plant':
+      case 'chemical_plant_mk2':
+      case 'particle_collider':
+      case 'matrix_lab':
+      case 'matrix_lab_mk2': {
+        if (
+          (node.buildingId === 'matrix_lab' || node.buildingId === 'matrix_lab_mk2') &&
+          node.labMode === 'research'
+        ) {
+          const techId = this.activeTechId;
+          if (!techId || !canResearchTech(techId, this.unlockedTechIds)) {
+            return { active: false, prolifPowerMult: 1 };
+          }
+          const tech = TECH_BY_ID[techId];
+          const effectiveCost = getTechCostForLevel(techId, this.infiniteTechLevels);
+          const progress = this.techProgress[techId];
+          let minSpray: ProliferatorTier = 3;
+          let hasRemaining = false;
+          for (const ch of MATRIX_RESEARCH_CHANNELS) {
+            const targetCost = effectiveCost[ch.itemId] ?? 0;
+            const done = progress?.[ch.itemId] ?? 0;
+            if (targetCost - done > 1e-4) {
+              hasRemaining = true;
+              const slot = state.inputs[ch.handleId];
+              if (!slot || slot.amount <= 1e-5) {
+                return { active: false, prolifPowerMult: 1 };
+              }
+              const tier = getSlotSprayTier(slot);
+              if (tier < minSpray) minSpray = tier;
+            }
+          }
+          if (!hasRemaining || !tech) {
+            return { active: false, prolifPowerMult: 1 };
+          }
+          return { active: true, prolifPowerMult: getProlifMult(minSpray) };
+        }
+
+        const isMatrixCraft =
+          node.buildingId === 'matrix_lab' || node.buildingId === 'matrix_lab_mk2';
+        const recipe = node.recipeId
+          ? RECIPES_BY_ID[node.recipeId]
+          : isMatrixCraft
+            ? RECIPES_BY_ID.matrix_blue
+            : undefined;
+        if (
+          !recipe ||
+          getFacilityForBuilding(node.buildingId) !== recipe.facility ||
+          !unlockedRecipes.has(recipe.id)
+        ) {
+          return { active: false, prolifPowerMult: 1 };
+        }
+        for (let i = 0; i < recipe.outputs.length; i++) {
+          const outSlot = state.outputs[`out-${i}`];
+          if (!outSlot || outSlot.capacity - outSlot.amount <= 0.001) {
+            return { active: false, prolifPowerMult: 1 };
+          }
+        }
+        let minSpray: ProliferatorTier = 3;
+        for (let i = 0; i < recipe.inputs.length; i++) {
+          const inSpec = recipe.inputs[i];
+          const inSlot = state.inputs[`in-${i}`];
+          if (!inSlot || inSlot.itemId !== inSpec.itemId || inSlot.amount <= 0.00001) {
+            return { active: false, prolifPowerMult: 1 };
+          }
+          const tier = getSlotSprayTier(inSlot);
+          if (tier < minSpray) minSpray = tier;
+        }
+        if (recipe.inputs.length === 0) minSpray = 0;
+        return { active: true, prolifPowerMult: getProlifMult(minSpray) };
+      }
+
+      case 'fractionator': {
+        const in0 = state.inputs['in-0'];
+        const out0 = state.outputs['out-0'];
+        if (
+          !in0 ||
+          in0.amount <= 0.00001 ||
+          !out0 ||
+          out0.capacity - out0.amount <= 0.001
+        ) {
+          return { active: false, prolifPowerMult: 1 };
+        }
+        return { active: true, prolifPowerMult: getProlifMult(getSlotSprayTier(in0)) };
+      }
+
+      case 'em_rail_ejector':
+      case 'vertical_launching_silo': {
+        const in0 = state.inputs['in-0'];
+        if (!in0 || in0.amount <= 0.00001) {
+          return { active: false, prolifPowerMult: 1 };
+        }
+        return { active: true, prolifPowerMult: getProlifMult(getSlotSprayTier(in0)) };
+      }
+
+      case 'spray_coater': {
+        const in0 = state.inputs['in-0'];
+        const in1 = state.inputs['in-1'];
+        const out0 = state.outputs['out-0'];
+        const hasCargo = Boolean(in0 && in0.itemId && in0.amount > 1e-5);
+        const hasRoom = Boolean(
+          out0 &&
+            (!out0.itemId || out0.itemId === in0?.itemId) &&
+            out0.capacity - out0.amount > 1e-5,
+        );
+        const hasSpray =
+          state.proliferatorCharges > 1e-5 ||
+          Boolean(in1 && in1.amount > 1e-5 && getProliferatorTierForItem(in1.itemId));
+        return { active: hasCargo && hasRoom && hasSpray, prolifPowerMult: 1 };
+      }
+
+      case 'automatic_piler': {
+        const in0 = state.inputs['in-0'];
+        const in1 = state.inputs['in-1'];
+        const out0 = state.outputs['out-0'];
+        const hasCargo = Boolean(
+          (in0 && in0.itemId && in0.amount > 1e-5) ||
+            (in1 && in1.itemId && in1.amount > 1e-5),
+        );
+        const hasRoom = Boolean(out0 && out0.capacity - out0.amount > 1e-5);
+        return { active: hasCargo && hasRoom, prolifPowerMult: 1 };
+      }
+
+      default:
+        return { active: true, prolifPowerMult: 1 };
+    }
+  }
+
+  private resolveEdgeStackLayers(
+    edge: EngineEdgeDescriptor,
+    maxBeltStack: 1 | 2 | 4,
+    visited: Set<string>,
+  ): 1 | 2 | 4 {
+    if (maxBeltStack <= 1) return 1;
+    const src = this.simNodes.get(edge.source);
+    if (!src || !src.enabled) return 1;
+
+    if (src.buildingId === 'automatic_piler') {
+      const eta = this.boardEta.get(src.boardId) ?? 1;
+      return eta > 0.001 ? maxBeltStack : 1;
+    }
+
+    if (
+      src.buildingId === 'planetary_logistics_station' ||
+      src.buildingId === 'interstellar_logistics_station' ||
+      src.buildingId === 'orbital_collector' ||
+      src.buildingId === 'miner_mk2' ||
+      src.stackCount >= 4
+    ) {
+      return maxBeltStack;
+    }
+
+    if (
+      src.buildingId === 'splitter' ||
+      src.buildingId === 'belt_junction' ||
+      src.buildingId === 'underground_tunnel' ||
+      src.buildingId === 'spray_coater'
+    ) {
+      if (visited.has(src.id)) return 1;
+      visited.add(src.id);
+      const incoming = this.incomingEdgesByTarget.get(src.id) ?? [];
+      let best: 1 | 2 | 4 = 1;
+      for (const inEdge of incoming) {
+        if (src.buildingId === 'spray_coater' && inEdge.targetHandle === 'in-1') {
+          continue;
+        }
+        const layer = this.resolveEdgeStackLayers(inEdge, maxBeltStack, visited);
+        if (layer > best) best = layer;
+      }
+      return best;
+    }
+
+    return 1;
+  }
+
+  private stepLogisticsNetwork(
+    dtSec: number,
+    emaAlpha: number,
+    recordCons: (boardId: string, itemId: ItemId, amount: number) => void,
+  ): void {
     interface StationEntry {
       node: InternalSimNode;
       state: NodeSimState;
       slots: LogisticsSlotConfig[];
+      starSystem: StarSystemId;
       maxDroneCap: number;
       remDroneCap: number;
       maxVesselCap: number;
@@ -2740,8 +3587,15 @@ export class FixedTimestepEngine {
     const stations: StationEntry[] = [];
     const stationsById = new Map<string, StationEntry>();
     const stationsByBoard = new Map<string, StationEntry[]>();
-    const orbitalCollectors: Array<{ node: InternalSimNode; state: NodeSimState }> = [];
-    const logisticsBonus = getLogisticsBonusMultiplier(this.unlockedTechIds);
+    const orbitalCollectors: Array<{
+      node: InternalSimNode;
+      state: NodeSimState;
+      starSystem: StarSystemId;
+    }> = [];
+    const carrierMult = getLogisticsCarrierMultiplier(this.infiniteTechLevels);
+    const logisticsBonus =
+      getLogisticsBonusMultiplier(this.unlockedTechIds) * carrierMult;
+    const vesselBatchSize = BASE_VESSEL_BATCH_SIZE * carrierMult;
 
     for (const node of this.simNodes.values()) {
       if (!node.enabled) continue;
@@ -2752,6 +3606,23 @@ export class FixedTimestepEngine {
         node.buildingId === 'planetary_logistics_station' ||
         node.buildingId === 'interstellar_logistics_station'
       ) {
+        state.warpStarved = false;
+        // Auto-refill ILS warper hangar from internal space_warper storage up to WARPER_AUTO_FILL_CAP (50)
+        if (
+          node.buildingId === 'interstellar_logistics_station' &&
+          state.warperCount < WARPER_AUTO_FILL_CAP
+        ) {
+          const storedWarpers = Math.floor(state.storage.space_warper ?? 0);
+          if (storedWarpers > 0) {
+            const need = WARPER_AUTO_FILL_CAP - state.warperCount;
+            const take = Math.min(storedWarpers, need);
+            if (take > 0) {
+              takeFromStorage(state, 'space_warper', take);
+              state.warperCount += take;
+            }
+          }
+        }
+
         const eta = this.boardEta.get(node.boardId) ?? 1;
         const maxDroneCap =
           state.droneCount * ((DRONE_RATE_PER_MIN * logisticsBonus) / 60) * dtSec * eta;
@@ -2763,6 +3634,7 @@ export class FixedTimestepEngine {
           node,
           state,
           slots: getEffectiveLogisticsSlots(node),
+          starSystem: this.getBoardStarSystem(node.boardId),
           maxDroneCap,
           remDroneCap: maxDroneCap,
           maxVesselCap,
@@ -2775,7 +3647,11 @@ export class FixedTimestepEngine {
         list.push(entry);
         stationsByBoard.set(node.boardId, list);
       } else if (node.buildingId === 'orbital_collector') {
-        orbitalCollectors.push({ node, state });
+        orbitalCollectors.push({
+          node,
+          state,
+          starSystem: this.getBoardStarSystem(node.boardId),
+        });
       }
     }
 
@@ -2813,9 +3689,10 @@ export class FixedTimestepEngine {
     interface RouteCandidate {
       kind: 'drone' | 'vessel';
       supStation: StationEntry | null;
+      supState: NodeSimState;
       supNodeId: string;
       supBoardId: string;
-      supStorage: Partial<Record<ItemId, number>>;
+      supStarSystem: StarSystemId;
       demStation: StationEntry;
       itemId: ItemId;
       demMaxQuota: number;
@@ -2843,9 +3720,10 @@ export class FixedTimestepEngine {
             droneRoutes.push({
               kind: 'drone',
               supStation: sup,
+              supState: sup.state,
               supNodeId: sup.node.id,
               supBoardId: sup.node.boardId,
-              supStorage: sup.state.storage,
+              supStarSystem: sup.starSystem,
               demStation: dem,
               itemId,
               demMaxQuota: demSlot.maxQuota,
@@ -2876,9 +3754,10 @@ export class FixedTimestepEngine {
           vesselRoutes.push({
             kind: 'vessel',
             supStation: sup,
+            supState: sup.state,
             supNodeId: sup.node.id,
             supBoardId: sup.node.boardId,
-            supStorage: sup.state.storage,
+            supStarSystem: sup.starSystem,
             demStation: dem,
             itemId,
             demMaxQuota: demSlot.maxQuota,
@@ -2901,9 +3780,10 @@ export class FixedTimestepEngine {
           vesselRoutes.push({
             kind: 'vessel',
             supStation: null,
+            supState: orb.state,
             supNodeId: orb.node.id,
             supBoardId: orb.node.boardId,
-            supStorage: orb.state.storage,
+            supStarSystem: orb.starSystem,
             demStation: dem,
             itemId,
             demMaxQuota: demSlot.maxQuota,
@@ -2911,6 +3791,21 @@ export class FixedTimestepEngine {
         }
       }
     }
+
+    const ensureWarpCapability = (station: StationEntry | null, desiredBudget: number): number => {
+      if (!station || desiredBudget <= 1e-5) return 0;
+      if (station.state.warpTripCredit <= 1e-5) {
+        if (station.state.warperCount >= WARPER_COST_PER_TRIP) {
+          station.state.warperCount -= WARPER_COST_PER_TRIP;
+          station.state.warpTripCredit += vesselBatchSize;
+          recordCons(station.node.boardId, 'space_warper', WARPER_COST_PER_TRIP);
+        } else {
+          station.state.warpStarved = true;
+          return 0;
+        }
+      }
+      return Math.min(desiredBudget, station.state.warpTripCredit);
+    };
 
     // Fair 2-pass execution: Pass 1 splits each station's capacity evenly across active routes
     // so high-volume slots never starve low-volume slots; Pass 2 redistributes leftover capacity.
@@ -2933,7 +3828,7 @@ export class FixedTimestepEngine {
 
       const runPass = (fairSplit: boolean): void => {
         for (const r of routes) {
-          const avail = r.supStorage[r.itemId] ?? 0;
+          const avail = r.supState.storage[r.itemId] ?? 0;
           if (avail <= 0.00001) continue;
           const currentDem = r.demStation.state.storage[r.itemId] ?? 0;
           const need = Math.max(0, r.demMaxQuota - currentDem);
@@ -2948,7 +3843,7 @@ export class FixedTimestepEngine {
             ? r.demStation.remVesselCap
             : r.demStation.remDroneCap;
 
-          const supShare = r.supStation
+          let supShare = r.supStation
             ? fairSplit
               ? Math.min(
                   supRem,
@@ -2957,7 +3852,7 @@ export class FixedTimestepEngine {
                 )
               : supRem
             : 0;
-          const demShare = fairSplit
+          let demShare = fairSplit
             ? Math.min(
                 demRem,
                 (isVessel ? r.demStation.maxVesselCap : r.demStation.maxDroneCap) /
@@ -2965,36 +3860,84 @@ export class FixedTimestepEngine {
               )
             : demRem;
 
+          const requiresWarp =
+            isVessel && r.supStarSystem !== r.demStation.starSystem;
+
+          if (requiresWarp) {
+            // Only stations with active warp trip credit or >= 2 warpers can dispatch cross-star-system vessels
+            const supCanWarp =
+              r.supStation !== null &&
+              supShare > 1e-5 &&
+              (r.supStation.state.warpTripCredit > 1e-5 ||
+                r.supStation.state.warperCount >= WARPER_COST_PER_TRIP);
+            const demCanWarp =
+              demShare > 1e-5 &&
+              (r.demStation.state.warpTripCredit > 1e-5 ||
+                r.demStation.state.warperCount >= WARPER_COST_PER_TRIP);
+
+            if (!supCanWarp && !demCanWarp) {
+              if (r.supStation && supShare > 1e-5) {
+                r.supStation.state.warpStarved = true;
+              }
+              if (demShare > 1e-5) {
+                r.demStation.state.warpStarved = true;
+              }
+              continue;
+            }
+
+            // Deduct warpers only on station(s) actually dispatching this tick
+            const maxNeeded = Math.min(avail, need);
+            if (supCanWarp && r.supStation) {
+              supShare = ensureWarpCapability(r.supStation, Math.min(supShare, maxNeeded));
+            } else {
+              supShare = 0;
+            }
+            const remainingNeed = Math.max(0, maxNeeded - supShare);
+            if (remainingNeed > 1e-5 && demCanWarp) {
+              demShare = ensureWarpCapability(r.demStation, Math.min(demShare, remainingNeed));
+            } else {
+              demShare = 0;
+            }
+          }
+
           const budget = supShare + demShare;
           if (budget <= 0.00001) continue;
 
           const moved = Math.min(avail, need, budget);
           if (moved <= 0.00001) continue;
 
-          const nextSup = avail - moved;
-          if (nextSup <= 0.00001) {
-            delete r.supStorage[r.itemId];
-          } else {
-            r.supStorage[r.itemId] = nextSup;
-          }
-          r.demStation.state.storage[r.itemId] = currentDem + moved;
+          const { taken, avgSprayPoints } = takeFromStorage(r.supState, r.itemId, moved);
+          if (taken <= 0.00001) continue;
+          addToStorage(r.demStation.state, r.itemId, taken, avgSprayPoints);
 
-          const fromSup = Math.min(supShare, moved);
-          const fromDem = Math.min(demShare, moved - fromSup);
+          const fromSup = Math.min(supShare, taken);
+          const fromDem = Math.min(demShare, taken - fromSup);
           if (r.supStation) {
             if (isVessel) {
               r.supStation.remVesselCap -= fromSup;
+              if (requiresWarp && fromSup > 0) {
+                r.supStation.state.warpTripCredit = Math.max(
+                  0,
+                  r.supStation.state.warpTripCredit - fromSup,
+                );
+              }
             } else {
               r.supStation.remDroneCap -= fromSup;
             }
-            r.supStation.movedTotal += moved;
+            r.supStation.movedTotal += taken;
           }
           if (isVessel) {
             r.demStation.remVesselCap -= fromDem;
+            if (requiresWarp && fromDem > 0) {
+              r.demStation.state.warpTripCredit = Math.max(
+                0,
+                r.demStation.state.warpTripCredit - fromDem,
+              );
+            }
           } else {
             r.demStation.remDroneCap -= fromDem;
           }
-          r.demStation.movedTotal += moved;
+          r.demStation.movedTotal += taken;
 
           recordFlight(
             r.kind,
@@ -3003,7 +3946,7 @@ export class FixedTimestepEngine {
             r.supBoardId,
             r.demStation.node.boardId,
             r.itemId,
-            moved,
+            taken,
           );
         }
       };
@@ -3085,7 +4028,275 @@ export class FixedTimestepEngine {
     const hasOut0Edge = outgoing.some((e) => (e.sourceHandle ?? 'out-0') === 'out-0');
     const hasOut1Edge = outgoing.some((e) => (e.sourceHandle ?? 'out-0') === 'out-1');
     const mode = node.splitterMode ?? 'even';
+    const inputPriority = node.splitterInputPriority ?? 'balanced';
     const filterItem = node.splitterFilterItem ?? null;
+
+    let totalRouted = 0;
+    let blockedInputs = 0;
+
+    const routeFromBuffer = (
+      inBuf: SlotBuffer,
+      maxQty: number,
+    ): { moved: number; blocked: boolean } => {
+      if (!inBuf.itemId || inBuf.amount <= 0.00001 || maxQty <= 0.00001) {
+        return { moved: 0, blocked: false };
+      }
+      const item = inBuf.itemId;
+      const avgSpray = getSlotAvgSprayPoints(inBuf);
+      const qtyBudget = Math.min(inBuf.amount, maxQty);
+      state.activeItemId = item;
+
+      const canTo0 =
+        (!out0.itemId || out0.itemId === item) && out0.capacity - out0.amount > 0.00001;
+      const canTo1 =
+        (!out1.itemId || out1.itemId === item) && out1.capacity - out1.amount > 0.00001;
+
+      const moveTo = (slot: SlotBuffer, qty: number): number => {
+        if (qty <= 0) return 0;
+        if (slot.itemId && slot.itemId !== item) return 0;
+        return addToSlot(slot, item, qty, avgSpray);
+      };
+
+      let moved = 0;
+
+      if (filterItem) {
+        if (item === filterItem) {
+          if (canTo0) moved = moveTo(out0, qtyBudget);
+        } else {
+          if (canTo1) moved = moveTo(out1, qtyBudget);
+        }
+      } else if (mode === 'top_priority') {
+        if (canTo0 && (hasOut0Edge || !hasOut1Edge)) {
+          moved += moveTo(out0, qtyBudget);
+        }
+        const rem = qtyBudget - moved;
+        if (rem > 0.00001 && canTo1 && hasOut1Edge) {
+          moved += moveTo(out1, rem);
+        }
+      } else if (mode === 'bottom_priority') {
+        if (canTo1 && (hasOut1Edge || !hasOut0Edge)) {
+          moved += moveTo(out1, qtyBudget);
+        }
+        const rem = qtyBudget - moved;
+        if (rem > 0.00001 && canTo0 && hasOut0Edge) {
+          moved += moveTo(out0, rem);
+        }
+      } else {
+        const use0 = hasOut0Edge || (!hasOut0Edge && !hasOut1Edge);
+        const use1 = hasOut1Edge || (!hasOut0Edge && !hasOut1Edge);
+        if (use0 && use1) {
+          const half = qtyBudget / 2;
+          const m0 = canTo0 ? moveTo(out0, half) : 0;
+          const m1 = canTo1 ? moveTo(out1, half) : 0;
+          moved = m0 + m1;
+          const rem = qtyBudget - moved;
+          if (rem > 0.00001) {
+            if (canTo0 && out0.capacity - out0.amount > 0.00001) {
+              moved += moveTo(out0, rem);
+            } else if (canTo1 && out1.capacity - out1.amount > 0.00001) {
+              moved += moveTo(out1, rem);
+            }
+          }
+        } else if (use0) {
+          moved = canTo0 ? moveTo(out0, qtyBudget) : 0;
+        } else if (use1) {
+          moved = canTo1 ? moveTo(out1, qtyBudget) : 0;
+        }
+      }
+
+      if (moved > 0) {
+        takeFromSlot(inBuf, moved, true);
+        return { moved, blocked: false };
+      }
+      return { moved: 0, blocked: true };
+    };
+
+    const in0 = state.inputs['in-0'];
+    const in1 = state.inputs['in-1'];
+
+    if (inputPriority === 'top_priority') {
+      if (in0 && in0.itemId && in0.amount > 0.00001) {
+        const r = routeFromBuffer(in0, in0.amount);
+        totalRouted += r.moved;
+        if (r.blocked) blockedInputs += 1;
+      }
+      if (in1 && in1.itemId && in1.amount > 0.00001) {
+        const r = routeFromBuffer(in1, in1.amount);
+        totalRouted += r.moved;
+        if (r.blocked) blockedInputs += 1;
+      }
+    } else if (inputPriority === 'bottom_priority') {
+      if (in1 && in1.itemId && in1.amount > 0.00001) {
+        const r = routeFromBuffer(in1, in1.amount);
+        totalRouted += r.moved;
+        if (r.blocked) blockedInputs += 1;
+      }
+      if (in0 && in0.itemId && in0.amount > 0.00001) {
+        const r = routeFromBuffer(in0, in0.amount);
+        totalRouted += r.moved;
+        if (r.blocked) blockedInputs += 1;
+      }
+    } else {
+      // Balanced: when both inputs carry items, split available output headroom 50/50 first, then drain remainder
+      const has0 = Boolean(in0 && in0.itemId && in0.amount > 0.00001);
+      const has1 = Boolean(in1 && in1.itemId && in1.amount > 0.00001);
+      if (has0 && has1 && in0 && in1) {
+        const room0 =
+          hasOut0Edge || !hasOut1Edge ? Math.max(0, out0.capacity - out0.amount) : 0;
+        const room1 =
+          hasOut1Edge || !hasOut0Edge ? Math.max(0, out1.capacity - out1.amount) : 0;
+        const totalRoom = room0 + room1;
+        const halfRoom = totalRoom / 2;
+        const firstBuf = state.splitterToggle % 2 === 0 ? in0 : in1;
+        const secondBuf = firstBuf === in0 ? in1 : in0;
+        state.splitterToggle = (state.splitterToggle + 1) % 2;
+
+        const r1 = routeFromBuffer(firstBuf, Math.min(firstBuf.amount, halfRoom));
+        const r2 = routeFromBuffer(secondBuf, Math.min(secondBuf.amount, halfRoom));
+        totalRouted += r1.moved + r2.moved;
+        // Redistribute leftover headroom
+        if (firstBuf.amount > 0.00001) {
+          const rem1 = routeFromBuffer(firstBuf, firstBuf.amount);
+          totalRouted += rem1.moved;
+        }
+        if (secondBuf.amount > 0.00001) {
+          const rem2 = routeFromBuffer(secondBuf, secondBuf.amount);
+          totalRouted += rem2.moved;
+        }
+        if (totalRouted <= 0.00001) blockedInputs = 2;
+      } else {
+        for (const buf of [in0, in1]) {
+          if (buf && buf.itemId && buf.amount > 0.00001) {
+            const r = routeFromBuffer(buf, buf.amount);
+            totalRouted += r.moved;
+            if (r.blocked) blockedInputs += 1;
+          }
+        }
+      }
+    }
+
+    const instRate = (totalRouted / dtSec) * 60;
+    state.smoothedOutputPerMin += (instRate - state.smoothedOutputPerMin) * emaAlpha;
+    if (blockedInputs > 0 && totalRouted <= 0.00001) {
+      state.status = 'BLOCKED';
+    } else if (state.smoothedOutputPerMin > 0.2) {
+      state.status = 'SYNC';
+    } else {
+      state.status = 'IDLE';
+    }
+  }
+
+  private stepSprayCoater(
+    node: InternalSimNode,
+    state: NodeSimState,
+    dtSec: number,
+    eta: number,
+    emaAlpha: number,
+    recordCons: (boardId: string, itemId: ItemId, amount: number) => void,
+  ): void {
+    const in0 = state.inputs['in-0'];
+    const in1 = state.inputs['in-1'];
+    const out0 = state.outputs['out-0'];
+    if (!in0 || !in1 || !out0) return;
+
+    // 1. Load proliferator bottles from in-1 into internal spray charge pool
+    if (in1.itemId && in1.amount > 1e-5) {
+      const bottleTier = getProliferatorTierForItem(in1.itemId);
+      if (bottleTier) {
+        const spec = PROLIFERATOR_SPECS[bottleTier];
+        const canLoad =
+          state.proliferatorCharges <= 1e-5 ||
+          (state.proliferatorTier === bottleTier &&
+            state.proliferatorCharges < spec.baseCharges * 1.5);
+        if (canLoad) {
+          const bottleItem = in1.itemId;
+          const { taken, avgSprayPoints } = takeFromSlot(in1, Math.min(in1.amount, 1), true);
+          if (taken > 0) {
+            const bottleSprayTier = sprayPointsToTier(avgSprayPoints);
+            const selfBonus =
+              bottleSprayTier !== 0 ? PROLIFERATOR_SPECS[bottleSprayTier].extraBonus : 0;
+            const gained = taken * spec.baseCharges * (1 + selfBonus);
+            state.proliferatorTier = bottleTier;
+            state.proliferatorCharges += gained;
+            recordCons(node.boardId, bottleItem, taken);
+          }
+        }
+      }
+    }
+
+    // 2. Pass main cargo from in-0 -> out-0, spraying whenever powered & charges available (never blocks when empty!)
+    let moved = 0;
+    let sprayedAny = false;
+    let blocked = false;
+    if (in0.itemId && in0.amount > 1e-5) {
+      const item = in0.itemId;
+      state.activeItemId = item;
+      const compatible = !out0.itemId || out0.itemId === item;
+      const headroom = compatible ? Math.max(0, out0.capacity - out0.amount) : 0;
+      if (headroom > 1e-5) {
+        const { taken, avgSprayPoints } = takeFromSlot(in0, headroom, true);
+        moved = taken;
+        let outAvgSpray = avgSprayPoints;
+
+        if (
+          eta > 0.001 &&
+          state.proliferatorTier > 0 &&
+          state.proliferatorCharges > 1e-5
+        ) {
+          const targetPts = tierToSprayPoints(state.proliferatorTier);
+          if (avgSprayPoints < targetPts - 1e-4) {
+            const maxSprayable = Math.min(taken, state.proliferatorCharges * eta);
+            if (maxSprayable > 1e-5) {
+              state.proliferatorCharges = Math.max(
+                0,
+                state.proliferatorCharges - maxSprayable,
+              );
+              if (state.proliferatorCharges <= 1e-5) {
+                state.proliferatorCharges = 0;
+                state.proliferatorTier = 0;
+              }
+              const unsprayed = taken - maxSprayable;
+              outAvgSpray =
+                (maxSprayable * targetPts + unsprayed * avgSprayPoints) / taken;
+              sprayedAny = true;
+            }
+          }
+        }
+
+        addToSlot(out0, item, taken, outAvgSpray);
+        state.activeSprayTier = sprayPointsToTier(outAvgSpray);
+      } else {
+        blocked = true;
+      }
+    } else {
+      state.activeSprayTier = state.proliferatorTier;
+    }
+
+    const instRate = (moved / dtSec) * 60;
+    state.smoothedOutputPerMin += (instRate - state.smoothedOutputPerMin) * emaAlpha;
+    if (blocked) {
+      state.status = 'BLOCKED';
+    } else if (sprayedAny) {
+      state.status = eta < 0.99 ? 'LOW_PWR' : 'RUN';
+    } else if (state.smoothedOutputPerMin > 0.2) {
+      state.status = 'SYNC';
+    } else {
+      state.status = 'IDLE';
+    }
+  }
+
+  private stepAutomaticPiler(
+    _node: InternalSimNode,
+    state: NodeSimState,
+    dtSec: number,
+    eta: number,
+    maxBeltStack: 1 | 2 | 4,
+    emaAlpha: number,
+  ): void {
+    const outSlot = state.outputs['out-0'];
+    if (!outSlot) return;
+
+    state.piledLayers = eta > 0.001 ? maxBeltStack : 1;
 
     let totalRouted = 0;
     let blockedInputs = 0;
@@ -3096,76 +4307,12 @@ export class FixedTimestepEngine {
       const item = inBuf.itemId;
       state.activeItemId = item;
 
-      const canTo0 =
-        (!out0.itemId || out0.itemId === item) && out0.capacity - out0.amount > 0.00001;
-      const canTo1 =
-        (!out1.itemId || out1.itemId === item) && out1.capacity - out1.amount > 0.00001;
-
-      const moveTo = (slot: SlotBuffer, qty: number): number => {
-        if (qty <= 0) return 0;
-        const head = Math.max(0, slot.capacity - slot.amount);
-        if (head <= 0.00001) return 0;
-        if (slot.itemId && slot.itemId !== item) return 0;
-        const actual = Math.min(qty, head);
-        slot.itemId = item;
-        slot.amount += actual;
-        return actual;
-      };
-
-      let moved = 0;
-
-      if (filterItem) {
-        if (item === filterItem) {
-          if (canTo0) moved = moveTo(out0, inBuf.amount);
-        } else {
-          if (canTo1) moved = moveTo(out1, inBuf.amount);
-        }
-      } else if (mode === 'top_priority') {
-        if (canTo0 && (hasOut0Edge || !hasOut1Edge)) {
-          moved += moveTo(out0, inBuf.amount);
-        }
-        const rem = inBuf.amount - moved;
-        if (rem > 0.00001 && canTo1 && hasOut1Edge) {
-          moved += moveTo(out1, rem);
-        }
-      } else if (mode === 'bottom_priority') {
-        if (canTo1 && (hasOut1Edge || !hasOut0Edge)) {
-          moved += moveTo(out1, inBuf.amount);
-        }
-        const rem = inBuf.amount - moved;
-        if (rem > 0.00001 && canTo0 && hasOut0Edge) {
-          moved += moveTo(out0, rem);
-        }
-      } else {
-        const use0 = hasOut0Edge || (!hasOut0Edge && !hasOut1Edge);
-        const use1 = hasOut1Edge || (!hasOut0Edge && !hasOut1Edge);
-        if (use0 && use1) {
-          const half = inBuf.amount / 2;
-          const m0 = canTo0 ? moveTo(out0, half) : 0;
-          const m1 = canTo1 ? moveTo(out1, half) : 0;
-          moved = m0 + m1;
-          const rem = inBuf.amount - moved;
-          if (rem > 0.00001) {
-            if (canTo0 && out0.capacity - out0.amount > 0.00001) {
-              moved += moveTo(out0, rem);
-            } else if (canTo1 && out1.capacity - out1.amount > 0.00001) {
-              moved += moveTo(out1, rem);
-            }
-          }
-        } else if (use0) {
-          moved = canTo0 ? moveTo(out0, inBuf.amount) : 0;
-        } else if (use1) {
-          moved = canTo1 ? moveTo(out1, inBuf.amount) : 0;
-        }
-      }
-
-      if (moved > 0) {
-        inBuf.amount -= moved;
-        if (inBuf.amount <= 0.00001) {
-          inBuf.amount = 0;
-          inBuf.itemId = null;
-        }
-        totalRouted += moved;
+      const compatible = !outSlot.itemId || outSlot.itemId === item;
+      const headroom = compatible ? Math.max(0, outSlot.capacity - outSlot.amount) : 0;
+      if (headroom > 0.00001) {
+        const { taken, avgSprayPoints } = takeFromSlot(inBuf, headroom, true);
+        addToSlot(outSlot, item, taken, avgSprayPoints);
+        totalRouted += taken;
       } else {
         blockedInputs += 1;
       }
@@ -3176,7 +4323,7 @@ export class FixedTimestepEngine {
     if (blockedInputs > 0 && totalRouted <= 0.00001) {
       state.status = 'BLOCKED';
     } else if (state.smoothedOutputPerMin > 0.2) {
-      state.status = 'SYNC';
+      state.status = eta < 0.99 ? 'LOW_PWR' : 'SYNC';
     } else {
       state.status = 'IDLE';
     }
@@ -3202,15 +4349,9 @@ export class FixedTimestepEngine {
       const compatible = !outSlot.itemId || outSlot.itemId === item;
       const headroom = compatible ? Math.max(0, outSlot.capacity - outSlot.amount) : 0;
       if (headroom > 0.00001) {
-        const moved = Math.min(inBuf.amount, headroom);
-        outSlot.itemId = item;
-        outSlot.amount += moved;
-        inBuf.amount -= moved;
-        if (inBuf.amount <= 0.00001) {
-          inBuf.amount = 0;
-          inBuf.itemId = null;
-        }
-        totalRouted += moved;
+        const { taken, avgSprayPoints } = takeFromSlot(inBuf, headroom, true);
+        addToSlot(outSlot, item, taken, avgSprayPoints);
+        totalRouted += taken;
       } else {
         blockedInputs += 1;
       }
@@ -3247,15 +4388,9 @@ export class FixedTimestepEngine {
       const compatible = !outSlot.itemId || outSlot.itemId === item;
       const headroom = compatible ? Math.max(0, outSlot.capacity - outSlot.amount) : 0;
       if (headroom > 0.00001) {
-        const moved = Math.min(inSlot.amount, headroom);
-        outSlot.itemId = item;
-        outSlot.amount += moved;
-        inSlot.amount -= moved;
-        if (inSlot.amount <= 0.00001) {
-          inSlot.amount = 0;
-          inSlot.itemId = null;
-        }
-        routed = moved;
+        const { taken, avgSprayPoints } = takeFromSlot(inSlot, headroom, true);
+        addToSlot(outSlot, item, taken, avgSprayPoints);
+        routed = taken;
       } else {
         blocked = true;
       }
@@ -3288,9 +4423,9 @@ export class FixedTimestepEngine {
       const res = src.veinResource;
       if (!res) return false;
       if (node.buildingId === 'miner_mk1' || node.buildingId === 'miner_mk2') {
-        return SOLID_ORE_IDS.includes(res);
+        return isMinableSolidVein(res);
       }
-      if (node.buildingId === 'water_pump') return res === 'water';
+      if (node.buildingId === 'water_pump') return isPumpableFluidVein(res);
       if (node.buildingId === 'oil_extractor') return res === 'crude_oil';
       return false;
     });
@@ -3448,10 +4583,17 @@ export class FixedTimestepEngine {
       return;
     }
 
+    const sprayTier = getSlotSprayTier(in0);
+    state.activeSprayTier = sprayTier;
+    const speedBonus = sprayTier !== 0 ? PROLIFERATOR_SPECS[sprayTier].speedBonus : 0;
+
     const convRate = Math.min(0.5, 0.01 * Math.max(1, node.stackCount));
     const maxFlow = Math.min(
       in0.amount,
-      (FRACTIONATOR_MAX_H2_PER_MIN / 60) * Math.max(1, node.stackCount) * eta * dtSec,
+      ((FRACTIONATOR_MAX_H2_PER_MIN * (1 + speedBonus)) / 60) *
+        Math.max(1, node.stackCount) *
+        eta *
+        dtSec,
     );
 
     if (maxFlow <= 0.00001) {
@@ -3476,14 +4618,10 @@ export class FixedTimestepEngine {
       totalConsumed = h2Passed;
     }
 
-    in0.amount = Math.max(0, in0.amount - totalConsumed);
-    if (in0.amount <= 0.00001) in0.amount = 0;
-
-    out0.itemId = 'hydrogen';
-    out0.amount = Math.min(out0.capacity, out0.amount + h2Passed);
+    const { avgSprayPoints } = takeFromSlot(in0, totalConsumed, false);
+    addToSlot(out0, 'hydrogen', h2Passed, avgSprayPoints);
     if (deutProduced > 0) {
-      out1.itemId = 'deuterium';
-      out1.amount = Math.min(out1.capacity, out1.amount + deutProduced);
+      addToSlot(out1, 'deuterium', deutProduced, 0);
       recordCons(node.boardId, 'hydrogen', deutProduced);
       recordProd(node.boardId, 'deuterium', deutProduced);
     }
@@ -3526,7 +4664,45 @@ export class FixedTimestepEngine {
 
     state.activeItemId = recipe.outputs[0]?.itemId ?? null;
 
-    // Backpressure check FIRST: if ANY output slot is full -> BLOCKED!
+    // Input starvation & spray tier inspection
+    let maxCyclesByInput = Infinity;
+    let minSprayTier: ProliferatorTier = recipe.inputs.length > 0 ? 3 : 0;
+    for (let i = 0; i < recipe.inputs.length; i++) {
+      const inSpec = recipe.inputs[i];
+      const inSlot = state.inputs[`in-${i}`];
+      if (!inSlot || inSlot.itemId !== inSpec.itemId || inSlot.amount <= 0.00001) {
+        state.activeSprayTier = 0;
+        // Preserve BLOCKED precedence if any output slot is already full
+        for (let j = 0; j < recipe.outputs.length; j++) {
+          const outSlot = state.outputs[`out-${j}`];
+          if (outSlot && outSlot.capacity - outSlot.amount <= 0.001) {
+            state.status = 'BLOCKED';
+            state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
+            return {};
+          }
+        }
+        state.status = 'STARVED';
+        state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
+        return {};
+      }
+      maxCyclesByInput = Math.min(maxCyclesByInput, inSlot.amount / inSpec.amount);
+      const tier = getSlotSprayTier(inSlot);
+      if (tier < minSprayTier) minSprayTier = tier;
+    }
+
+    const activeSprayTier = minSprayTier;
+    state.activeSprayTier = activeSprayTier;
+    const effectiveMode =
+      recipe.speedupOnly || node.proliferatorMode === 'speedup'
+        ? 'speedup'
+        : 'extra';
+    const prolifSpec = activeSprayTier !== 0 ? PROLIFERATOR_SPECS[activeSprayTier] : null;
+    const speedBonusMult =
+      prolifSpec && effectiveMode === 'speedup' ? 1 + prolifSpec.speedBonus : 1;
+    const extraOutputMult =
+      prolifSpec && effectiveMode === 'extra' ? 1 + prolifSpec.extraBonus : 1;
+
+    // Backpressure check: if ANY output slot is full -> BLOCKED!
     let maxCyclesByOutput = Infinity;
     for (let i = 0; i < recipe.outputs.length; i++) {
       const outSpec = recipe.outputs[i];
@@ -3538,24 +4714,16 @@ export class FixedTimestepEngine {
         state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
         return {};
       }
-      maxCyclesByOutput = Math.min(maxCyclesByOutput, headroom / outSpec.amount);
-    }
-
-    // Input starvation check
-    let maxCyclesByInput = Infinity;
-    for (let i = 0; i < recipe.inputs.length; i++) {
-      const inSpec = recipe.inputs[i];
-      const inSlot = state.inputs[`in-${i}`];
-      if (!inSlot || inSlot.itemId !== inSpec.itemId || inSlot.amount <= 0.00001) {
-        state.status = 'STARVED';
-        state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
-        return {};
-      }
-      maxCyclesByInput = Math.min(maxCyclesByInput, inSlot.amount / inSpec.amount);
+      maxCyclesByOutput = Math.min(
+        maxCyclesByOutput,
+        headroom / (outSpec.amount * extraOutputMult),
+      );
     }
 
     const maxCyclesByRate =
-      ((node.stackCount * def.speedMultiplier * eta) / recipe.durationSec) * dtSec;
+      ((node.stackCount * def.speedMultiplier * speedBonusMult * eta) /
+        recipe.durationSec) *
+      dtSec;
     const cycles = Math.min(maxCyclesByRate, maxCyclesByInput, maxCyclesByOutput);
 
     if (cycles <= 0) {
@@ -3568,7 +4736,7 @@ export class FixedTimestepEngine {
       const inSpec = recipe.inputs[i];
       const inSlot = state.inputs[`in-${i}`];
       const used = cycles * inSpec.amount;
-      inSlot.amount = Math.max(0, inSlot.amount - used);
+      takeFromSlot(inSlot, used, false);
       recordCons(node.boardId, inSpec.itemId, used);
     }
 
@@ -3577,9 +4745,8 @@ export class FixedTimestepEngine {
     for (let i = 0; i < recipe.outputs.length; i++) {
       const outSpec = recipe.outputs[i];
       const outSlot = state.outputs[`out-${i}`];
-      const delta = cycles * outSpec.amount;
-      outSlot.itemId = outSpec.itemId;
-      outSlot.amount = Math.min(outSlot.capacity, outSlot.amount + delta);
+      const delta = cycles * outSpec.amount * extraOutputMult;
+      addToSlot(outSlot, outSpec.itemId, delta, 0);
       producedMap[outSpec.itemId] = (producedMap[outSpec.itemId] ?? 0) + delta;
       recordProd(node.boardId, outSpec.itemId, delta);
       totalOutCount += delta;
@@ -3594,6 +4761,45 @@ export class FixedTimestepEngine {
   private completeActiveTech(techId: TechId, progress: TechProgressEntry): void {
     const tech = TECH_BY_ID[techId];
     if (!tech) return;
+
+    if (tech.isInfinite) {
+      const nextLevel =
+        getInfiniteTechLevel(this.infiniteTechLevels, techId) + 1;
+      this.infiniteTechLevels[techId] = nextLevel;
+
+      progress.em_matrix = 0;
+      progress.energy_matrix = 0;
+      progress.structure_matrix = 0;
+      progress.information_matrix = 0;
+      progress.gravity_matrix = 0;
+      progress.universe_matrix = 0;
+
+      const idx = this.researchQueue.indexOf(techId);
+      const remainingQueue =
+        idx >= 0
+          ? [
+              ...this.researchQueue.slice(0, idx),
+              ...this.researchQueue.slice(idx + 1),
+            ]
+          : [...this.researchQueue];
+      this.researchQueue = normalizeResearchQueue(
+        remainingQueue,
+        this.unlockedTechIds,
+      );
+      this.activeTechId = this.researchQueue[0] ?? null;
+      this.clearResearchMissingMatrices();
+
+      this.pendingTechUnlocks.push({
+        techId,
+        techName: `${tech.name} Lv.${nextLevel}`,
+        infiniteLevel: nextLevel,
+        nextTechId: this.activeTechId,
+        nextTechName: this.activeTechId
+          ? (TECH_BY_ID[this.activeTechId]?.name ?? null)
+          : null,
+      });
+      return;
+    }
 
     const costYellow = tech.cost.structure_matrix ?? 0;
     const costPurple = tech.cost.information_matrix ?? 0;
@@ -3655,12 +4861,13 @@ export class FixedTimestepEngine {
     const techId = this.activeTechId;
     if (!techId || !canResearchTech(techId, this.unlockedTechIds)) {
       state.missingMatrices = [];
+      state.activeSprayTier = 0;
       state.status = 'IDLE';
       state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
       return;
     }
 
-    const tech = TECH_BY_ID[techId];
+    const effectiveCost = getTechCostForLevel(techId, this.infiniteTechLevels);
     const progress =
       this.techProgress[techId] ??
       (this.techProgress[techId] = {
@@ -3680,7 +4887,7 @@ export class FixedTimestepEngine {
     }> = [];
 
     for (const ch of MATRIX_RESEARCH_CHANNELS) {
-      const targetCost = tech.cost[ch.itemId] ?? 0;
+      const targetCost = effectiveCost[ch.itemId] ?? 0;
       const done = progress[ch.itemId] ?? 0;
       const remaining = Math.max(0, targetCost - done);
       if (remaining > 1e-4) {
@@ -3702,15 +4909,21 @@ export class FixedTimestepEngine {
     // 3. Strict synchronized starvation check BEFORE power eta check
     //    (Zero consumption across ALL channels if any required matrix is missing)
     const missing: ItemId[] = [];
+    let minSprayTier: ProliferatorTier = 3;
     for (const ch of remainingChannels) {
-      const avail = state.inputs[ch.handleId]?.amount ?? 0;
+      const slot = state.inputs[ch.handleId];
+      const avail = slot?.amount ?? 0;
       if (avail <= 1e-5) {
         missing.push(ch.itemId);
+      } else {
+        const tier = getSlotSprayTier(slot);
+        if (tier < minSprayTier) minSprayTier = tier;
       }
     }
 
     if (missing.length > 0) {
       state.missingMatrices = missing;
+      state.activeSprayTier = 0;
       state.status = 'STARVED';
       state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
       return;
@@ -3718,12 +4931,18 @@ export class FixedTimestepEngine {
 
     // 4. All required matrices present: clear missing flag, check power, consume proportionally
     state.missingMatrices = [];
+    state.activeSprayTier = minSprayTier;
 
     if (eta <= 0.001) {
       state.status = 'LOW_PWR';
       state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
       return;
     }
+
+    const prolifSpec = minSprayTier !== 0 ? PROLIFERATOR_SPECS[minSprayTier] : null;
+    const isSpeedup = node.proliferatorMode === 'speedup';
+    const prolifSpeedMult = prolifSpec && isSpeedup ? 1 + prolifSpec.speedBonus : 1;
+    const extraYieldMult = prolifSpec && !isSpeedup ? 1 + prolifSpec.extraBonus : 1;
 
     let rMax = 0;
     for (const ch of remainingChannels) {
@@ -3733,33 +4952,49 @@ export class FixedTimestepEngine {
     }
 
     const speedMult = BUILDINGS_BY_ID[node.buildingId]?.speedMultiplier ?? 1;
-    const maxRate =
-      RESEARCH_RATE_PER_LAYER_PER_SEC * speedMult * node.stackCount * eta * dtSec;
+    const infResearchMult = getResearchSpeedMultiplier(this.infiniteTechLevels);
+    // maxConsRate is max matrix consumption rate along the dominant channel;
+    // progress gained is cons * extraYieldMult
+    const maxConsRate =
+      RESEARCH_RATE_PER_LAYER_PER_SEC *
+      speedMult *
+      infResearchMult *
+      prolifSpeedMult *
+      node.stackCount *
+      eta *
+      dtSec;
+    const maxProgressRate = maxConsRate * extraYieldMult;
 
-    let maxUByStock = Infinity;
+    let maxProgressByStock = Infinity;
     for (const ch of remainingChannels) {
       const avail = state.inputs[ch.handleId]?.amount ?? 0;
       const weight = ch.remaining / rMax;
-      maxUByStock = Math.min(maxUByStock, avail / weight);
+      maxProgressByStock = Math.min(
+        maxProgressByStock,
+        (avail * extraYieldMult) / weight,
+      );
     }
 
-    const deltaU = Math.min(maxRate, rMax, maxUByStock);
+    const deltaProgress = Math.min(maxProgressRate, rMax, maxProgressByStock);
     let totalConsumed = 0;
 
-    if (deltaU > 0) {
+    if (deltaProgress > 0) {
       for (const ch of remainingChannels) {
         const slot = state.inputs[ch.handleId];
         if (!slot) continue;
         const weight = ch.remaining / rMax;
-        const take = Math.min(slot.amount, ch.remaining, deltaU * weight);
+        const desiredProgress = Math.min(ch.remaining, deltaProgress * weight);
+        const take = Math.min(slot.amount, desiredProgress / extraYieldMult);
         if (take <= 0) continue;
 
-        slot.amount = Math.max(0, slot.amount - take);
-        if (slot.amount <= 1e-5) slot.amount = 0;
-
+        takeFromSlot(slot, take, false);
+        const gain = Math.min(ch.remaining, take * extraYieldMult);
         const done = progress[ch.itemId] ?? 0;
-        progress[ch.itemId] = done + take;
+        progress[ch.itemId] = done + gain;
         recordCons(node.boardId, ch.itemId, take);
+        if (ch.itemId === 'universe_matrix') {
+          this.totalUniverseMatrixUploaded += gain;
+        }
         totalConsumed += take;
       }
     }
@@ -3769,13 +5004,13 @@ export class FixedTimestepEngine {
     state.status = eta < 0.99 ? 'LOW_PWR' : 'RUN';
 
     // 5. Unlock settlement & seamless transition to next queued tech
-    const costYellow = tech.cost.structure_matrix ?? 0;
-    const costPurple = tech.cost.information_matrix ?? 0;
-    const costGreen = tech.cost.gravity_matrix ?? 0;
-    const costWhite = tech.cost.universe_matrix ?? 0;
+    const costYellow = effectiveCost.structure_matrix ?? 0;
+    const costPurple = effectiveCost.information_matrix ?? 0;
+    const costGreen = effectiveCost.gravity_matrix ?? 0;
+    const costWhite = effectiveCost.universe_matrix ?? 0;
     if (
-      progress.em_matrix >= tech.cost.em_matrix - 1e-4 &&
-      progress.energy_matrix >= tech.cost.energy_matrix - 1e-4 &&
+      progress.em_matrix >= effectiveCost.em_matrix - 1e-4 &&
+      progress.energy_matrix >= effectiveCost.energy_matrix - 1e-4 &&
       (progress.structure_matrix ?? 0) >= costYellow - 1e-4 &&
       (progress.information_matrix ?? 0) >= costPurple - 1e-4 &&
       (progress.gravity_matrix ?? 0) >= costGreen - 1e-4 &&
@@ -3799,8 +5034,21 @@ export class FixedTimestepEngine {
       case 'fluid_tank':
         return isFluidItem(itemId);
       case 'planetary_logistics_station':
-      case 'interstellar_logistics_station':
         return getEffectiveLogisticsSlots(tgt).some((s) => s.itemId === itemId);
+      case 'interstellar_logistics_station':
+        return (
+          itemId === 'space_warper' ||
+          getEffectiveLogisticsSlots(tgt).some((s) => s.itemId === itemId)
+        );
+      case 'spray_coater': {
+        if (tgtHandle === 'in-1' && !getProliferatorTierForItem(itemId)) {
+          return false;
+        }
+        const slot = tgtState.inputs[tgtHandle];
+        if (!slot) return false;
+        return !slot.itemId || slot.itemId === itemId;
+      }
+      case 'automatic_piler':
       case 'splitter':
       case 'belt_junction':
       case 'underground_tunnel': {
@@ -3854,7 +5102,7 @@ export class FixedTimestepEngine {
       case 'storage_mk2': {
         if (tgt.storageSyncMaterials === true && isConstructionMaterial(itemId)) {
           return (
-            this.getBackpackHeadroom(itemId) +
+            this.getAutoSyncBackpackHeadroom(itemId) +
               this.getStorageHeadroom(tgt, tgtState, itemId, false) >
             0.001
           );
@@ -3864,8 +5112,24 @@ export class FixedTimestepEngine {
       case 'fluid_tank':
         return isFluidItem(itemId) && this.getStorageHeadroom(tgt, tgtState, itemId, false) > 0.001;
       case 'planetary_logistics_station':
-      case 'interstellar_logistics_station':
         return this.getStationSlotHeadroom(tgt, tgtState, itemId) > 0.001;
+      case 'interstellar_logistics_station': {
+        const slotRoom = this.getStationSlotHeadroom(tgt, tgtState, itemId);
+        if (slotRoom > 0.001) return true;
+        if (itemId === 'space_warper') {
+          return WARPER_AUTO_FILL_CAP - tgtState.warperCount > 0.001;
+        }
+        return false;
+      }
+      case 'spray_coater': {
+        if (tgtHandle === 'in-1' && !getProliferatorTierForItem(itemId)) {
+          return false;
+        }
+        const slot = tgtState.inputs[tgtHandle];
+        if (!slot) return false;
+        return (!slot.itemId || slot.itemId === itemId) && slot.amount < slot.capacity - 0.001;
+      }
+      case 'automatic_piler':
       case 'splitter':
       case 'belt_junction':
       case 'underground_tunnel': {
@@ -3933,7 +5197,7 @@ export class FixedTimestepEngine {
       case 'storage_mk2': {
         if (tgt.storageSyncMaterials === true && isConstructionMaterial(itemId)) {
           return (
-            this.getBackpackHeadroom(itemId) +
+            this.getAutoSyncBackpackHeadroom(itemId) +
             this.getStorageHeadroom(tgt, tgtState, itemId, false)
           );
         }
@@ -3943,8 +5207,22 @@ export class FixedTimestepEngine {
         if (!isFluidItem(itemId)) return 0;
         return this.getStorageHeadroom(tgt, tgtState, itemId, false);
       case 'planetary_logistics_station':
-      case 'interstellar_logistics_station':
         return this.getStationSlotHeadroom(tgt, tgtState, itemId);
+      case 'interstellar_logistics_station': {
+        const slotRoom = this.getStationSlotHeadroom(tgt, tgtState, itemId);
+        if (itemId === 'space_warper') {
+          return slotRoom + Math.max(0, WARPER_AUTO_FILL_CAP - tgtState.warperCount);
+        }
+        return slotRoom;
+      }
+      case 'spray_coater': {
+        if (tgtHandle === 'in-1' && !getProliferatorTierForItem(itemId)) return 0;
+        const slot = tgtState.inputs[tgtHandle];
+        if (!slot) return 0;
+        if (slot.itemId && slot.itemId !== itemId) return 0;
+        return Math.max(0, slot.capacity - slot.amount);
+      }
+      case 'automatic_piler':
       case 'splitter':
       case 'belt_junction':
       case 'underground_tunnel': {
@@ -4007,6 +5285,7 @@ export class FixedTimestepEngine {
     tgtHandle: string,
     itemId: ItemId,
     amount: number,
+    avgSprayPoints = 0,
   ): void {
     if (tgt.buildingId === 'landing_pod') {
       this.warehouse[itemId] = (this.warehouse[itemId] ?? 0) + amount;
@@ -4024,24 +5303,41 @@ export class FixedTimestepEngine {
         tgt.storageSyncMaterials === true &&
         isConstructionMaterial(itemId)
       ) {
-        const bpHeadroom = this.getBackpackHeadroom(itemId);
+        const bpHeadroom = this.getAutoSyncBackpackHeadroom(itemId);
         const toBackpack = Math.min(amount, bpHeadroom);
         if (toBackpack > 0) {
           this.warehouse[itemId] = (this.warehouse[itemId] ?? 0) + toBackpack;
         }
         const remainder = amount - toBackpack;
         if (remainder > 0.00001) {
-          tgtState.storage[itemId] = (tgtState.storage[itemId] ?? 0) + remainder;
+          addToStorage(tgtState, itemId, remainder, avgSprayPoints);
         }
         return;
       }
-      tgtState.storage[itemId] = (tgtState.storage[itemId] ?? 0) + amount;
+      if (
+        tgt.buildingId === 'interstellar_logistics_station' &&
+        itemId === 'space_warper'
+      ) {
+        const slotRoom = this.getStationSlotHeadroom(tgt, tgtState, itemId);
+        const toSlot = Math.min(amount, slotRoom);
+        if (toSlot > 0.00001) {
+          addToStorage(tgtState, itemId, toSlot, avgSprayPoints);
+        }
+        const rem = amount - toSlot;
+        if (rem > 0.00001 && tgtState.warperCount < WARPER_AUTO_FILL_CAP) {
+          tgtState.warperCount = Math.min(
+            WARPER_AUTO_FILL_CAP,
+            tgtState.warperCount + rem,
+          );
+        }
+        return;
+      }
+      addToStorage(tgtState, itemId, amount, avgSprayPoints);
       return;
     }
     const slot = tgtState.inputs[tgtHandle];
     if (slot) {
-      slot.itemId = itemId;
-      slot.amount = Math.min(slot.capacity, slot.amount + amount);
+      addToSlot(slot, itemId, amount, avgSprayPoints);
     }
   }
 
@@ -4087,6 +5383,7 @@ export class FixedTimestepEngine {
       return node.enabled ? 1 : 0;
     }
     if (node.buildingId === 'ray_receiver') {
+      const stack = Math.max(1, node.stackCount);
       if (node.receiverMode === 'photon') {
         const outSlot = state.outputs['out-0'];
         return outSlot
@@ -4097,17 +5394,31 @@ export class FixedTimestepEngine {
       const hasLens = Boolean(
         lensSlot && lensSlot.itemId === 'graviton_lens' && lensSlot.amount > 1e-5,
       );
+      const lensSprayTier = hasLens ? getSlotSprayTier(lensSlot) : 0;
+      const lensBoost = hasLens
+        ? lensSprayTier !== 0
+          ? 2 + 4 * PROLIFERATOR_SPECS[lensSprayTier].extraBonus
+          : 2
+        : 1;
       return Math.min(
         1,
-        Math.max(0, state.powerKw / (RAY_RECEIVER_MAX_OUT_KW * (hasLens ? 2 : 1))),
+        Math.max(0, state.powerKw / (RAY_RECEIVER_MAX_OUT_KW * lensBoost * stack)),
       );
+    }
+    if (node.buildingId === 'spray_coater') {
+      const tier = state.proliferatorTier;
+      if (tier === 0 || state.proliferatorCharges <= 1e-5) return 0;
+      const cap = PROLIFERATOR_SPECS[tier].baseCharges * 1.5;
+      return Math.min(1, state.proliferatorCharges / Math.max(1, cap));
     }
     if (
       (node.buildingId === 'matrix_lab' || node.buildingId === 'matrix_lab_mk2') &&
       node.labMode === 'research'
     ) {
       const activeTech = this.activeTechId ? TECH_BY_ID[this.activeTechId] : undefined;
-      const required = activeTech ? getRequiredTechMatrices(activeTech) : [];
+      const required = activeTech
+        ? getRequiredTechMatrices(activeTech, this.infiniteTechLevels)
+        : [];
       if (required.length > 0) {
         let sum = 0;
         for (const spec of required) {
@@ -4139,12 +5450,16 @@ export class FixedTimestepEngine {
   }
 
   private toPortBufferList(map: Record<string, SlotBuffer>): PortBufferSnapshot[] {
-    return Object.entries(map).map(([handleId, s]) => ({
-      handleId,
-      itemId: s.itemId,
-      amount: Number(s.amount.toFixed(1)),
-      capacity: s.capacity,
-    }));
+    return Object.entries(map).map(([handleId, s]) => {
+      const sprayLevel = getSlotSprayTier(s);
+      return {
+        handleId,
+        itemId: s.itemId,
+        amount: Number(s.amount.toFixed(1)),
+        capacity: s.capacity,
+        ...(sprayLevel > 0 ? { sprayLevel } : {}),
+      };
+    });
   }
 
   private toItemRatesRecord(
@@ -4202,11 +5517,13 @@ export class FixedTimestepEngine {
         const inputBuffers: PortBufferSnapshot[] = node.blueprint.inputPorts.map((p) => {
           const st = this.nodeStates.get(`${node.id}::${p.internalNodeId}`);
           const slot = st?.inputs[p.internalHandleId];
+          const sprayLevel = slot ? getSlotSprayTier(slot) : 0;
           return {
             handleId: p.handleId,
             itemId: slot?.itemId ?? p.itemId ?? null,
             amount: Number((slot?.amount ?? 0).toFixed(1)),
             capacity: slot?.capacity ?? 16,
+            ...(sprayLevel > 0 ? { sprayLevel } : {}),
           };
         });
 
@@ -4214,6 +5531,7 @@ export class FixedTimestepEngine {
         const outputBuffers: PortBufferSnapshot[] = node.blueprint.outputPorts.map((p) => {
           const st = this.nodeStates.get(`${node.id}::${p.internalNodeId}`);
           const slot = st?.outputs[p.internalHandleId];
+          const sprayLevel = slot ? getSlotSprayTier(slot) : 0;
           if (st && !countedOutputNodes.has(p.internalNodeId)) {
             countedOutputNodes.add(p.internalNodeId);
             aggThroughput += st.smoothedOutputPerMin;
@@ -4223,6 +5541,7 @@ export class FixedTimestepEngine {
             itemId: slot?.itemId ?? p.itemId ?? null,
             amount: Number((slot?.amount ?? 0).toFixed(1)),
             capacity: slot?.capacity ?? 16,
+            ...(sprayLevel > 0 ? { sprayLevel } : {}),
           };
         });
 
@@ -4304,6 +5623,17 @@ export class FixedTimestepEngine {
         loadRatio: node.enabled ? boardEta : 0,
         throughputPerMin: Number(state.smoothedOutputPerMin.toFixed(1)),
         powerKw: Number(state.powerKw.toFixed(1)),
+        ...(state.standby ? { standby: true } : {}),
+        ...(state.activeSprayTier > 0 ? { sprayLevel: state.activeSprayTier } : {}),
+        ...(node.buildingId === 'spray_coater'
+          ? {
+              proliferatorCharges: Number(state.proliferatorCharges.toFixed(1)),
+              proliferatorTier: state.proliferatorTier,
+            }
+          : {}),
+        ...(node.buildingId === 'automatic_piler'
+          ? { piledLayers: state.piledLayers }
+          : {}),
         activeItemId: state.activeItemId,
         inputBuffers: this.toPortBufferList(state.inputs),
         outputBuffers: this.toPortBufferList(state.outputs),
@@ -4321,6 +5651,12 @@ export class FixedTimestepEngine {
           ? {
               droneCount: state.droneCount,
               vesselCount: state.vesselCount,
+              ...(node.buildingId === 'interstellar_logistics_station'
+                ? {
+                    warperCount: Math.floor(state.warperCount),
+                    ...(state.warpStarved ? { warpStarved: true } : {}),
+                  }
+                : {}),
               activeDrones: state.activeDrones,
               activeVessels: state.activeVessels,
             }
@@ -4343,17 +5679,20 @@ export class FixedTimestepEngine {
       }
       const eState = this.edgeStates.get(edge.id);
       const beltSpec = BELT_SPECS[edge.beltTier] ?? BELT_SPECS[1];
+      const stackLayers = eState?.stackLayers ?? 1;
+      const capacityPerMin = beltSpec.ratePerMin * stackLayers;
       const flowPerMin = eState?.smoothedFlowPerMin ?? 0;
-      const utilization = Math.min(1, flowPerMin / Math.max(1, beltSpec.ratePerMin));
+      const utilization = Math.min(1, flowPerMin / Math.max(1, capacityPerMin));
       const itemId = eState?.lastItemId ?? null;
       const itemTone = itemId ? ITEMS_BY_ID[itemId]?.tone ?? beltSpec.tone : beltSpec.tone;
       const active = Boolean(this.speed > 0 && eState?.active && flowPerMin > 0.05);
+      const sprayLevel = eState?.sprayLevel ?? 0;
 
       edgeMetrics[edge.id] = {
         edgeId: edge.id,
         utilization: Number(utilization.toFixed(3)),
         flowRatePerMin: Number(flowPerMin.toFixed(1)),
-        capacityPerMin: beltSpec.ratePerMin,
+        capacityPerMin,
         flowSpeed: active
           ? Number((0.28 * edge.beltTier + utilization * 0.45).toFixed(3))
           : 0,
@@ -4361,6 +5700,8 @@ export class FixedTimestepEngine {
         blocked: Boolean(eState?.blocked),
         itemId,
         itemTone,
+        stackLayers,
+        ...(sprayLevel > 0 ? { sprayLevel } : {}),
       };
     }
 
@@ -4427,14 +5768,27 @@ export class FixedTimestepEngine {
         dysonSolarSails: Math.floor(this.solarSails),
         dysonStructurePoints: Math.floor(this.dysonStructurePoints),
         dysonCellSails: Math.floor(this.dysonCellSails),
+        dysonLayers: this.dysonLayers.map((l) => ({
+          ...l,
+          structurePoints: Number(l.structurePoints.toFixed(1)),
+          cellPoints: Number(l.cellPoints.toFixed(1)),
+        })),
+        dysonLuminosityMultiplier: this.dysonLuminosityMultiplier,
+        dysonAbsorbRatePerMin: Number(this.dysonAbsorbRatePerMin.toFixed(1)),
         dysonOrbitPowerKw: Number(this.dysonOrbitPowerKw.toFixed(1)),
         rayReceivedKw: Number(this.rayReceivedKw.toFixed(1)),
+        rayTransmissionEfficiency: Number(
+          getRayTransmissionEfficiency(this.infiniteTechLevels).toFixed(4),
+        ),
         blueRatePerMin: Number(this.smoothedBlueRate.toFixed(1)),
         redRatePerMin: Number(this.smoothedRedRate.toFixed(1)),
         yellowRatePerMin: Number(this.smoothedYellowRate.toFixed(1)),
         purpleRatePerMin: Number(this.smoothedPurpleRate.toFixed(1)),
         greenRatePerMin: Number(this.smoothedGreenRate.toFixed(1)),
         whiteRatePerMin: Number(this.smoothedWhiteRate.toFixed(1)),
+        totalUniverseMatrixUploaded: Math.floor(
+          this.totalUniverseMatrixUploaded + 1e-3,
+        ),
         logisticsFlights,
         itemRates: this.toItemRatesRecord(this.smoothedGlobalItemRates),
         boardItemRates: this.toItemRatesRecord(
@@ -4442,10 +5796,13 @@ export class FixedTimestepEngine {
         ),
         materials: roundedMaterials,
         warehouse: backpackTotals,
+        backpackQuotas: { ...this.backpackQuotas },
         backpackUsedSlots,
         backpackSlotLimit: this.getBackpackSlotLimit(),
+        maxBeltStack: getMaxBeltStack(this.unlockedTechIds),
         craftQueue: craftQueueCopy,
         unlockedTechIds: [...this.unlockedTechIds],
+        infiniteTechLevels: { ...this.infiniteTechLevels },
         activeTechId: this.activeTechId,
         researchQueue: [...this.researchQueue],
         techProgress: progressCopy,
@@ -4459,22 +5816,45 @@ export class FixedTimestepEngine {
     const serializedNodes: Record<string, SerializedNodeState> = {};
     for (const [id, st] of this.nodeStates.entries()) {
       const node = this.simNodes.get(id);
-      const inputs: Record<string, { itemId: ItemId | null; amount: number }> = {};
+      const inputs: Record<
+        string,
+        { itemId: ItemId | null; amount: number; sprayPoints?: number }
+      > = {};
       for (const [h, s] of Object.entries(st.inputs)) {
         if (s.amount > 0.001) {
-          inputs[h] = { itemId: s.itemId, amount: Number(s.amount.toFixed(3)) };
+          inputs[h] = {
+            itemId: s.itemId,
+            amount: Number(s.amount.toFixed(3)),
+            ...(s.sprayPoints > 0.001
+              ? { sprayPoints: Number(s.sprayPoints.toFixed(3)) }
+              : {}),
+          };
         }
       }
-      const outputs: Record<string, { itemId: ItemId | null; amount: number }> = {};
+      const outputs: Record<
+        string,
+        { itemId: ItemId | null; amount: number; sprayPoints?: number }
+      > = {};
       for (const [h, s] of Object.entries(st.outputs)) {
         if (s.amount > 0.001) {
-          outputs[h] = { itemId: s.itemId, amount: Number(s.amount.toFixed(3)) };
+          outputs[h] = {
+            itemId: s.itemId,
+            amount: Number(s.amount.toFixed(3)),
+            ...(s.sprayPoints > 0.001
+              ? { sprayPoints: Number(s.sprayPoints.toFixed(3)) }
+              : {}),
+          };
         }
       }
       const storage: Record<string, number> = {};
+      const storageSprayPoints: Record<string, number> = {};
       for (const [itemId, amt] of Object.entries(st.storage)) {
         if (typeof amt === 'number' && amt > 0.001) {
           storage[itemId] = Number(amt.toFixed(3));
+          const pts = st.storageSprayPoints[itemId as ItemId];
+          if (typeof pts === 'number' && pts > 0.001) {
+            storageSprayPoints[itemId] = Number(pts.toFixed(3));
+          }
         }
       }
       const hasEnergy =
@@ -4482,26 +5862,43 @@ export class FixedTimestepEngine {
       const hasVehicles =
         (node?.buildingId === 'planetary_logistics_station' ||
           node?.buildingId === 'interstellar_logistics_station') &&
-        (st.droneCount > 0 || st.vesselCount > 0);
+        (st.droneCount > 0 || st.vesselCount > 0 || st.warperCount > 0);
+      const hasSprayPool =
+        node?.buildingId === 'spray_coater' &&
+        st.proliferatorCharges > 0.001 &&
+        st.proliferatorTier > 0;
 
       if (
         Object.keys(inputs).length > 0 ||
         Object.keys(outputs).length > 0 ||
         Object.keys(storage).length > 0 ||
         hasEnergy ||
-        hasVehicles
+        hasVehicles ||
+        hasSprayPool
       ) {
         serializedNodes[id] = {
           inputs,
           outputs,
           ...(Object.keys(storage).length > 0 ? { storage } : {}),
+          ...(Object.keys(storageSprayPoints).length > 0
+            ? { storageSprayPoints }
+            : {}),
           ...(hasEnergy ? { energyKj: Number(st.energyKj.toFixed(2)) } : {}),
           ...(hasVehicles
             ? {
                 droneCount: st.droneCount,
                 ...(node?.buildingId === 'interstellar_logistics_station'
-                  ? { vesselCount: st.vesselCount }
+                  ? {
+                      vesselCount: st.vesselCount,
+                      warperCount: Math.floor(st.warperCount),
+                    }
                   : {}),
+              }
+            : {}),
+          ...(hasSprayPool
+            ? {
+                proliferatorCharges: Number(st.proliferatorCharges.toFixed(3)),
+                proliferatorTier: st.proliferatorTier,
               }
             : {}),
         };
@@ -4547,17 +5944,36 @@ export class FixedTimestepEngine {
       speed: this.speed,
       materials: directMaterials,
       warehouse: directWarehouse,
+      ...(Object.keys(this.backpackQuotas).length > 0
+        ? { backpackQuotas: { ...this.backpackQuotas } }
+        : {}),
       craftQueue: this.craftQueue.map((j) => ({
         ...j,
         progressSec: Number(j.progressSec.toFixed(3)),
       })),
       unlockedTechIds: [...this.unlockedTechIds],
+      ...(Object.keys(this.infiniteTechLevels).length > 0
+        ? { infiniteTechLevels: { ...this.infiniteTechLevels } }
+        : {}),
+      ...(this.totalUniverseMatrixUploaded > 0
+        ? {
+            totalUniverseMatrixUploaded: Number(
+              this.totalUniverseMatrixUploaded.toFixed(3),
+            ),
+          }
+        : {}),
       activeTechId: this.activeTechId,
       researchQueue: [...this.researchQueue],
       techProgress: progressCopy,
       solarSails: Number(this.solarSails.toFixed(3)),
       dysonStructurePoints: Number(this.dysonStructurePoints.toFixed(3)),
       dysonCellSails: Number(this.dysonCellSails.toFixed(3)),
+      dysonLayers: this.dysonLayers.map((l) => ({
+        ...l,
+        structurePoints: Number(l.structurePoints.toFixed(3)),
+        cellPoints: Number(l.cellPoints.toFixed(3)),
+      })),
+      dysonLuminosityMultiplier: this.dysonLuminosityMultiplier,
       nodeStates: serializedNodes,
     };
   }

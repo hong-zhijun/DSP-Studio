@@ -20,6 +20,8 @@ export type BuildingId =
   | 'particle_collider'
   | 'fractionator'
   | 'splitter'
+  | 'spray_coater'
+  | 'automatic_piler'
   | 'belt_junction'
   | 'underground_tunnel'
   | 'storage_mk1'
@@ -354,7 +356,35 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'none',
     accent: 'blue',
     buildCost: { iron_ingot: 3, gear: 2, circuit_board: 1 },
-    description: '左 2 进右 2 出，支持均分 / 上口优先 / 下口优先与可选物品过滤，化解双产物死锁。',
+    description: '左 2 进右 2 出，支持输入/输出双优先与可选物品过滤，化解双产物死锁。',
+  },
+  {
+    id: 'spray_coater',
+    name: '喷涂机',
+    code: 'SPR',
+    group: '03',
+    placeable: true,
+    destructible: true,
+    powerKw: -90,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'orange',
+    buildCost: { steel: 4, gear: 4, circuit_board: 2, glass: 2 },
+    description: '左主口进货、左药口进增产剂 Mk.I~III，为通过货物喷涂增产点数（支持自喷涂扩容；缺药或停电时原样直通不堵带）。',
+  },
+  {
+    id: 'automatic_piler',
+    name: '自动集装机',
+    code: 'PIL',
+    group: '03',
+    placeable: true,
+    destructible: true,
+    powerKw: -240,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'blue',
+    buildCost: { steel: 6, gear: 4, super_magnetic_ring: 2, processor: 2 },
+    description: '合并两路同种货物并自动集装堆叠至已解锁层数（2~4 层），最高释放蓝带 7200/min 极限运力。',
   },
   {
     id: 'belt_junction',
@@ -503,10 +533,10 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     destructible: true,
     powerKw: 2160,
     speedMultiplier: 1,
-    stackKind: 'none',
+    stackKind: 'generator',
     accent: 'orange',
     buildCost: { iron_ingot: 8, stone_brick: 4, gear: 4, magnetic_coil: 4 },
-    description: '满载发电 +2.16 MW（80% 效率）：消耗煤(60/m)、高能石墨(24/m)、精炼油(40/m)或氢(18/m)。',
+    description: '满载发电 +2.16 MW（支持紧凑阵列并联）：消耗煤(60/m)、高能石墨(24/m)、原油(40/m)、精炼油(36/m)、氢(18/m)或氢燃料棒(3/m)。',
   },
   {
     id: 'accumulator_node',
@@ -531,7 +561,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     destructible: true,
     powerKw: 0,
     speedMultiplier: 1,
-    stackKind: 'none',
+    stackKind: 'generator',
     accent: 'orange',
     buildCost: {
       titanium_alloy: 16,
@@ -539,7 +569,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
       processor: 12,
       super_magnetic_ring: 8,
     },
-    description: '跨星球电池充放电枢纽（±45.0 MW，2s/颗）：充电模式将蓄电器充至满蓄电器，放电模式释放 +45 MW 并吐出空蓄电器。',
+    description: '跨星球电池充放电枢纽（±45.0 MW，2s/颗，支持紧凑阵列并联）：充电模式将蓄电器充至满蓄电器，放电模式释放 +45 MW 并吐出空蓄电器。',
   },
   {
     id: 'mini_fusion_plant',
@@ -550,7 +580,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     destructible: true,
     powerKw: 15000,
     speedMultiplier: 1,
-    stackKind: 'none',
+    stackKind: 'generator',
     accent: 'blue',
     buildCost: {
       titanium_alloy: 12,
@@ -558,7 +588,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
       carbon_nanotube: 8,
       processor: 4,
     },
-    description: '紧凑高能核聚变电站：消耗氘核燃料棒 2.0/min，稳定输出 +15.0 MW 清洁电力。',
+    description: '紧凑高能核聚变电站：消耗氘核燃料棒 2.0/min，稳定输出 +15.0 MW 清洁电力（支持紧凑阵列并联）。',
   },
   {
     id: 'artificial_star',
@@ -569,7 +599,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     destructible: true,
     powerKw: 72000,
     speedMultiplier: 1,
-    stackKind: 'none',
+    stackKind: 'generator',
     accent: 'orange',
     buildCost: {
       titanium_alloy: 24,
@@ -577,7 +607,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
       strange_matter: 8,
       quantum_chip: 8,
     },
-    description: '终极反物质湮灭电站：满载消耗反物质燃料棒 1.0/min，稳定爆发 +72.00 MW 巨量电力。',
+    description: '终极反物质湮灭电站：满载消耗反物质燃料棒 1.0/min，稳定爆发 +72.00 MW 巨量电力（支持紧凑阵列并联）。',
   },
   {
     id: 'matrix_lab',
@@ -621,10 +651,10 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     destructible: true,
     powerKw: -1200,
     speedMultiplier: 1,
-    stackKind: 'none',
+    stackKind: 'generator',
     accent: 'orange',
     buildCost: { iron_ingot: 16, gear: 12, circuit_board: 8, magnetic_coil: 8 },
-    description: '消耗输入的太阳帆发射入恒星轨道，最高 20 枚/min，构建戴森云并供给戴森壳吸收。',
+    description: '消耗输入的太阳帆发射入恒星轨道，最高 20 枚/min/台，构建戴森云并供给戴森壳吸收（支持紧凑阵列并联）。',
   },
   {
     id: 'ray_receiver',
@@ -635,10 +665,10 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     destructible: true,
     powerKw: 15000,
     speedMultiplier: 1,
-    stackKind: 'none',
+    stackKind: 'generator',
     accent: 'purple',
     buildCost: { iron_ingot: 16, copper_ingot: 12, circuit_board: 10, magnetic_coil: 10 },
-    description: '支持并网发电 (+15 MW) 与光子生成 (6 临界光子/m) 双模式；可选输入引力透镜 (0.10/m) 翻倍输出。',
+    description: '支持并网发电 (+15 MW/台) 与光子生成 (6 临界光子/m/台) 双模式；可选输入引力透镜催化倍增（支持紧凑阵列并联）。',
   },
   {
     id: 'vertical_launching_silo',
@@ -649,7 +679,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     destructible: true,
     powerKw: -18000,
     speedMultiplier: 1,
-    stackKind: 'none',
+    stackKind: 'generator',
     accent: 'orange',
     buildCost: {
       titanium_alloy: 24,
@@ -657,7 +687,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
       super_magnetic_ring: 12,
       processor: 12,
     },
-    description: '发射小型运载火箭（最高 5 枚/min）搭建永久戴森球壳结构点（每点 +96 kW 并吸收 20 枚永久壳帆）。',
+    description: '发射小型运载火箭（最高 5 枚/min/台）搭建多层永久戴森球壳结构点（每发 +10 结构点，支持紧凑阵列并联）。',
   },
 
   // 05 // 蓝图子模块

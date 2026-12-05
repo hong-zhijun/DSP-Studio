@@ -1,5 +1,7 @@
-import type { SemanticTone } from '@/types';
+import type { ProliferatorTier, SemanticTone } from '@/types';
 import type { BuildingId } from './buildings';
+
+export type { ProliferatorTier };
 
 export type ItemId =
   | 'iron_ore'
@@ -10,6 +12,10 @@ export type ItemId =
   | 'titanium_ore'
   | 'fire_ice'
   | 'kimberlite_ore'
+  | 'fractal_silicon'
+  | 'optical_grating_crystal'
+  | 'spiniform_stalagmite_crystal'
+  | 'unipolar_magnet'
   | 'water'
   | 'crude_oil'
   | 'iron_ingot'
@@ -45,11 +51,15 @@ export type ItemId =
   | 'logistics_vessel'
   | 'accumulator'
   | 'accumulator_full'
+  | 'hydrogen_fuel_rod'
   | 'sulfuric_acid'
   | 'graphene'
   | 'plastic'
   | 'organic_crystal'
   | 'carbon_nanotube'
+  | 'proliferator_mk1'
+  | 'proliferator_mk2'
+  | 'proliferator_mk3'
   | 'em_matrix'
   | 'energy_matrix'
   | 'structure_matrix'
@@ -65,6 +75,7 @@ export type ItemId =
   | 'particle_container'
   | 'strange_matter'
   | 'graviton_lens'
+  | 'space_warper'
   | 'gravity_matrix'
   | 'critical_photon'
   | 'antimatter'
@@ -92,6 +103,8 @@ export interface ItemDef {
   stackSize: number;
   /** Fuel consumption rate (/min) inside thermal_power_plant (+2.16 MW) */
   fuelBurnRatePerMin?: number;
+  /** Proliferator spray tier (1..3) for proliferator_mk1..mk3 */
+  proliferatorTier?: 1 | 2 | 3;
   /** Whether this item belongs to the core engineering building materials */
   isBuildingMaterial?: boolean;
 }
@@ -183,6 +196,42 @@ export const ITEMS_LIST: ItemDef[] = [
     stackSize: 100,
   },
   {
+    id: 'fractal_silicon',
+    name: '分形硅石',
+    shortCode: 'FSI',
+    category: 'raw',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 100,
+  },
+  {
+    id: 'optical_grating_crystal',
+    name: '光栅石',
+    shortCode: 'OGC',
+    category: 'raw',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 100,
+  },
+  {
+    id: 'spiniform_stalagmite_crystal',
+    name: '刺笋结晶',
+    shortCode: 'SSC',
+    category: 'raw',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 100,
+  },
+  {
+    id: 'unipolar_magnet',
+    name: '单极磁石',
+    shortCode: 'UPM',
+    category: 'raw',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 100,
+  },
+  {
     id: 'water',
     name: '水',
     shortCode: 'H2O',
@@ -199,6 +248,7 @@ export const ITEMS_LIST: ItemDef[] = [
     state: 'fluid',
     tone: 'orange',
     stackSize: 100,
+    fuelBurnRatePerMin: 40,
   },
 
   // Primary smelting
@@ -328,7 +378,7 @@ export const ITEMS_LIST: ItemDef[] = [
     state: 'fluid',
     tone: 'orange',
     stackSize: 100,
-    fuelBurnRatePerMin: 40,
+    fuelBurnRatePerMin: 36,
   },
   {
     id: 'hydrogen',
@@ -519,6 +569,16 @@ export const ITEMS_LIST: ItemDef[] = [
     tone: 'teal',
     stackSize: 50,
   },
+  {
+    id: 'hydrogen_fuel_rod',
+    name: '氢燃料棒',
+    shortCode: 'HFR',
+    category: 'component',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 100,
+    fuelBurnRatePerMin: 3,
+  },
 
   // Chemicals
   {
@@ -565,6 +625,36 @@ export const ITEMS_LIST: ItemDef[] = [
     state: 'solid',
     tone: 'teal',
     stackSize: 100,
+  },
+  {
+    id: 'proliferator_mk1',
+    name: '增产剂 Mk.I',
+    shortCode: 'PR1',
+    category: 'chemical',
+    state: 'solid',
+    tone: 'orange',
+    stackSize: 200,
+    proliferatorTier: 1,
+  },
+  {
+    id: 'proliferator_mk2',
+    name: '增产剂 Mk.II',
+    shortCode: 'PR2',
+    category: 'chemical',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 200,
+    proliferatorTier: 2,
+  },
+  {
+    id: 'proliferator_mk3',
+    name: '增产剂 Mk.III',
+    shortCode: 'PR3',
+    category: 'chemical',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 200,
+    proliferatorTier: 3,
   },
 
   // Research & Endgame
@@ -708,6 +798,15 @@ export const ITEMS_LIST: ItemDef[] = [
     tone: 'teal',
     stackSize: 100,
   },
+  {
+    id: 'space_warper',
+    name: '空间翘曲器',
+    shortCode: 'WRP',
+    category: 'endgame',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 200,
+  },
 
   // V3 High-energy Mass-energy & Six-color Endgame (5)
   {
@@ -806,8 +905,10 @@ export const STARTER_MATERIALS: MaterialPool = {
 export const THERMAL_FUEL_IDS: ItemId[] = [
   'coal_ore',
   'energetic_graphite',
+  'crude_oil',
   'refined_oil',
   'hydrogen',
+  'hydrogen_fuel_rod',
 ];
 
 export const SOLID_ORE_IDS: ItemId[] = [
@@ -819,7 +920,100 @@ export const SOLID_ORE_IDS: ItemId[] = [
   'titanium_ore',
   'fire_ice',
   'kimberlite_ore',
+  'fractal_silicon',
+  'optical_grating_crystal',
+  'spiniform_stalagmite_crystal',
+  'unipolar_magnet',
 ];
+
+export const MINABLE_SOLID_VEIN_IDS: readonly ItemId[] = [
+  ...SOLID_ORE_IDS,
+  'organic_crystal',
+] as const;
+
+export const PUMPABLE_FLUID_VEIN_IDS: readonly ItemId[] = [
+  'water',
+  'sulfuric_acid',
+] as const;
+
+const MINABLE_SOLID_VEIN_SET = new Set<ItemId>(MINABLE_SOLID_VEIN_IDS);
+const PUMPABLE_FLUID_VEIN_SET = new Set<ItemId>(PUMPABLE_FLUID_VEIN_IDS);
+
+export function isMinableSolidVein(itemId: ItemId): boolean {
+  return MINABLE_SOLID_VEIN_SET.has(itemId);
+}
+
+export function isPumpableFluidVein(itemId: ItemId): boolean {
+  return PUMPABLE_FLUID_VEIN_SET.has(itemId);
+}
+
+export interface ProliferatorSpec {
+  tier: 1 | 2 | 3;
+  itemId: ItemId;
+  points: number;
+  baseCharges: number;
+  extraBonus: number;
+  speedBonus: number;
+  powerMultiplier: number;
+}
+
+export const PROLIFERATOR_SPECS: Record<1 | 2 | 3, ProliferatorSpec> = {
+  1: {
+    tier: 1,
+    itemId: 'proliferator_mk1',
+    points: 1,
+    baseCharges: 12,
+    extraBonus: 0.125,
+    speedBonus: 0.25,
+    powerMultiplier: 1.3,
+  },
+  2: {
+    tier: 2,
+    itemId: 'proliferator_mk2',
+    points: 2,
+    baseCharges: 24,
+    extraBonus: 0.2,
+    speedBonus: 0.5,
+    powerMultiplier: 1.7,
+  },
+  3: {
+    tier: 3,
+    itemId: 'proliferator_mk3',
+    points: 4,
+    baseCharges: 60,
+    extraBonus: 0.25,
+    speedBonus: 1.0,
+    powerMultiplier: 2.5,
+  },
+};
+
+export function getProliferatorTierForItem(
+  itemId?: ItemId | null,
+): 1 | 2 | 3 | null {
+  if (!itemId) return null;
+  return ITEMS_BY_ID[itemId]?.proliferatorTier ?? null;
+}
+
+export function sprayPointsToTier(avgPoints: number): ProliferatorTier {
+  if (!Number.isFinite(avgPoints)) return 0;
+  if (avgPoints >= 3.5) return 3;
+  if (avgPoints >= 1.75) return 2;
+  if (avgPoints >= 0.75) return 1;
+  return 0;
+}
+
+export function tierToSprayPoints(tier: ProliferatorTier): number {
+  switch (tier) {
+    case 3:
+      return 4;
+    case 2:
+      return 2;
+    case 1:
+      return 1;
+    default:
+      return 0;
+  }
+}
 
 export function isFluidItem(itemId: ItemId): boolean {
   return ITEMS_BY_ID[itemId]?.state === 'fluid';

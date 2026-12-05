@@ -19,6 +19,7 @@ import {
 } from '@/stores/useGraphStore';
 import { useRuntimeStore } from '@/stores/useRuntimeStore';
 import {
+  adjustLogisticsWarpers,
   demolishBoardWithRefund,
   demolishNodeWithRefund,
   enqueueResearchTech,
@@ -26,6 +27,9 @@ import {
   removeResearchQueueTech,
   reorderResearchQueueTech,
   sanitizeAndRecomputeBlueprint,
+  setBackpackItemQuota,
+  setNodeProliferatorMode,
+  setSplitterInputPriority,
   tryBatchRotateNodes,
   tryBatchUpgradeSelectedBelts,
   tryBatchUpgradeSelectedBuildings,
@@ -42,7 +46,19 @@ import {
   tryUpdateNodeConfig,
   tryUpgradeEdgeBeltTier,
   tryUpgradeNodeBuilding,
+  updateDysonSphereConfig,
 } from '@/services/factoryActions';
+import {
+  CURRENT_SCHEMA_VERSION,
+  SAVE_APP_ID,
+  migrateAndValidateEnvelope,
+} from '@/services/persistence/schema';
+import {
+  BLUE_GIANT_BOARD_ID,
+  LAVA_ACID_BOARD_ID,
+  STARTER_BOARD_ID,
+  createStarterPlanetWorkspace,
+} from '@/data/starterPlanet';
 
 vi.mock('@/components/ui', () => ({
   toast: {
@@ -1251,5 +1267,209 @@ describe('Security & Economy Fixes: Zero-Segment Belt, Tunnels, Vehicles, Bluepr
     // Delete both rotated nodes -> undo snapshot now affects no surviving nodes and must return false
     useGraphStore.getState().deleteNodesBatch([n1.id, n2.id]);
     expect(tryUndoGraphAction()).toBe(false);
+  });
+});
+
+describe('V5 Store Actions, Persistence Migration & Blueprint Sanitization', () => {
+  beforeEach(() => {
+    useAuthStore.setState({
+      visitorMode: {
+        active: false,
+        ownerUsername: null,
+        ownerCreatedAt: null,
+        snapshotUpdatedAt: null,
+        ownBackup: null,
+      },
+    });
+    useGraphStore.getState().resetStarterPlanet();
+    useRuntimeStore.getState().resetRuntime();
+    setRuntimeContext({
+      warehouse: { ...makeRichWarehouse(500), space_warper: 100 },
+      unlockedTechIds: TECH_TREE_LIST.filter((t) => !t.isInfinite).map((t) => t.id),
+    });
+  });
+
+  it('executes V5 node actions (proliferatorMode, splitterInputPriority, adjustLogisticsWarpers, backpackQuota, dysonConfig) and infinite tech enqueueing', () => {
+    const activeBoardId = useGraphStore.getState().activeBoardId;
+    const smelter = useGraphStore.getState().addBuildingNode('arc_smelter', { x: 200, y: 200 });
+    const splitter = useGraphStore.getState().addBuildingNode('splitter', { x: 400, y: 200 });
+    const ils = useGraphStore
+      .getState()
+      .addBuildingNode('interstellar_logistics_station', { x: 650, y: 200 });
+
+    // 1. setNodeProliferatorMode & setSplitterInputPriority
+    setNodeProliferatorMode(smelter.id, 'speedup');
+    setSplitterInputPriority(splitter.id, 'top_priority');
+    const nodes = useGraphStore.getState().graphs[activeBoardId].nodes;
+    expect(nodes.find((n) => n.id === smelter.id)?.data.proliferatorMode).toBe('speedup');
+    expect(nodes.find((n) => n.id === splitter.id)?.data.splitterInputPriority).toBe('top_priority');
+
+    // 2. adjustLogisticsWarpers loads and retrieves space_warper with optimistic updates
+    setRuntimeContext({
+      warehouse: { ...makeRichWarehouse(500), space_warper: 60 },
+      unlockedTechIds: TECH_TREE_LIST.filter((t) => !t.isInfinite).map((t) => t.id),
+      nodesById: {
+        [ils.id]: {
+          nodeId: ils.id,
+          status: 'RUN',
+          bufferRatio: 0,
+          loadRatio: 0,
+          throughputPerMin: 0,
+          powerKw: -1000,
+          inputBuffers: [],
+          outputBuffers: [],
+          warperCount: 0,
+          activeTick: 1,
+        },
+      },
+    });
+    expect(adjustLogisticsWarpers(ils.id, 40)).toBe(true);
+    expect(useRuntimeStore.getState().global.warehouse.space_warper).toBe(20);
+    expect(useRuntimeStore.getState().nodesById[ils.id]?.warperCount).toBe(40);
+    expect(adjustLogisticsWarpers(ils.id, 15)).toBe(true);
+    expect(useRuntimeStore.getState().global.warehouse.space_warper).toBe(45);
+    expect(useRuntimeStore.getState().nodesById[ils.id]?.warperCount).toBe(15);
+
+    // 3. setBackpackItemQuota updates runtime optimistically and clears on null
+    setBackpackItemQuota('iron_ingot', 120);
+    expect(useRuntimeStore.getState().global.backpackQuotas.iron_ingot).toBe(120);
+    setBackpackItemQuota('iron_ingot', null);
+    expect(useRuntimeStore.getState().global.backpackQuotas.iron_ingot).toBeUndefined();
+
+    // 4. updateDysonSphereConfig enforces deep_space_expedition lock on >1.0 luminosity, allows 2.4x once unlocked
+    const customLayers = useRuntimeStore.getState().global.dysonLayers.map((l) =>
+      l.layerIndex === 2 ? { ...l, enabled: true } : l,
+    );
+    setRuntimeContext({
+      warehouse: makeRichWarehouse(200),
+      unlockedTechIds: ['basic_industry'],
+    });
+    updateDysonSphereConfig(customLayers, 2.4);
+    expect(useRuntimeStore.getState().global.dysonLuminosityMultiplier).toBe(1);
+    expect(useRuntimeStore.getState().global.dysonLayers[1].enabled).toBe(true);
+
+    setRuntimeContext({
+      warehouse: makeRichWarehouse(200),
+      unlockedTechIds: TECH_TREE_LIST.filter((t) => !t.isInfinite).map((t) => t.id),
+    });
+    updateDysonSphereConfig(customLayers, 2.4);
+    expect(useRuntimeStore.getState().global.dysonLuminosityMultiplier).toBe(2.4);
+
+    // 5. Tier 10 infinite tech enqueueing & computeSaveSummary totalUniverseMatrixUploaded
+    useRuntimeStore.getState().applyOptimisticResearchQueue([]);
+    enqueueResearchTech('inf_vein_utilization', 'append');
+    expect(useRuntimeStore.getState().global.researchQueue).toEqual(['inf_vein_utilization']);
+
+    const summary = computeSaveSummary(
+      useGraphStore.getState().boards,
+      useGraphStore.getState().graphs,
+      {
+        ...useRuntimeStore.getState().global,
+        totalUniverseMatrixUploaded: 1234.8,
+      },
+    );
+    expect(summary.totalUniverseMatrixUploaded).toBe(1234);
+
+    // 6. Blueprint sanitization zeroes warperCount on ILS while preserving proliferatorMode / splitterInputPriority
+    const bpRes = sanitizeAndRecomputeBlueprint({
+      name: 'V5 Line',
+      code: 'V5L',
+      internalNodes: [
+        {
+          id: 'n1',
+          position: { x: 0, y: 0 },
+          data: {
+            buildingId: 'interstellar_logistics_station',
+            label: 'ILS',
+            enabled: true,
+            stackCount: 1,
+            warperCount: 150,
+          },
+        },
+        {
+          id: 'n2',
+          position: { x: 260, y: 0 },
+          data: {
+            buildingId: 'splitter',
+            label: 'SPL',
+            enabled: true,
+            stackCount: 1,
+            splitterInputPriority: 'bottom_priority',
+          },
+        },
+        {
+          id: 'n3',
+          position: { x: 520, y: 0 },
+          data: {
+            buildingId: 'arc_smelter',
+            label: 'SML',
+            enabled: true,
+            stackCount: 1,
+            recipeId: 'smelt_iron_ingot',
+            proliferatorMode: 'speedup',
+          },
+        },
+      ],
+      internalEdges: [],
+      inputPorts: [],
+      outputPorts: [],
+      buildCost: {},
+      totalBasePowerKw: 0,
+    });
+    expect(bpRes.ok).toBe(true);
+    if (bpRes.ok) {
+      expect(bpRes.spec.internalNodes[0].data.warperCount).toBe(0);
+      expect(bpRes.spec.internalNodes[1].data.splitterInputPriority).toBe('bottom_priority');
+      expect(bpRes.spec.internalNodes[2].data.proliferatorMode).toBe('speedup');
+    }
+  });
+
+  it('losslessly migrates legacy V4 solar-system saves to V5 (backfills starSystem, planet-5/6, dysonLayers, infiniteTechLevels, backpackQuotas)', () => {
+    const starter = createStarterPlanetWorkspace(2026);
+    const legacyV4Envelope = {
+      app: SAVE_APP_ID,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      createdAt: 1000,
+      updatedAt: 2000,
+      payload: {
+        boards: starter.boards.map(({ starSystem: _drop, ...rest }) => rest),
+        activeBoardId: STARTER_BOARD_ID,
+        graphs: starter.graphs,
+        engineState: {
+          tickCount: 5000,
+          simTimeSec: 83.3,
+          savedAtMs: 2000,
+          speed: 1,
+          materials: { iron_ingot: 200 },
+          unlockedTechIds: TECH_TREE_LIST.filter((t) => !t.isInfinite).map((t) => t.id),
+          activeTechId: null,
+          techProgress: {},
+          solarSails: 300,
+          dysonStructurePoints: 120,
+          dysonCellSails: 450,
+          nodeStates: {},
+        },
+      },
+    };
+
+    const parsed = migrateAndValidateEnvelope(legacyV4Envelope);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      const payload = parsed.envelope.payload;
+      expect(payload.boards.find((b) => b.id === STARTER_BOARD_ID)?.starSystem).toBe('home');
+      expect(payload.boards.find((b) => b.id === LAVA_ACID_BOARD_ID)?.starSystem).toBe('volcanic');
+      expect(payload.boards.find((b) => b.id === BLUE_GIANT_BOARD_ID)?.starSystem).toBe('blue_giant');
+      expect(payload.graphs[LAVA_ACID_BOARD_ID]).toBeDefined();
+      expect(payload.graphs[BLUE_GIANT_BOARD_ID]).toBeDefined();
+      expect(payload.engineState?.dysonLayers).toHaveLength(4);
+      expect(payload.engineState?.dysonLayers?.[0].structurePoints).toBe(120);
+      expect(payload.engineState?.dysonLayers?.[0].cellPoints).toBe(450);
+      expect(payload.engineState?.dysonLuminosityMultiplier).toBe(1);
+      expect(payload.engineState?.infiniteTechLevels).toEqual({});
+      expect(payload.engineState?.backpackQuotas).toEqual({});
+      expect(payload.engineState?.totalUniverseMatrixUploaded).toBe(0);
+      // Legacy researchQueue undefined preserved!
+      expect(payload.engineState?.researchQueue).toBeUndefined();
+    }
   });
 });

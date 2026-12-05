@@ -11,13 +11,33 @@ export type SemanticTone = 'teal' | 'blue' | 'orange' | 'red' | 'purple' | 'mute
 export type SimulationSpeed = 0 | 1 | 2 | 4;
 
 export type SplitterMode = 'even' | 'top_priority' | 'bottom_priority';
+export type SplitterInputPriority = 'balanced' | 'top_priority' | 'bottom_priority';
+export type ProliferatorTier = 0 | 1 | 2 | 3;
+export type ProliferatorMode = 'extra' | 'speedup';
 export type LabMode = 'craft' | 'research';
 export type NodeRotation = 0 | 90 | 180 | 270;
 export type TunnelRole = 'entry' | 'exit';
 export type LogisticsMode = 'supply' | 'demand' | 'storage';
 export type ExchangerMode = 'charge' | 'discharge' | 'standby';
 export type ReceiverMode = 'power' | 'photon';
-export type PlanetKind = 'terrestrial' | 'gas_giant';
+export type PlanetKind =
+  | 'terrestrial'
+  | 'desert'
+  | 'ice_giant_moon'
+  | 'gas_giant'
+  | 'lava_acid'
+  | 'blue_giant_moon';
+export type StarSystemId = 'home' | 'volcanic' | 'blue_giant';
+
+export interface DysonShellLayerConfig {
+  layerIndex: 1 | 2 | 3 | 4;
+  enabled: boolean;
+  orbitRadiusAu: number;
+  inclinationDeg: number;
+  targetStructurePoints: number;
+  structurePoints: number;
+  cellPoints: number;
+}
 
 export type PortKind =
   | 'vein'
@@ -91,10 +111,13 @@ export interface FactoryNodeData extends Record<string, unknown> {
   veinYieldRate?: number;
   /** For processors & matrix_lab (craft mode) */
   recipeId?: RecipeId;
+  /** Proliferator operating mode ('extra' = extra products, 'speedup' = production speedup) */
+  proliferatorMode?: ProliferatorMode;
   /** For matrix_lab */
   labMode?: LabMode;
   /** For splitter */
   splitterMode?: SplitterMode;
+  splitterInputPriority?: SplitterInputPriority;
   splitterFilterItem?: ItemId | null;
   /** For storage_mk1 / storage_mk2 */
   storageSyncMaterials?: boolean;
@@ -110,6 +133,8 @@ export interface FactoryNodeData extends Record<string, unknown> {
   droneCount?: number;
   /** Loaded interstellar logistics vessels (ILS, max 10) */
   vesselCount?: number;
+  /** Loaded space warpers for cross-star-system ILS voyages (max 200) */
+  warperCount?: number;
   /** Operating mode for energy_exchanger */
   exchangerMode?: ExchangerMode;
   /** Operating mode for ray_receiver ('power' | 'photon') */
@@ -143,10 +168,13 @@ export interface CanvasBoard {
   code: string;
   name: string;
   createdAt: number;
-  planetSlot?: 1 | 2 | 3 | 4;
+  planetSlot?: 1 | 2 | 3 | 4 | 5 | 6;
   planetKind?: PlanetKind;
   solarMultiplier?: number;
+  starSystem?: StarSystemId;
 }
+
+export type CanvasBoardMeta = CanvasBoard;
 
 export interface SaveSummary {
   powerGenMW: number;
@@ -161,6 +189,7 @@ export interface SaveSummary {
   purpleRate?: number;
   greenRate?: number;
   whiteRate?: number;
+  totalUniverseMatrixUploaded?: number;
   techUnlocked: number;
   nodeCount: number;
   boardCount: number;

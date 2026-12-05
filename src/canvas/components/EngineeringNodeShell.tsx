@@ -95,6 +95,8 @@ export function getBuildingSizeTier(buildingId: BuildingId): NodeSizeTier {
     case 'em_rail_ejector':
     case 'ray_receiver':
     case 'vertical_launching_silo':
+    case 'spray_coater':
+    case 'automatic_piler':
       return 'md';
     case 'landing_pod':
       return 'pod';
