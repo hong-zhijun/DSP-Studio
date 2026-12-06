@@ -1,4 +1,5 @@
 import {
+  Activity,
   AlertTriangle,
   ArrowDownCircle,
   ArrowDownUp,
@@ -8,6 +9,7 @@ import {
   BatteryCharging,
   Copy,
   Flame,
+  Gauge,
   LayoutGrid,
   Layers,
   Lock,
@@ -84,6 +86,10 @@ import {
   type SorterTier,
 } from '@/data/sorters';
 import {
+  ICE_GIANT_BOARD_ID,
+  getStarSystemForBoard,
+} from '@/data/starterPlanet';
+import {
   TECH_BY_ID,
   getInfiniteTechLevel,
   getMaxBeltTier,
@@ -93,6 +99,7 @@ import {
   getRequiredTechMatrices,
   getUnlockedBuildings,
   getUnlockedRecipes,
+  getVeinConsumptionRatio,
   isReceiverPhotonUnlocked,
 } from '@/data/techTree';
 import { cn } from '@/lib/cn';
@@ -123,17 +130,21 @@ import {
   useRuntimeStore,
 } from '@/stores';
 import type {
+  BoxLogisticsMode,
   EngineeringEdgeData,
   ExchangerMode,
   FactoryNodeData,
+  LogisticsMinLoadPercent,
   LogisticsMode,
   LogisticsSlotConfig,
+  MonitorCondition,
   NodeRotation,
   ProliferatorMode,
   ReceiverMode,
   SemanticTone,
   SplitterInputPriority,
   SplitterMode,
+  StarSystemId,
 } from '@/types';
 
 const SPLITTER_MODE_OPTIONS: AppSelectOption[] = [
@@ -217,6 +228,42 @@ const EXCHANGER_MODE_OPTIONS: Array<{
   { mode: 'standby', label: '待机', powerLabel: '0MW' },
   { mode: 'discharge', label: '放电', powerLabel: '+45MW' },
 ];
+
+const MONITOR_RATE_PRESETS = [60, 180, 360, 720, 1800, 3600, 7200] as const;
+
+const MONITOR_CONDITION_OPTIONS: Array<{
+  value: MonitorCondition;
+  label: string;
+  short: string;
+}> = [
+  { value: 'below', label: '低于目标告警', short: '< 低于' },
+  { value: 'above', label: '高于目标告警', short: '> 高于' },
+  { value: 'blocked', label: '堵线停滞告警', short: '堵线' },
+];
+
+const MINER_OVERCLOCK_PRESETS = [1.0, 1.5, 2.0, 2.5, 3.0] as const;
+
+const LOGISTICS_MIN_LOAD_PRESETS: readonly LogisticsMinLoadPercent[] = [
+  10, 25, 50, 100,
+];
+
+const BOX_LOGISTICS_MODE_OPTIONS: Array<{
+  mode: BoxLogisticsMode;
+  label: string;
+}> = [
+  { mode: 'none', label: '关闭' },
+  { mode: 'supply', label: '箱间供应' },
+  { mode: 'demand', label: '箱间需求' },
+];
+
+const STAR_SYSTEM_BADGE: Record<
+  StarSystemId,
+  { label: string; tone: SemanticTone }
+> = {
+  home: { label: 'HOME 1.0×', tone: 'teal' },
+  volcanic: { label: 'VOLC 1.35×', tone: 'orange' },
+  blue_giant: { label: 'BLUE 2.4×', tone: 'blue' },
+};
 
 const RESEARCH_MATRIX_PORTS: Array<{
   handleId: string;
@@ -312,7 +359,7 @@ function projectLayerRingPoint(
  * 1~4 enabled Dyson Shell tilted 3D orbital rings by orbitRadiusAu & inclinationDeg,
  * permanent shell node markers, plus outer orbiting orange solar sail particle rings.
  */
-function DysonSphereCanvas() {
+function DysonSphereCanvas({ starSystem }: { starSystem: StarSystemId }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -342,11 +389,14 @@ function DysonSphereCanvas() {
       }
 
       const palette = readCssCanvasPalette();
-      const sails = runtime.global.dysonSolarSails;
-      const structurePoints = runtime.global.dysonStructurePoints ?? 0;
-      const dysonLayers = runtime.global.dysonLayers ?? [];
+      const sysState = runtime.global.dysonBySystem?.[starSystem];
+      const sails = sysState?.solarSails ?? runtime.global.dysonSolarSails;
+      const structurePoints =
+        sysState?.structurePoints ?? runtime.global.dysonStructurePoints ?? 0;
+      const dysonLayers = sysState?.layers ?? runtime.global.dysonLayers ?? [];
       const enabledLayers = dysonLayers.filter((l) => l.enabled);
-      const isBlueGiant = (runtime.global.dysonLuminosityMultiplier ?? 1) > 1.01;
+      const isBlueGiant = starSystem === 'blue_giant';
+      const isVolcanic = starSystem === 'volcanic';
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, size, size);
@@ -366,16 +416,30 @@ function DysonSphereCanvas() {
       ctx.lineTo(cx, size - 5);
       ctx.stroke();
 
-      // Central Star Core: Blue Giant (--accent-blue cross starflare) vs G-type Yellow Dwarf
-      const starColor = isBlueGiant ? palette.blue : palette.teal;
-      const starSoft = isBlueGiant ? palette.blueSoft : palette.tealSoft;
+      // Central Star Core: Blue Giant vs Volcanic Hot Star vs G-type Yellow Dwarf
+      const starColor = isBlueGiant
+        ? palette.blue
+        : isVolcanic
+          ? palette.orange
+          : palette.teal;
+      const starSoft = isBlueGiant
+        ? palette.blueSoft
+        : isVolcanic
+          ? palette.orangeSoft
+          : palette.tealSoft;
       ctx.fillStyle = starSoft;
       ctx.beginPath();
-      ctx.arc(cx, cy, isBlueGiant ? starR * 1.45 : starR * 1.15, 0, Math.PI * 2);
+      ctx.arc(
+        cx,
+        cy,
+        isBlueGiant ? starR * 1.45 : isVolcanic ? starR * 1.3 : starR * 1.15,
+        0,
+        Math.PI * 2,
+      );
       ctx.fill();
 
       ctx.strokeStyle = starColor;
-      ctx.lineWidth = isBlueGiant ? 1.2 : 1;
+      ctx.lineWidth = isBlueGiant ? 1.2 : isVolcanic ? 1.1 : 1;
       ctx.beginPath();
       ctx.arc(cx, cy, starR, 0, Math.PI * 2);
       ctx.stroke();
@@ -387,11 +451,11 @@ function DysonSphereCanvas() {
         ctx.stroke();
       }
 
-      if (isBlueGiant) {
-        const flareLen = starR * 2.1;
-        const diagLen = starR * 1.1;
-        ctx.strokeStyle = palette.blue;
-        ctx.lineWidth = 1.5;
+      if (isBlueGiant || isVolcanic) {
+        const flareLen = isBlueGiant ? starR * 2.1 : starR * 1.6;
+        const diagLen = isBlueGiant ? starR * 1.1 : starR * 0.85;
+        ctx.strokeStyle = starColor;
+        ctx.lineWidth = isBlueGiant ? 1.5 : 1.15;
         ctx.beginPath();
         ctx.moveTo(cx - flareLen, cy);
         ctx.lineTo(cx + flareLen, cy);
@@ -502,7 +566,7 @@ function DysonSphereCanvas() {
 
     rafId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(rafId);
-  }, []);
+  }, [starSystem]);
 
   return (
     <canvas
@@ -1183,29 +1247,382 @@ function SelectedNodeInspector({
         </div>
       ) : null}
 
-      {/* Ore Vein Hand-Mining Action (all 12 solid ores + natural organic_crystal) */}
-      {data.buildingId === 'ore_vein' &&
-      data.veinResource &&
-      isMinableSolidVein(data.veinResource) ? (
-        <div className="space-y-1.5 rounded-[3px] border border-teal/40 bg-teal-soft p-2">
-          <div className="text-[12px] font-semibold text-teal">
-            矿脉手动采集
+      {/* Ore Vein Reserve / Oil Half-Life Telemetry + Hand-Mining Action */}
+      {data.buildingId === 'ore_vein' && data.veinResource ? (() => {
+        const resItem = ITEMS_BY_ID[data.veinResource];
+        const isSolid = isMinableSolidVein(data.veinResource);
+        const isOil = data.veinResource === 'crude_oil';
+        const veinUtilLevel = getInfiniteTechLevel(
+          infiniteTechLevels,
+          'inf_vein_utilization',
+        );
+        const consumptionPct = (
+          getVeinConsumptionRatio(infiniteTechLevels) * 100
+        ).toFixed(1);
+        const veinInitial = runtime?.veinInitial ?? data.veinReserve ?? 360_000;
+        const veinRemaining = runtime?.veinRemaining ?? veinInitial;
+        const reserveRatio =
+          veinInitial > 0 ? Math.max(0, Math.min(1, veinRemaining / veinInitial)) : 0;
+        const oilInitialYield = data.veinYieldRate ?? 60;
+        const oilEffectiveYield = runtime?.veinEffectiveYield ?? oilInitialYield;
+        const oilRatio =
+          oilInitialYield > 0
+            ? Math.max(0, Math.min(1, oilEffectiveYield / oilInitialYield))
+            : 1;
+
+        return (
+          <div className="space-y-2">
+            {isSolid ? (
+              <div className="space-y-1.5 rounded-[3px] border border-subtle bg-panel p-2 tabular-nums">
+                <div className="flex items-center justify-between gap-1 text-[11px] font-semibold">
+                  <span className="text-fg-primary">固体矿脉储量遥测</span>
+                  <StateTag
+                    tone={
+                      veinRemaining <= 0
+                        ? 'red'
+                        : reserveRatio < 0.15
+                          ? 'orange'
+                          : 'teal'
+                    }
+                    bordered
+                  >
+                    {veinRemaining <= 0
+                      ? 'DEPLETED'
+                      : `${Math.round(reserveRatio * 100)}%`}
+                  </StateTag>
+                </div>
+                <KvRow
+                  label="剩余 / 初始储量"
+                  value={`${Math.floor(veinRemaining).toLocaleString()} / ${Math.floor(veinInitial).toLocaleString()}`}
+                  tone={
+                    veinRemaining <= 0
+                      ? 'red'
+                      : reserveRatio < 0.15
+                        ? 'orange'
+                        : 'teal'
+                  }
+                />
+                <SegmentedBar
+                  value={reserveRatio}
+                  tone={
+                    veinRemaining <= 0
+                      ? 'red'
+                      : reserveRatio < 0.15
+                        ? 'orange'
+                        : 'teal'
+                  }
+                />
+                <KvRow
+                  label={`矿物利用单矿损耗 (Lv.${veinUtilLevel})`}
+                  value={`${consumptionPct}%`}
+                  tone={veinUtilLevel > 0 ? 'purple' : 'blue'}
+                />
+                <p className="text-[10px] leading-snug text-fg-muted">
+                  「矿物利用」每级减耗 6%（当前按 {consumptionPct}% 扣减储量），储量归零后接入矿机将报 STARVED 停机。
+                </p>
+              </div>
+            ) : null}
+
+            {isOil ? (
+              <div className="space-y-1.5 rounded-[3px] border border-amber/40 bg-panel p-2 tabular-nums">
+                <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-amber">
+                  <span>原油渗出点半衰遥测</span>
+                  <StateTag tone={oilEffectiveYield <= 6.05 ? 'orange' : 'teal'}>
+                    {oilEffectiveYield.toFixed(1)} /m
+                  </StateTag>
+                </div>
+                <KvRow
+                  label="当前有效涌出速率"
+                  value={`${oilEffectiveYield.toFixed(1)} /m (初始 ${oilInitialYield.toFixed(0)} /m)`}
+                  tone="orange"
+                />
+                <SegmentedBar
+                  value={oilRatio}
+                  tone={oilEffectiveYield <= 6.05 ? 'orange' : 'teal'}
+                />
+                <KvRow
+                  label="半衰保底速率"
+                  value="6.0 /m (永不枯竭)"
+                  tone="blue"
+                />
+                <p className="text-[10px] leading-snug text-fg-muted">
+                  每累计开采 25,000 单位原油产量减半，衰减至保底 6.0 /m 后永不断流。
+                </p>
+              </div>
+            ) : null}
+
+            {isSolid ? (
+              <div className="space-y-1.5 rounded-[3px] border border-teal/40 bg-teal-soft p-2">
+                <div className="text-[12px] font-semibold text-teal">
+                  矿脉手动采集
+                </div>
+                <p className="text-[11.5px] leading-relaxed text-fg-secondary">
+                  可直接手动采集天然 {resItem.name} 进入背包，用于背包内手搓或应急补料。
+                </p>
+                <AppButton
+                  size="sm"
+                  variant="primary"
+                  disabled={isVisitor || veinRemaining <= 0}
+                  onClick={() => handleMineSolidVein(data.veinResource!)}
+                  className="w-full"
+                >
+                  <Pickaxe className="h-3.5 w-3.5" />
+                  <span>
+                    {veinRemaining <= 0
+                      ? '矿脉已枯竭'
+                      : `手动采集 ${resItem.name} +5`}
+                  </span>
+                </AppButton>
+              </div>
+            ) : null}
           </div>
-          <p className="text-[11.5px] leading-relaxed text-fg-secondary">
-            可直接手动采集天然 {ITEMS_BY_ID[data.veinResource].name} 进入背包，用于背包内手搓或应急补料。
-          </p>
-          <AppButton
-            size="sm"
-            variant="primary"
-            disabled={isVisitor}
-            onClick={() => handleMineSolidVein(data.veinResource!)}
-            className="w-full"
+        );
+      })() : null}
+
+      {/* Magma Fissure Natural Geothermal Source Telemetry */}
+      {data.buildingId === 'magma_fissure' ? (() => {
+        const strength = data.geothermalStrength ?? 1.0;
+        const strengthPct = Math.round(strength * 100);
+        const geoPowerMw = (4.8 * strength).toFixed(2);
+        return (
+          <div className="space-y-1.5 rounded-[3px] border border-amber/50 bg-panel p-2 tabular-nums">
+            <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-amber">
+              <span className="inline-flex items-center gap-1">
+                <Flame className="h-3.5 w-3.5" />
+                <span>天然地热岩浆裂缝</span>
+              </span>
+              <StateTag tone="orange">{strengthPct}% 热流</StateTag>
+            </div>
+            <KvRow
+              label="地热热流强度"
+              value={`${strengthPct}% (${strength.toFixed(2)}×)`}
+              tone="orange"
+            />
+            <KvRow
+              label="单座地热电站发电潜力"
+              value={`+${geoPowerMw} MW`}
+              tone="teal"
+            />
+            <SegmentedBar
+              value={Math.min(1, strength / 1.5)}
+              tone="orange"
+            />
+            <p className="text-[10px] leading-snug text-fg-muted">
+              不可拆除天然地热源；使用 [GEO] 地热发电站左口免带直连即可免燃料持续并网供电。
+            </p>
+          </div>
+        );
+      })() : null}
+
+      {/* Traffic Monitor Configuration & Live Alarm */}
+      {data.buildingId === 'traffic_monitor' ? (() => {
+        const targetRate = Math.max(0, Math.round(data.monitorTargetRate ?? 60));
+        const condition: MonitorCondition = data.monitorCondition ?? 'below';
+        const isAlarm = Boolean(runtime?.monitorAlarm);
+        const liveRate = runtime?.throughputPerMin ?? 0;
+
+        return (
+          <div
+            className={cn(
+              'space-y-2 rounded-[3px] border bg-panel p-2 tabular-nums',
+              isAlarm ? 'border-danger/70' : 'border-teal/50',
+            )}
           >
-            <Pickaxe className="h-3.5 w-3.5" />
-            <span>手动采集 {ITEMS_BY_ID[data.veinResource].name} +5</span>
-          </AppButton>
-        </div>
-      ) : null}
+            <div className="flex items-center justify-between gap-1 text-[11px] font-semibold">
+              <span className="inline-flex items-center gap-1 text-fg-primary">
+                <Activity
+                  className={cn(
+                    'h-3.5 w-3.5',
+                    isAlarm ? 'text-danger' : 'text-teal',
+                  )}
+                />
+                <span>流速监测与告警</span>
+              </span>
+              <StateTag tone={isAlarm ? 'red' : 'teal'} bordered>
+                {isAlarm ? 'ALARM' : 'NORMAL'}
+              </StateTag>
+            </div>
+
+            <KvRow
+              label="实时在线流速"
+              value={`${liveRate.toFixed(1)} /m`}
+              tone={isAlarm ? 'red' : 'teal'}
+            />
+
+            <div className="space-y-1 border-t border-subtle pt-1.5">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-fg-secondary">目标流速阈值</span>
+                <NumberStepper
+                  value={targetRate}
+                  min={0}
+                  max={7200}
+                  step={60}
+                  prefix=""
+                  suffix="/m"
+                  disabled={isVisitor}
+                  onChange={(next) =>
+                    tryUpdateNodeConfig(nodeId, {
+                      monitorTargetRate: Math.max(0, Math.min(7200, Math.round(next))),
+                    })
+                  }
+                />
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                {MONITOR_RATE_PRESETS.map((rate) => (
+                  <AppButton
+                    key={rate}
+                    size="xs"
+                    active={targetRate === rate}
+                    disabled={isVisitor}
+                    onClick={() =>
+                      tryUpdateNodeConfig(nodeId, { monitorTargetRate: rate })
+                    }
+                    className="px-1 text-[10px] tabular-nums"
+                  >
+                    {rate}
+                  </AppButton>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1 border-t border-subtle pt-1.5">
+              <span className="text-[10.5px] text-fg-muted">告警触发条件</span>
+              <div className="grid grid-cols-3 gap-1">
+                {MONITOR_CONDITION_OPTIONS.map((opt) => (
+                  <AppButton
+                    key={opt.value}
+                    size="xs"
+                    active={condition === opt.value}
+                    disabled={isVisitor}
+                    title={opt.label}
+                    onClick={() =>
+                      tryUpdateNodeConfig(nodeId, { monitorCondition: opt.value })
+                    }
+                    className="px-1 text-[10px]"
+                  >
+                    {opt.short}
+                  </AppButton>
+                ))}
+              </div>
+              <p className="text-[9.5px] leading-snug text-fg-muted">
+                0 kW 零功耗透传集装层数与增产喷涂；触发告警时同步推送至顶栏与星图巡检告警徽章。
+              </p>
+            </div>
+          </div>
+        );
+      })() : null}
+
+      {/* Miner Mk.II Overclock & Direct Drone Supply Controls */}
+      {data.buildingId === 'miner_mk2' ? (() => {
+        const ratio = Math.max(
+          1,
+          Math.min(3, Number(data.minerOverclockRatio ?? 1) || 1),
+        );
+        const ratePct = Math.round(ratio * 100);
+        const powerMultiplier = ratio * ratio;
+        const powerPct = Math.round(powerMultiplier * 100);
+        const ratedPowerKw = -1200 * powerMultiplier;
+        const directSupply = data.minerDirectSupply !== false;
+        const localPoolEntries = Object.entries(runtime?.logisticsStorage ?? {}).filter(
+          ([, amt]) => typeof amt === 'number' && amt > 0.1,
+        ) as Array<[ItemId, number]>;
+
+        return (
+          <div className="space-y-2 rounded-[3px] border border-sky/45 bg-panel p-2 tabular-nums">
+            <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-sky">
+              <span className="inline-flex items-center gap-1">
+                <Gauge className="h-3.5 w-3.5" />
+                <span>大型采矿机超频与直供</span>
+              </span>
+              <StateTag tone={ratio > 2 ? 'orange' : ratio > 1 ? 'blue' : 'teal'}>
+                {ratePct}%
+              </StateTag>
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-fg-secondary">采集超频倍率</span>
+                <NumberStepper
+                  value={ratePct}
+                  min={100}
+                  max={300}
+                  step={25}
+                  prefix=""
+                  suffix="%"
+                  disabled={isVisitor}
+                  onChange={(next) =>
+                    tryUpdateNodeConfig(nodeId, {
+                      minerOverclockRatio: Math.max(
+                        1,
+                        Math.min(3, Math.round(next) / 100),
+                      ),
+                    })
+                  }
+                />
+              </div>
+              <div className="grid grid-cols-5 gap-1">
+                {MINER_OVERCLOCK_PRESETS.map((preset) => {
+                  const pPct = Math.round(preset * 100);
+                  return (
+                    <AppButton
+                      key={preset}
+                      size="xs"
+                      active={Math.abs(ratio - preset) < 0.01}
+                      disabled={isVisitor}
+                      onClick={() =>
+                        tryUpdateNodeConfig(nodeId, {
+                          minerOverclockRatio: preset,
+                        })
+                      }
+                      className="px-0.5 text-[10px] tabular-nums"
+                    >
+                      {pPct}%
+                    </AppButton>
+                  );
+                })}
+              </div>
+              <KvRow
+                label="超频速率 · 平方功耗"
+                value={`${ratePct}% 速率 · ${powerPct}% 功耗 (${formatPower(ratedPowerKw)})`}
+                tone={ratio > 2 ? 'orange' : 'blue'}
+              />
+            </div>
+
+            <div className="space-y-1.5 border-t border-subtle pt-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold text-fg-primary">
+                    同星系物流塔无人机直取
+                  </div>
+                  <div className="text-[9.5px] text-fg-muted">
+                    内置 500 上限本地原矿供应池，PLS/ILS 可直接派机取矿
+                  </div>
+                </div>
+                <AppSwitch
+                  checked={directSupply}
+                  disabled={isVisitor}
+                  onCheckedChange={(checked) =>
+                    tryUpdateNodeConfig(nodeId, { minerDirectSupply: checked })
+                  }
+                  label={directSupply ? 'ON' : 'OFF'}
+                />
+              </div>
+              {directSupply && localPoolEntries.length > 0 ? (
+                <div className="space-y-0.5">
+                  {localPoolEntries.map(([itemId, amt]) => (
+                    <KvRow
+                      key={itemId}
+                      label={`直供池 · ${ITEMS_BY_ID[itemId]?.name ?? itemId}`}
+                      value={`${Math.floor(amt)} / 500`}
+                      tone="teal"
+                    />
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        );
+      })() : null}
 
       {/* Matrix Lab Mode Switch (matrix_lab & matrix_lab_mk2) */}
       {isMatrixLab ? (
@@ -1667,6 +2084,85 @@ function SelectedNodeInspector({
                 </div>
               )
             ) : null}
+
+            <div className="flex items-center justify-between gap-2 border-t border-subtle pt-1.5">
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-fg-primary">
+                  自动回收背包超额配额物品
+                </div>
+                <div className="text-[9.5px] text-fg-muted">
+                  背包超出配额且匹配本仓物品时，配送机自动抽回入仓
+                </div>
+              </div>
+              <AppSwitch
+                checked={data.storageRecycleOverflow === true}
+                disabled={isVisitor}
+                onCheckedChange={(checked) =>
+                  tryUpdateNodeConfig(nodeId, { storageRecycleOverflow: checked })
+                }
+                label={data.storageRecycleOverflow ? 'REC' : 'OFF'}
+              />
+            </div>
+
+            <div className="space-y-1.5 border-t border-subtle pt-1.5">
+              <div className="flex items-center justify-between text-[10.5px]">
+                <span className="font-semibold text-fg-primary">
+                  同星球箱间配送角色
+                </span>
+                <StateTag
+                  tone={
+                    data.boxLogisticsMode === 'supply'
+                      ? 'teal'
+                      : data.boxLogisticsMode === 'demand'
+                        ? 'blue'
+                        : 'muted'
+                  }
+                >
+                  {data.boxLogisticsMode === 'supply'
+                    ? 'SUPPLY'
+                    : data.boxLogisticsMode === 'demand'
+                      ? 'DEMAND'
+                      : 'OFF'}
+                </StateTag>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {BOX_LOGISTICS_MODE_OPTIONS.map((opt) => (
+                  <AppButton
+                    key={opt.mode}
+                    size="xs"
+                    active={(data.boxLogisticsMode ?? 'none') === opt.mode}
+                    disabled={isVisitor}
+                    onClick={() =>
+                      tryUpdateNodeConfig(nodeId, { boxLogisticsMode: opt.mode })
+                    }
+                    className="px-1 text-[10px]"
+                  >
+                    {opt.label}
+                  </AppButton>
+                ))}
+              </div>
+              {(data.boxLogisticsMode ?? 'none') !== 'none' ? (
+                <div className="space-y-1">
+                  <AppSelect
+                    value={data.boxLogisticsItem ?? '__none__'}
+                    options={storageFilterOptions}
+                    disabled={isVisitor}
+                    onValueChange={(val) =>
+                      tryUpdateNodeConfig(nodeId, {
+                        boxLogisticsItem: val === '__none__' ? null : (val as ItemId),
+                      })
+                    }
+                    ariaLabel="箱间配送指定物品"
+                    className="h-7 text-[11px]"
+                  />
+                  <div className="text-[9.5px] leading-snug text-fg-muted tabular-nums">
+                    {currentBots > 0
+                      ? `同星球供需储物仓自动点对点飞运（当前运力 ${currentBots * 30}/m）`
+                      : '提示：需在供方或需方储物仓装填配送运输机方可起飞搬运（30/m·架）'}
+                  </div>
+                </div>
+              ) : null}
+            </div>
           </div>
 
           <div className="space-y-1.5">
@@ -1877,6 +2373,85 @@ function SelectedNodeInspector({
                 </div>
               )
             ) : null}
+
+            <div className="flex items-center justify-between gap-2 border-t border-subtle pt-1.5">
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-fg-primary">
+                  自动回收背包超额配额物品
+                </div>
+                <div className="text-[9.5px] text-fg-muted">
+                  背包超出配额且匹配本仓物品时，配送机自动抽回入仓
+                </div>
+              </div>
+              <AppSwitch
+                checked={data.storageRecycleOverflow === true}
+                disabled={isVisitor}
+                onCheckedChange={(checked) =>
+                  tryUpdateNodeConfig(nodeId, { storageRecycleOverflow: checked })
+                }
+                label={data.storageRecycleOverflow ? 'REC' : 'OFF'}
+              />
+            </div>
+
+            <div className="space-y-1.5 border-t border-subtle pt-1.5">
+              <div className="flex items-center justify-between text-[10.5px]">
+                <span className="font-semibold text-fg-primary">
+                  同星球箱间配送角色
+                </span>
+                <StateTag
+                  tone={
+                    data.boxLogisticsMode === 'supply'
+                      ? 'teal'
+                      : data.boxLogisticsMode === 'demand'
+                        ? 'blue'
+                        : 'muted'
+                  }
+                >
+                  {data.boxLogisticsMode === 'supply'
+                    ? 'SUPPLY'
+                    : data.boxLogisticsMode === 'demand'
+                      ? 'DEMAND'
+                      : 'OFF'}
+                </StateTag>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {BOX_LOGISTICS_MODE_OPTIONS.map((opt) => (
+                  <AppButton
+                    key={opt.mode}
+                    size="xs"
+                    active={(data.boxLogisticsMode ?? 'none') === opt.mode}
+                    disabled={isVisitor}
+                    onClick={() =>
+                      tryUpdateNodeConfig(nodeId, { boxLogisticsMode: opt.mode })
+                    }
+                    className="px-1 text-[10px]"
+                  >
+                    {opt.label}
+                  </AppButton>
+                ))}
+              </div>
+              {(data.boxLogisticsMode ?? 'none') !== 'none' ? (
+                <div className="space-y-1">
+                  <AppSelect
+                    value={data.boxLogisticsItem ?? '__none__'}
+                    options={storageFilterOptions}
+                    disabled={isVisitor}
+                    onValueChange={(val) =>
+                      tryUpdateNodeConfig(nodeId, {
+                        boxLogisticsItem: val === '__none__' ? null : (val as ItemId),
+                      })
+                    }
+                    ariaLabel="箱间配送指定物品"
+                    className="h-7 text-[11px]"
+                  />
+                  <div className="text-[9.5px] leading-snug text-fg-muted tabular-nums">
+                    {currentBots > 0
+                      ? `同星球供需储物仓自动点对点飞运（当前运力 ${currentBots * 30}/m）`
+                      : '提示：需在供方或需方储物仓装填配送运输机方可起飞搬运（30/m·架）'}
+                  </div>
+                </div>
+              ) : null}
+            </div>
           </div>
 
           <div className="space-y-1.5">
@@ -2338,6 +2913,58 @@ function SelectedNodeInspector({
                 </p>
               </div>
             ) : null}
+
+            {/* Dispatch Rules: Min Load Percent + ILS Orbital Collection */}
+            <div className="space-y-1.5 rounded-[2px] border border-subtle bg-header p-1.5 tabular-nums">
+              <div className="flex items-center justify-between text-[10.5px]">
+                <span className="font-semibold text-fg-primary">
+                  起飞最低装载量
+                </span>
+                <span className="font-bold text-teal">
+                  {data.minLoadPercent ?? 10}%
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                {LOGISTICS_MIN_LOAD_PRESETS.map((pct) => (
+                  <AppButton
+                    key={pct}
+                    size="xs"
+                    active={(data.minLoadPercent ?? 10) === pct}
+                    disabled={isVisitor}
+                    onClick={() =>
+                      tryUpdateNodeConfig(nodeId, { minLoadPercent: pct })
+                    }
+                    className="px-1 text-[10px]"
+                  >
+                    {pct}%
+                  </AppButton>
+                ))}
+              </div>
+              <p className="text-[9.5px] leading-snug text-fg-muted">
+                供方存量或需方缺口低于单趟运载量 × {data.minLoadPercent ?? 10}% 时暂缓派发载具。
+              </p>
+
+              {isIls ? (
+                <div className="flex items-center justify-between gap-2 border-t border-subtle pt-1.5">
+                  <div className="min-w-0">
+                    <div className="text-[10.5px] font-semibold text-fg-primary">
+                      前往气态/冰巨星轨道采集器取货
+                    </div>
+                    <div className="text-[9.5px] text-fg-muted">
+                      关闭后仅与其他星际物流塔互通，不向 [ORB] 派船
+                    </div>
+                  </div>
+                  <AppSwitch
+                    checked={data.collectFromOrbital !== false}
+                    disabled={isVisitor}
+                    onCheckedChange={(checked) =>
+                      tryUpdateNodeConfig(nodeId, { collectFromOrbital: checked })
+                    }
+                    label={data.collectFromOrbital !== false ? 'ON' : 'OFF'}
+                  />
+                </div>
+              ) : null}
+            </div>
           </div>
 
           {/* 2. Supply / Demand Slots */}
@@ -2536,52 +3163,171 @@ function SelectedNodeInspector({
       ) : null}
 
       {/* Energy Exchanger Mode Controls */}
-      {data.buildingId === 'energy_exchanger' ? (
-        <div className="space-y-1.5 border-t border-subtle pt-2">
-          <div className="flex items-center justify-between text-[11px]">
-            <span className="font-semibold text-fg-muted">能量枢纽工作模式</span>
-            <StateTag
-              tone={
-                data.exchangerMode === 'charge'
-                  ? 'blue'
-                  : data.exchangerMode === 'discharge'
-                    ? 'orange'
-                    : 'muted'
-              }
-            >
-              {data.exchangerMode === 'charge'
-                ? 'CHARGE'
-                : data.exchangerMode === 'discharge'
-                  ? 'DISCHARGE'
-                  : 'STANDBY'}
-            </StateTag>
-          </div>
-          <div className="grid grid-cols-3 gap-1">
-            {EXCHANGER_MODE_OPTIONS.map((opt) => (
-              <AppButton
-                key={opt.mode}
-                size="xs"
-                active={(data.exchangerMode ?? 'standby') === opt.mode}
-                disabled={isVisitor}
-                onClick={() =>
-                  tryUpdateNodeConfig(nodeId, { exchangerMode: opt.mode })
+      {data.buildingId === 'energy_exchanger' ? (() => {
+        const excSpray = runtime?.sprayLevel ?? 0;
+        const excSpec =
+          excSpray === 1 || excSpray === 2 || excSpray === 3
+            ? PROLIFERATOR_SPECS[excSpray]
+            : null;
+        const speedMult = excSpec ? 1 + excSpec.speedBonus : 1;
+        const maxMw = 45 * speedMult * data.stackCount;
+        const loadPct = ((runtime?.loadRatio ?? 0) * 100).toFixed(1);
+        return (
+          <div className="space-y-1.5 border-t border-subtle pt-2 tabular-nums">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-semibold text-fg-muted">能量枢纽工作模式</span>
+              <StateTag
+                tone={
+                  data.exchangerMode === 'charge'
+                    ? 'blue'
+                    : data.exchangerMode === 'discharge'
+                      ? 'orange'
+                      : 'muted'
                 }
-                className="h-auto flex-col gap-0 py-1 text-[10.5px] tabular-nums"
               >
-                <span className="font-bold">{opt.label}</span>
-                <span className="text-[9.5px] text-fg-muted">{opt.powerLabel}</span>
-              </AppButton>
-            ))}
+                {data.exchangerMode === 'charge'
+                  ? 'CHARGE'
+                  : data.exchangerMode === 'discharge'
+                    ? 'DISCHARGE'
+                    : 'STANDBY'}
+              </StateTag>
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {EXCHANGER_MODE_OPTIONS.map((opt) => (
+                <AppButton
+                  key={opt.mode}
+                  size="xs"
+                  active={(data.exchangerMode ?? 'standby') === opt.mode}
+                  disabled={isVisitor}
+                  onClick={() =>
+                    tryUpdateNodeConfig(nodeId, { exchangerMode: opt.mode })
+                  }
+                  className="h-auto flex-col gap-0 py-1 text-[10.5px] tabular-nums"
+                >
+                  <span className="font-bold">{opt.label}</span>
+                  <span className="text-[9.5px] text-fg-muted">{opt.powerLabel}</span>
+                </AppButton>
+              ))}
+            </div>
+            <div className="space-y-1 rounded-[3px] border border-subtle bg-panel p-2">
+              <KvRow
+                label="实时功率 / 节流负载"
+                value={`${formatPower(runtime?.powerKw ?? 0)} (${loadPct}%)`}
+                tone={
+                  data.exchangerMode === 'discharge'
+                    ? 'orange'
+                    : data.exchangerMode === 'charge'
+                      ? 'blue'
+                      : 'muted'
+                }
+              />
+              <KvRow
+                label="蓄电器喷涂功率上限"
+                value={
+                  excSpec
+                    ? `Mk.${PROLIFERATOR_ROMAN[excSpec.tier]} · ${maxMw.toFixed(1)} MW (${speedMult.toFixed(2)}×)`
+                    : `${maxMw.toFixed(1)} MW (未喷涂 1.00×)`
+                }
+                tone={excSpec ? 'teal' : 'muted'}
+              />
+              <SegmentedBar
+                value={runtime?.loadRatio ?? 0}
+                tone={
+                  data.exchangerMode === 'discharge'
+                    ? 'orange'
+                    : data.exchangerMode === 'charge'
+                      ? 'blue'
+                      : 'muted'
+                }
+              />
+              <p className="text-[10px] leading-snug text-fg-secondary">
+                {data.exchangerMode === 'charge'
+                  ? '充电模式：输入空蓄电器 → 输出满蓄电器（完整保留喷涂点数，Mk.III 达 -90 MW/台）。'
+                  : data.exchangerMode === 'discharge'
+                    ? '第 2 顺位优先放电省燃料：清洁电充足时待机 0 消耗满蓄电器，输出完整保留喷涂点数。'
+                    : '待机模式：停止电池充放与电网功率交换 (0 MW)。'}
+              </p>
+            </div>
           </div>
-          <p className="rounded-[2px] border border-subtle bg-panel px-2 py-1 text-[10.5px] leading-snug text-fg-secondary">
-            {data.exchangerMode === 'charge'
-              ? '充电模式：输入空蓄电器 (-45 MW，2s/颗) → 输出满蓄电器。'
-              : data.exchangerMode === 'discharge'
-                ? '放电模式：输入满蓄电器 (+45 MW，2s/颗) → 输出空蓄电器。'
-                : '待机模式：停止电池充放与电网功率交换 (0 MW)。'}
+        );
+      })() : null}
+
+      {/* Geothermal Power Plant Dedicated Telemetry */}
+      {data.buildingId === 'geothermal_power_plant' ? (
+        <div className="space-y-1 rounded-[3px] border border-amber/45 bg-panel p-2 tabular-nums">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-amber">
+            <span className="inline-flex items-center gap-1">
+              <Flame className="h-3.5 w-3.5" />
+              <span>地热发电站遥测</span>
+            </span>
+            <StateTag tone="teal">第 1 顺位清洁电</StateTag>
+          </div>
+          <KvRow
+            label="实时并网出力"
+            value={formatPower(runtime?.powerKw ?? 0)}
+            tone={(runtime?.powerKw ?? 0) > 1 ? 'teal' : 'orange'}
+          />
+          <KvRow
+            label="额定基准出力"
+            value={`+${(4.8 * data.stackCount).toFixed(2)} MW × 裂缝热流倍率 (×${data.stackCount})`}
+            tone="orange"
+          />
+          <p className="text-[10px] leading-snug text-fg-muted">
+            左口免带直连 [MAG] 岩浆裂缝即可免燃料全额常发电，优先覆盖电网负载并节省燃料电厂耗油。
           </p>
         </div>
       ) : null}
+
+      {/* Thermal Power Plant Dedicated Throttle & Proliferator Telemetry */}
+      {data.buildingId === 'thermal_power_plant' ? (() => {
+        const fuelSpray = runtime?.sprayLevel ?? 0;
+        const fuelSpec =
+          fuelSpray === 1 || fuelSpray === 2 || fuelSpray === 3
+            ? PROLIFERATOR_SPECS[fuelSpray]
+            : null;
+        const extraMult = fuelSpec ? 1 + fuelSpec.extraBonus : 1;
+        const maxMw = 2.16 * extraMult * data.stackCount;
+        const loadPct = ((runtime?.loadRatio ?? 0) * 100).toFixed(1);
+        return (
+          <div className="space-y-1.5 rounded-[3px] border border-amber/45 bg-panel p-2 tabular-nums">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-amber">
+              <span className="inline-flex items-center gap-1">
+                <Flame className="h-3.5 w-3.5" />
+                <span>火力发电厂节流遥测</span>
+              </span>
+              <StateTag tone={fuelSpec ? 'teal' : 'orange'}>
+                {fuelSpec ? `Mk.${PROLIFERATOR_ROMAN[fuelSpec.tier]}` : '1.00×'}
+              </StateTag>
+            </div>
+            <KvRow
+              label="实时并网出力"
+              value={formatPower(runtime?.powerKw ?? 0)}
+              tone={(runtime?.powerKw ?? 0) > 1 ? 'teal' : 'muted'}
+            />
+            <KvRow
+              label="按需节流负载率"
+              value={`${loadPct}% (上限 +${maxMw.toFixed(2)} MW)`}
+              tone={(runtime?.loadRatio ?? 0) > 0.9 ? 'orange' : 'blue'}
+            />
+            <SegmentedBar
+              value={runtime?.loadRatio ?? 0}
+              tone={(runtime?.loadRatio ?? 0) > 0.9 ? 'orange' : 'teal'}
+            />
+            <KvRow
+              label="燃料喷涂增产加成"
+              value={
+                fuelSpec
+                  ? `Mk.${PROLIFERATOR_ROMAN[fuelSpec.tier]} · +${(fuelSpec.extraBonus * 100).toFixed(1).replace(/\.0$/, '')}% (不增耗)`
+                  : '未喷涂（Mk.III 可升至 +2.70 MW/台）'
+              }
+              tone={fuelSpec ? 'teal' : 'muted'}
+            />
+            <p className="text-[10px] leading-snug text-fg-muted">
+              第 3 顺位按剩余缺口节流烧燃料（清洁电与能量枢纽优先供电，缺口为 0 时 0 耗燃料）。
+            </p>
+          </div>
+        );
+      })() : null}
 
       {/* Accumulator Node Dedicated Energy Telemetry */}
       {data.buildingId === 'accumulator_node' ? (
@@ -2632,35 +3378,58 @@ function SelectedNodeInspector({
       ) : null}
 
       {/* Orbital Collector Dedicated Telemetry */}
-      {data.buildingId === 'orbital_collector' ? (
-        <div className="space-y-1.5 rounded-[3px] border border-quantum/40 bg-panel p-2">
-          <div className="flex items-center justify-between text-[11px] font-semibold text-quantum">
-            <span>气巨赤道轨道采集 · 星际直供</span>
-            <StateTag tone="purple">0 kW</StateTag>
-          </div>
-          <KvRow label="额定采集速率" value="氢 120/m · 重氢 20/m" tone="teal" />
-          <div className="space-y-1 border-t border-subtle pt-1">
+      {data.buildingId === 'orbital_collector' ? (() => {
+        const isIceGiantBoard =
+          useGraphStore.getState().activeBoardId === ICE_GIANT_BOARD_ID ||
+          (runtime?.logisticsStorage?.fire_ice ?? 0) > 0;
+        const primaryItem: ItemId = isIceGiantBoard ? 'fire_ice' : 'hydrogen';
+        const secondaryItem: ItemId = isIceGiantBoard ? 'hydrogen' : 'deuterium';
+        return (
+          <div className="space-y-1.5 rounded-[3px] border border-quantum/40 bg-panel p-2">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-quantum">
+              <span>
+                {isIceGiantBoard
+                  ? '冰巨赤道轨道采集 · 星际直供'
+                  : '气巨赤道轨道采集 · 星际直供'}
+              </span>
+              <StateTag tone="purple">0 kW</StateTag>
+            </div>
             <KvRow
-              label="星际氢供应池"
-              value={`${Math.floor(runtime?.logisticsStorage?.hydrogen ?? 0)} / ${ORBITAL_POOL_CAP}`}
-              tone="blue"
+              label="额定采集速率"
+              value={
+                isIceGiantBoard
+                  ? '可燃冰 120/m · 氢 60/m'
+                  : '氢 120/m · 重氢 20/m'
+              }
+              tone="teal"
             />
-            <SegmentedBar
-              value={(runtime?.logisticsStorage?.hydrogen ?? 0) / ORBITAL_POOL_CAP}
-              tone="blue"
-            />
-            <KvRow
-              label="星际重氢供应池"
-              value={`${Math.floor(runtime?.logisticsStorage?.deuterium ?? 0)} / ${ORBITAL_POOL_CAP}`}
-              tone="purple"
-            />
-            <SegmentedBar
-              value={(runtime?.logisticsStorage?.deuterium ?? 0) / ORBITAL_POOL_CAP}
-              tone="purple"
-            />
+            <div className="space-y-1 border-t border-subtle pt-1">
+              <KvRow
+                label={`星际${ITEMS_BY_ID[primaryItem].name}供应池`}
+                value={`${Math.floor(runtime?.logisticsStorage?.[primaryItem] ?? 0)} / ${ORBITAL_POOL_CAP}`}
+                tone={isIceGiantBoard ? 'teal' : 'blue'}
+              />
+              <SegmentedBar
+                value={
+                  (runtime?.logisticsStorage?.[primaryItem] ?? 0) / ORBITAL_POOL_CAP
+                }
+                tone={isIceGiantBoard ? 'teal' : 'blue'}
+              />
+              <KvRow
+                label={`星际${ITEMS_BY_ID[secondaryItem].name}供应池`}
+                value={`${Math.floor(runtime?.logisticsStorage?.[secondaryItem] ?? 0)} / ${ORBITAL_POOL_CAP}`}
+                tone={isIceGiantBoard ? 'blue' : 'purple'}
+              />
+              <SegmentedBar
+                value={
+                  (runtime?.logisticsStorage?.[secondaryItem] ?? 0) / ORBITAL_POOL_CAP
+                }
+                tone={isIceGiantBoard ? 'blue' : 'purple'}
+              />
+            </div>
           </div>
-        </div>
-      ) : null}
+        );
+      })() : null}
 
       {/* Fractionator Dedicated Telemetry */}
       {data.buildingId === 'fractionator' ? (
@@ -2682,23 +3451,52 @@ function SelectedNodeInspector({
       ) : null}
 
       {/* Mini Fusion Plant Dedicated Telemetry */}
-      {data.buildingId === 'mini_fusion_plant' ? (
-        <div className="space-y-1 rounded-[3px] border border-subtle bg-panel p-2">
-          <div className="text-[11px] font-semibold text-sky">
-            微型聚变反应堆遥测
+      {data.buildingId === 'mini_fusion_plant' ? (() => {
+        const fuelSpray = runtime?.sprayLevel ?? 0;
+        const fuelSpec =
+          fuelSpray === 1 || fuelSpray === 2 || fuelSpray === 3
+            ? PROLIFERATOR_SPECS[fuelSpray]
+            : null;
+        const extraMult = fuelSpec ? 1 + fuelSpec.extraBonus : 1;
+        const maxMw = 15 * extraMult * data.stackCount;
+        const loadPct = ((runtime?.loadRatio ?? 0) * 100).toFixed(1);
+        return (
+          <div className="space-y-1.5 rounded-[3px] border border-subtle bg-panel p-2 tabular-nums">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-sky">
+              <span>微型聚变反应堆遥测</span>
+              <StateTag tone={fuelSpec ? 'teal' : 'blue'}>
+                {fuelSpec ? `Mk.${PROLIFERATOR_ROMAN[fuelSpec.tier]}` : '1.00×'}
+              </StateTag>
+            </div>
+            <KvRow
+              label="实时并网出力"
+              value={formatPower(runtime?.powerKw ?? 0)}
+              tone={(runtime?.powerKw ?? 0) > 1 ? 'teal' : 'orange'}
+            />
+            <KvRow
+              label="按需节流负载率"
+              value={`${loadPct}% (上限 +${maxMw.toFixed(2)} MW)`}
+              tone={(runtime?.loadRatio ?? 0) > 0.9 ? 'orange' : 'blue'}
+            />
+            <SegmentedBar
+              value={runtime?.loadRatio ?? 0}
+              tone={(runtime?.loadRatio ?? 0) > 0.9 ? 'orange' : 'teal'}
+            />
+            <KvRow
+              label="满载燃料 / 喷涂加成"
+              value={
+                fuelSpec
+                  ? `${(1 * data.stackCount).toFixed(1)}/m · 增产 +${(fuelSpec.extraBonus * 100).toFixed(1).replace(/\.0$/, '')}% (不增耗)`
+                  : `${(1 * data.stackCount).toFixed(1)}/m 氘核棒 (Mk.III 可升至 18.75 MW/台)`
+              }
+              tone={fuelSpec ? 'teal' : 'blue'}
+            />
+            <p className="text-[10px] leading-snug text-fg-muted">
+              第 3 顺位按电网剩余缺口节流省棒；清洁电与能量枢纽优先供电，空载 0 耗棒。
+            </p>
           </div>
-          <KvRow
-            label="实时并网出力"
-            value={formatPower(runtime?.powerKw ?? 0)}
-            tone={(runtime?.powerKw ?? 0) > 1 ? 'teal' : 'orange'}
-          />
-          <KvRow
-            label="燃料消耗上限"
-            value={`${(1 * data.stackCount).toFixed(1)} /m 氘核燃料棒 (×${data.stackCount})`}
-            tone="blue"
-          />
-        </div>
-      ) : null}
+        );
+      })() : null}
 
       {/* Ray Receiver Dual-Mode & Graviton Lens Catalyst Controls */}
       {data.buildingId === 'ray_receiver' ? (() => {
@@ -2707,6 +3505,15 @@ function SelectedNodeInspector({
         const lensAmount = lensBuf?.amount ?? 0;
         const lensCapacity = lensBuf?.capacity ?? 10;
         const hasLens = lensAmount > 0.0001;
+        const lensSpray = lensBuf?.sprayLevel ?? runtime?.sprayLevel ?? 0;
+        const lensSpec =
+          hasLens && (lensSpray === 1 || lensSpray === 2 || lensSpray === 3)
+            ? PROLIFERATOR_SPECS[lensSpray]
+            : null;
+        const lensMult = hasLens
+          ? 2 * (1 + (lensSpec?.speedBonus ?? 0))
+          : 1;
+        const loadPct = ((runtime?.loadRatio ?? 0) * 100).toFixed(1);
         return (
           <div className="space-y-2 border-t border-subtle pt-2">
             <div className="space-y-1.5">
@@ -2730,7 +3537,7 @@ function SelectedNodeInspector({
                     <Zap className="h-3 w-3 text-teal" />
                     <span>并网发电</span>
                   </span>
-                  <span className="text-[9.5px] text-fg-muted">+15 MW</span>
+                  <span className="text-[9.5px] text-fg-muted">+15~60 MW</span>
                 </AppButton>
                 <AppButton
                   size="xs"
@@ -2738,7 +3545,7 @@ function SelectedNodeInspector({
                   disabled={isVisitor || !photonUnlocked}
                   title={
                     photonUnlocked
-                      ? '切换为临界光子凝聚模式 (3 光子/m)'
+                      ? '切换为临界光子凝聚模式 (3~12 光子/m)'
                       : '需先研究 [T28] 引力矩阵与狄拉克逆变 解锁'
                   }
                   onClick={() =>
@@ -2754,7 +3561,7 @@ function SelectedNodeInspector({
                     )}
                     <span>光子生成</span>
                   </span>
-                  <span className="text-[9.5px] text-fg-muted">3 光子/m</span>
+                  <span className="text-[9.5px] text-fg-muted">3~12 光子/m</span>
                 </AppButton>
               </div>
               {!photonUnlocked ? (
@@ -2784,8 +3591,10 @@ function SelectedNodeInspector({
                   />
                   <span>[in-0] 引力透镜催化</span>
                 </span>
-                <StateTag tone={hasLens ? 'teal' : 'muted'}>
-                  {hasLens ? '透镜催化 2.0x' : '常规接收 1.0x'}
+                <StateTag tone={lensSpec ? 'orange' : hasLens ? 'teal' : 'muted'}>
+                  {hasLens
+                    ? `透镜 ${lensMult.toFixed(1)}×${lensSpec ? ` (Mk.${PROLIFERATOR_ROMAN[lensSpec.tier]})` : ''}`
+                    : '常规接收 1.0×'}
                 </StateTag>
               </div>
               <KvRow
@@ -2799,12 +3608,17 @@ function SelectedNodeInspector({
               />
               <p className="text-[10px] leading-snug text-fg-secondary">
                 {hasLens
-                  ? '透镜催化 2.0x (+30MW / 6光子/m，消耗 0.05/m 引力透镜)'
-                  : '常规接收 1.0x（可选输入引力透镜触发 2.0x 催化，无透镜不报缺料）'}
+                  ? `透镜催化 ${lensMult.toFixed(1)}× (+${(15 * lensMult).toFixed(1)} MW / ${(3 * lensMult).toFixed(1)} 光子/m·台，喷涂 Mk.III 最高 4.0×)`
+                  : '常规接收 1.0×（可选输入引力透镜触发 2.0× 催化，喷涂透镜最高 4.0×）'}
               </p>
             </div>
 
-            <div className="space-y-1 rounded-[3px] border border-subtle bg-panel p-2">
+            <div className="space-y-1 rounded-[3px] border border-subtle bg-panel p-2 tabular-nums">
+              <KvRow
+                label="实时接收负载率"
+                value={`${loadPct}%`}
+                tone="blue"
+              />
               {receiverMode === 'photon' ? (
                 <>
                   <KvRow
@@ -2814,11 +3628,7 @@ function SelectedNodeInspector({
                   />
                   <KvRow
                     label="轨道功率需求"
-                    value={
-                      hasLens
-                        ? `${(120 * data.stackCount).toFixed(2)} MW (2.0x · ×${data.stackCount})`
-                        : `${(60 * data.stackCount).toFixed(2)} MW (1.0x · ×${data.stackCount})`
-                    }
+                    value={`${(60 * lensMult * data.stackCount).toFixed(2)} MW (${lensMult.toFixed(1)}× · ×${data.stackCount})`}
                     tone="purple"
                   />
                 </>
@@ -2831,11 +3641,7 @@ function SelectedNodeInspector({
                   />
                   <KvRow
                     label={`发电上限 (${(rayTransmissionEfficiency * 100).toFixed(1)}%效)`}
-                    value={
-                      hasLens
-                        ? `+${(30 * data.stackCount).toFixed(2)} MW (2.0x · ×${data.stackCount})`
-                        : `+${(15 * data.stackCount).toFixed(2)} MW (1.0x · ×${data.stackCount})`
-                    }
+                    value={`+${(15 * lensMult * data.stackCount).toFixed(2)} MW (${lensMult.toFixed(1)}× · ×${data.stackCount})`}
                     tone="purple"
                   />
                 </>
@@ -2893,6 +3699,15 @@ function SelectedNodeInspector({
         const rodBuf = runtime?.inputBuffers.find((b) => b.handleId === 'in-0');
         const rodAmount = rodBuf?.amount ?? 0;
         const rodCapacity = rodBuf?.capacity ?? 10;
+        const rodSpray = rodBuf?.sprayLevel ?? runtime?.sprayLevel ?? 0;
+        const rodSpec =
+          rodSpray === 1 || rodSpray === 2 || rodSpray === 3
+            ? PROLIFERATOR_SPECS[rodSpray]
+            : null;
+        const speedMult = rodSpec ? 1 + rodSpec.speedBonus : 1;
+        const maxMw = 72 * speedMult * data.stackCount;
+        const maxBurnPerMin = 0.5 * speedMult * data.stackCount;
+        const loadPct = ((runtime?.loadRatio ?? 0) * 100).toFixed(1);
         return (
           <div className="space-y-1.5 rounded-[3px] border border-amber/50 bg-panel p-2 tabular-nums">
             <div className="flex items-center justify-between text-[11px] font-semibold text-amber">
@@ -2900,8 +3715,8 @@ function SelectedNodeInspector({
                 <Flame className="h-3.5 w-3.5 text-danger" />
                 <span>人造恒星湮灭反应堆</span>
               </span>
-              <StateTag tone="orange">
-                +{(72 * data.stackCount).toFixed(2)} MW
+              <StateTag tone={rodSpec ? 'teal' : 'orange'}>
+                +{maxMw.toFixed(1)} MW{rodSpec ? ` · Mk.${PROLIFERATOR_ROMAN[rodSpec.tier]}` : ''}
               </StateTag>
             </div>
             <KvRow
@@ -2910,8 +3725,17 @@ function SelectedNodeInspector({
               tone={(runtime?.powerKw ?? 0) > 1 ? 'teal' : 'orange'}
             />
             <KvRow
+              label="按需节流负载率"
+              value={`${loadPct}% (${speedMult.toFixed(2)}× 功率密度)`}
+              tone={(runtime?.loadRatio ?? 0) > 0.9 ? 'orange' : 'blue'}
+            />
+            <SegmentedBar
+              value={runtime?.loadRatio ?? 0}
+              tone={(runtime?.loadRatio ?? 0) > 0.9 ? 'orange' : 'teal'}
+            />
+            <KvRow
               label="满载燃料消耗"
-              value={`${(0.5 * data.stackCount).toFixed(1)} /min 反物质燃料棒 (×${data.stackCount})`}
+              value={`${maxBurnPerMin.toFixed(2)} /m 反物质棒 (×${data.stackCount})`}
               tone="red"
             />
             <div className="space-y-1 border-t border-subtle pt-1">
@@ -2936,6 +3760,9 @@ function SelectedNodeInspector({
                 tone={rodAmount > 0.1 ? 'red' : 'orange'}
               />
             </div>
+            <p className="text-[10px] leading-snug text-fg-muted">
+              第 3 顺位按剩余缺口节流省棒；喷涂燃料棒使最大功率与满载耗棒同乘 (1+speedBonus)，Mk.III 爆发 144 MW/台。
+            </p>
           </div>
         );
       })() : null}
@@ -3156,7 +3983,7 @@ function SelectedNodeInspector({
       ) : null}
 
       {/* Enable / Disable Switch */}
-      {data.buildingId !== 'ore_vein' ? (
+      {data.buildingId !== 'ore_vein' && data.buildingId !== 'magma_fissure' ? (
         <div className="flex items-center justify-between border-y border-subtle py-2">
           <span className="text-[11px] text-fg-secondary">设施使能状态</span>
           <AppSwitch
@@ -3628,11 +4455,20 @@ export function RightTelemetrySidebar() {
   const selectedNodeId = useGraphStore((s) => s.selectedNodeId);
   const selectedEdgeId = useGraphStore((s) => s.selectedEdgeId);
   const setSelectedNodeId = useGraphStore((s) => s.setSelectedNodeId);
+  const boards = useGraphStore((s) => s.boards);
   const activeBoardId = useGraphStore((s) => s.activeBoardId);
-  const activeBoard = useGraphStore((s) =>
-    s.boards.find((b) => b.id === s.activeBoardId),
+  const activeBoard = useMemo(
+    () => boards.find((b) => b.id === activeBoardId),
+    [boards, activeBoardId],
   );
   const activeGraph = useGraphStore((s) => s.graphs[s.activeBoardId]);
+
+  const currentStarSystem = useMemo(
+    () => getStarSystemForBoard(activeBoardId, boards),
+    [activeBoardId, boards],
+  );
+  const currentDyson = global.dysonBySystem?.[currentStarSystem];
+  const starBadge = STAR_SYSTEM_BADGE[currentStarSystem];
 
   const selectedNode = selectedNodeId
     ? activeGraph?.nodes.find((n) => n.id === selectedNodeId)
@@ -3654,12 +4490,24 @@ export function RightTelemetrySidebar() {
   const satPct = Math.round(global.powerSatisfaction * 100);
   const boardPower = global.boardsPower?.[activeBoardId];
   const solarPct = Math.round((activeBoard?.solarMultiplier ?? 1) * 100);
-  const dysonStructurePoints = Math.floor(global.dysonStructurePoints ?? 0);
-  const dysonCellSails = Math.floor(global.dysonCellSails ?? 0);
-  const dysonSolarSails = Math.floor(global.dysonSolarSails ?? 0);
-  const dysonAbsorbRate = global.dysonAbsorbRatePerMin ?? 15;
-  const dysonLuminosity = global.dysonLuminosityMultiplier ?? 1;
-  const enabledDysonLayers = (global.dysonLayers ?? []).filter((l) => l.enabled).length;
+  const dysonStructurePoints = Math.floor(
+    currentDyson?.structurePoints ?? global.dysonStructurePoints ?? 0,
+  );
+  const dysonCellSails = Math.floor(
+    currentDyson?.cellSails ?? global.dysonCellSails ?? 0,
+  );
+  const dysonSolarSails = Math.floor(
+    currentDyson?.solarSails ?? global.dysonSolarSails ?? 0,
+  );
+  const dysonAbsorbRate =
+    currentDyson?.absorbRatePerMin ?? global.dysonAbsorbRatePerMin ?? 7.5;
+  const dysonLuminosity =
+    currentDyson?.luminosityMultiplier ?? global.dysonLuminosityMultiplier ?? 1;
+  const dysonOrbitPowerKw =
+    currentDyson?.orbitPowerKw ?? global.dysonOrbitPowerKw ?? 0;
+  const enabledDysonLayers = (
+    currentDyson?.layers ?? global.dysonLayers ?? []
+  ).filter((l) => l.enabled).length;
 
   return (
     <>
@@ -3678,30 +4526,12 @@ export function RightTelemetrySidebar() {
               <Orbit className="h-2.5 w-2.5 text-quantum" />
               <span>[轨道规划]</span>
             </AppButton>
-            <StateTag
-              tone={
-                dysonStructurePoints > 0
-                  ? 'purple'
-                  : dysonSolarSails > 0
-                    ? 'orange'
-                    : workerConnected
-                      ? 'teal'
-                      : 'red'
-              }
-            >
-              {dysonStructurePoints > 0
-                ? `${enabledDysonLayers}L`
-                : dysonSolarSails > 0
-                  ? 'SWARM'
-                  : workerConnected
-                    ? 'ONLINE'
-                    : 'INIT'}
-            </StateTag>
+            <StateTag tone={starBadge.tone}>{starBadge.label}</StateTag>
           </div>
         }
       >
         <div className="flex items-center gap-2.5">
-          <DysonSphereCanvas />
+          <DysonSphereCanvas starSystem={currentStarSystem} />
           <div className="min-w-0 flex-1 space-y-1">
             <KvRow
               label="永久结构/壳帆"
@@ -3719,14 +4549,14 @@ export function RightTelemetrySidebar() {
               tone="orange"
             />
             <KvRow
-              label="恒星光度"
-              value={`×${dysonLuminosity.toFixed(2)}`}
-              tone={dysonLuminosity > 1.01 ? 'blue' : 'teal'}
+              label="壳层 / 光度"
+              value={`${enabledDysonLayers}L · ×${dysonLuminosity.toFixed(2)}`}
+              tone={starBadge.tone}
             />
             <KvRow
-              label="戴森总功率"
-              value={`${(global.dysonOrbitPowerKw / 1000).toFixed(2)} MW`}
-              tone="teal"
+              label="本系戴森功率"
+              value={`${(dysonOrbitPowerKw / 1000).toFixed(2)} MW`}
+              tone={workerConnected ? 'teal' : 'red'}
             />
             <KvRow
               label="射线并网功率"
@@ -3919,6 +4749,7 @@ export function RightTelemetrySidebar() {
     <DysonSphereDialog
       open={dysonDialogOpen}
       onOpenChange={setDysonDialogOpen}
+      initialStarSystem={currentStarSystem}
     />
     </>
   );

@@ -23,6 +23,7 @@ import {
 } from '@/components/ui';
 import {
   BACKPACK_SLOT_LIMIT,
+  ITEMS_BY_ID,
   ITEMS_LIST,
   SOLID_ORE_IDS,
   STARTER_MATERIALS,
@@ -34,7 +35,12 @@ import {
   type ItemDef,
   type ItemId,
 } from '@/data/items';
-import { RECIPES_LIST, getHandCraftRecipeForItem } from '@/data/recipes';
+import {
+  RECIPES_BY_ID,
+  RECIPES_LIST,
+  getHandCraftRecipeForItem,
+  planRecursiveHandCraft,
+} from '@/data/recipes';
 import { getUnlockedRecipes } from '@/data/techTree';
 import { cn } from '@/lib/cn';
 import {
@@ -443,13 +449,60 @@ export function WarehouseDialog({
                 const handRecipe = getHandCraftRecipeForItem(item.id);
                 const canHandCraftNow =
                   Boolean(handRecipe) && unlockedRecipes.has(handRecipe!.id);
-                const maxCraftable =
+                const plan1 =
                   canHandCraftNow && handRecipe
-                    ? handRecipe.inputs.reduce((minC, slot) => {
-                        const have = Math.floor(warehouse[slot.itemId] ?? 0);
-                        return Math.min(minC, Math.floor(have / slot.amount));
-                      }, Infinity)
-                    : 0;
+                    ? planRecursiveHandCraft(
+                        handRecipe.id,
+                        1,
+                        warehouse,
+                        unlockedRecipes,
+                      )
+                    : null;
+                const plan5 =
+                  canHandCraftNow && handRecipe
+                    ? planRecursiveHandCraft(
+                        handRecipe.id,
+                        5,
+                        warehouse,
+                        unlockedRecipes,
+                      )
+                    : null;
+                const plan10 =
+                  canHandCraftNow && handRecipe
+                    ? planRecursiveHandCraft(
+                        handRecipe.id,
+                        10,
+                        warehouse,
+                        unlockedRecipes,
+                      )
+                    : null;
+                const planByCount = { 1: plan1, 5: plan5, 10: plan10 } as const;
+                const prereqPreview =
+                  plan1?.ok && plan1.expandedSubRecipes
+                    ? plan1.steps
+                        .slice(0, -1)
+                        .map((s) => {
+                          const r = RECIPES_BY_ID[s.recipeId];
+                          const outId = r?.outputs[0]?.itemId;
+                          const name = outId
+                            ? (ITEMS_BY_ID[outId]?.name ?? r.name)
+                            : s.recipeId;
+                          const outQty = (r?.outputs[0]?.amount ?? 1) * s.count;
+                          return `${name}×${outQty}`;
+                        })
+                        .join(' → ')
+                    : '';
+                const missingLeafPreview =
+                  plan1 && !plan1.ok && plan1.reason === 'missing_materials'
+                    ? Object.entries(plan1.missing)
+                        .filter(([, amt]) => typeof amt === 'number' && amt > 0)
+                        .slice(0, 3)
+                        .map(
+                          ([mId, amt]) =>
+                            `${ITEMS_BY_ID[mId as ItemId]?.name ?? mId}×${amt}`,
+                        )
+                        .join('、')
+                    : '';
                 const canHandMineNow = unlockedSolidVeins.has(item.id);
 
                 const quotaLabel =
@@ -482,17 +535,25 @@ export function WarehouseDialog({
                       id: `${item.id}-craft-sub`,
                       label: '手搓合成',
                       icon: <Hammer className="h-3.5 w-3.5 text-teal" />,
-                      shortcut: `可造 ${maxCraftable}`,
-                      items: [1, 5, 10].map((cnt) => ({
-                        id: `${item.id}-craft-${cnt}`,
-                        label: `手搓 ×${cnt}`,
-                        disabled: maxCraftable < cnt,
-                        onSelect: () => {
-                          if (enqueueManualCraft(handRecipe.id, cnt)) {
-                            onOpenCraftQueue();
-                          }
-                        },
-                      })),
+                      shortcut: plan1?.ok
+                        ? plan1.expandedSubRecipes
+                          ? '连带前置'
+                          : '直接可造'
+                        : '缺底层料',
+                      items: ([1, 5, 10] as const).map((cnt) => {
+                        const p = planByCount[cnt];
+                        return {
+                          id: `${item.id}-craft-${cnt}`,
+                          label: `手搓 ×${cnt}`,
+                          shortcut: p?.ok && p.expandedSubRecipes ? '含前置' : undefined,
+                          disabled: !p?.ok,
+                          onSelect: () => {
+                            if (enqueueManualCraft(handRecipe.id, cnt)) {
+                              onOpenCraftQueue();
+                            }
+                          },
+                        };
+                      }),
                     });
                   }
 
@@ -600,6 +661,15 @@ export function WarehouseDialog({
                         </span>
                       ) : null}
                     </div>
+                    {prereqPreview ? (
+                      <div className="text-[10px] text-sky">
+                        自动展开前置：{prereqPreview}
+                      </div>
+                    ) : missingLeafPreview ? (
+                      <div className="text-[10px] text-amber">
+                        手搓缺底层料：{missingLeafPreview}
+                      </div>
+                    ) : null}
                     <div className="border-t border-subtle pt-1 text-[10px] text-fg-muted">
                       左键详情 · 右键更多操作
                     </div>

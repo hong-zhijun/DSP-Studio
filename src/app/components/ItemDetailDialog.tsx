@@ -41,9 +41,11 @@ import {
   type ItemId,
 } from '@/data/items';
 import {
+  RECIPES_BY_ID,
   RECIPES_LIST,
   getHandCraftDurationSec,
   getHandCraftRecipeForItem,
+  planRecursiveHandCraft,
   type RecipeFacility,
 } from '@/data/recipes';
 import {
@@ -247,12 +249,34 @@ export function ItemDetailDialog({
       ? getRequiredTechForRecipe(handRecipe.id)
       : undefined;
   const handDurationSec = handRecipe ? getHandCraftDurationSec(handRecipe) : 0;
-  const maxCraftable = handRecipe
-    ? handRecipe.inputs.reduce((minC, slot) => {
-        const have = Math.floor(warehouse[slot.itemId] ?? 0);
-        return Math.min(minC, Math.floor(have / slot.amount));
-      }, Infinity)
-    : 0;
+  const craftPlan1 =
+    handRecipe && handRecipeUnlocked
+      ? planRecursiveHandCraft(handRecipe.id, 1, warehouse, unlockedRecipes)
+      : null;
+  const craftPlan5 =
+    handRecipe && handRecipeUnlocked
+      ? planRecursiveHandCraft(handRecipe.id, 5, warehouse, unlockedRecipes)
+      : null;
+  const craftPlan10 =
+    handRecipe && handRecipeUnlocked
+      ? planRecursiveHandCraft(handRecipe.id, 10, warehouse, unlockedRecipes)
+      : null;
+  const prereqSteps1 =
+    craftPlan1?.ok && craftPlan1.expandedSubRecipes
+      ? craftPlan1.steps.slice(0, -1)
+      : [];
+  const leafInputEntries1 =
+    craftPlan1?.ok && craftPlan1.expandedSubRecipes
+      ? (Object.entries(craftPlan1.leafInputs).filter(
+          ([, amt]) => typeof amt === 'number' && amt > 0,
+        ) as Array<[ItemId, number]>)
+      : [];
+  const missingLeafEntries1 =
+    craftPlan1 && !craftPlan1.ok && craftPlan1.reason === 'missing_materials'
+      ? (Object.entries(craftPlan1.missing).filter(
+          ([, amt]) => typeof amt === 'number' && amt > 0,
+        ) as Array<[ItemId, number]>)
+      : [];
 
   const queuedTotal = craftQueue.reduce(
     (sum, j) => sum + Math.max(0, j.totalCount - j.completedCount),
@@ -425,7 +449,15 @@ export function ItemDetailDialog({
     specialSources.push({
       key: 'orb_h2',
       buildingId: 'orbital_collector',
-      title: '轨道采集器 · [04] 气态巨星',
+      title: '轨道采集器 · [04] 气态巨星 / [07] 冰巨星',
+      detail: `${Math.round(120 * miningBonus)} / ${Math.round(60 * miningBonus)}/m`,
+    });
+  }
+  if (item.id === 'fire_ice') {
+    specialSources.push({
+      key: 'orb_ice',
+      buildingId: 'orbital_collector',
+      title: '轨道采集器 · [07] 环带冰巨星',
       detail: `${Math.round(120 * miningBonus)}/m`,
     });
   }
@@ -434,7 +466,7 @@ export function ItemDetailDialog({
       key: 'exc',
       buildingId: 'energy_exchanger',
       title: '能量枢纽 · 充电模式',
-      detail: '30/m (-45 MW)',
+      detail: '30/m (-45~-90 MW)',
     });
   }
   if (item.id === 'critical_photon') {
@@ -442,7 +474,7 @@ export function ItemDetailDialog({
       key: 'ray',
       buildingId: 'ray_receiver',
       title: '射线接收站 · 光子模式',
-      detail: '3/m (透镜催化 6/m)',
+      detail: '3/m (透镜 6/m · 喷涂透镜最高 12/m)',
     });
   }
 
@@ -559,12 +591,12 @@ export function ItemDetailDialog({
         ) : item.id === 'deuteron_fuel_rod' ? (
           <div className="flex items-center gap-1.5 rounded-[3px] border border-sky/40 bg-sky-soft px-2.5 py-1.5 text-[11.5px] text-sky tabular-nums">
             <Zap className="h-3.5 w-3.5 shrink-0" />
-            <span>微型聚变站燃料：1.0/m → +15.00 MW</span>
+            <span>微型聚变站燃料：1.0/m → +15.00 MW（增产最高 +25% 达 18.75 MW 不增耗）</span>
           </div>
         ) : item.id === 'antimatter_fuel_rod' ? (
           <div className="flex items-center gap-1.5 rounded-[3px] border border-danger/40 bg-danger-soft px-2.5 py-1.5 text-[11.5px] text-danger tabular-nums">
             <Zap className="h-3.5 w-3.5 shrink-0" />
-            <span>人造恒星燃料：0.5/m → +72.00 MW</span>
+            <span>人造恒星燃料：0.5/m → +72.00 MW（Mk.III 喷涂功率翻倍达 +144.0 MW）</span>
           </div>
         ) : null}
 
@@ -594,22 +626,22 @@ export function ItemDetailDialog({
                     <div className="flex items-center gap-1">
                       <AppButton
                         size="xs"
-                        variant={maxCraftable >= 1 ? 'primary' : 'default'}
-                        disabled={isVisitor || maxCraftable < 1}
+                        variant={craftPlan1?.ok ? 'primary' : 'default'}
+                        disabled={isVisitor || !craftPlan1?.ok}
                         onClick={() => handleCraft(1)}
                       >
                         ×1
                       </AppButton>
                       <AppButton
                         size="xs"
-                        disabled={isVisitor || maxCraftable < 5}
+                        disabled={isVisitor || !craftPlan5?.ok}
                         onClick={() => handleCraft(5)}
                       >
                         ×5
                       </AppButton>
                       <AppButton
                         size="xs"
-                        disabled={isVisitor || maxCraftable < 10}
+                        disabled={isVisitor || !craftPlan10?.ok}
                         onClick={() => handleCraft(10)}
                       >
                         ×10
@@ -628,6 +660,7 @@ export function ItemDetailDialog({
                     const inp = ITEMS_BY_ID[slot.itemId];
                     const have = Math.floor(warehouse[slot.itemId] ?? 0);
                     const ok = have >= slot.amount;
+                    const coveredByRecursion = !ok && Boolean(craftPlan1?.ok);
                     return (
                       <span
                         key={slot.itemId}
@@ -643,7 +676,9 @@ export function ItemDetailDialog({
                             'inline-flex cursor-pointer items-center gap-1 rounded-[2px] border px-1.5 py-0.5 transition-colors hover:border-teal',
                             ok
                               ? 'border-subtle bg-panel text-fg-primary'
-                              : 'border-amber/60 bg-amber-soft text-amber',
+                              : coveredByRecursion
+                                ? 'border-sky/60 bg-sky-soft text-sky'
+                                : 'border-amber/60 bg-amber-soft text-amber',
                           )}
                         >
                           <GameIcon
@@ -684,6 +719,62 @@ export function ItemDetailDialog({
                     );
                   })}
                 </div>
+
+                {/* Recursive Prerequisite Expansion Preview or Missing Leaf Breakdown */}
+                {handRecipeUnlocked && craftPlan1?.ok && craftPlan1.expandedSubRecipes ? (
+                  <div className="space-y-1.5 rounded-[3px] border border-sky/45 bg-sky-soft/35 px-2 py-1.5 text-[10.5px] tabular-nums">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StateTag tone="blue">AUTO-PRE</StateTag>
+                      <span className="font-semibold text-sky">
+                        自动展开前置：
+                      </span>
+                      <span className="text-fg-primary">
+                        {prereqSteps1
+                          .map((step) => {
+                            const r = RECIPES_BY_ID[step.recipeId];
+                            const outSlot = r?.outputs[0];
+                            const outName = outSlot
+                              ? (ITEMS_BY_ID[outSlot.itemId]?.name ?? r.name)
+                              : step.recipeId;
+                            const outQty = (outSlot?.amount ?? 1) * step.count;
+                            return `${outName}×${outQty}`;
+                          })
+                          .join(' → ')}
+                      </span>
+                    </div>
+                    {leafInputEntries1.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1 text-[10px] text-fg-secondary">
+                        <span className="font-semibold text-fg-muted">
+                          叶节点扣料 (×1)：
+                        </span>
+                        {leafInputEntries1.map(([leafId, amt]) => (
+                          <span
+                            key={leafId}
+                            className="inline-flex items-center gap-0.5 rounded-[2px] border border-subtle bg-panel px-1 py-[1px] text-fg-primary"
+                          >
+                            <span>{ITEMS_BY_ID[leafId]?.name ?? leafId}</span>
+                            <span className="font-bold text-teal">×{amt}</span>
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : handRecipeUnlocked && missingLeafEntries1.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1 rounded-[3px] border border-amber/50 bg-amber-soft/35 px-2 py-1.5 text-[10.5px] text-amber tabular-nums">
+                    <span className="font-semibold">缺少底层原料 (×1)：</span>
+                    {missingLeafEntries1.map(([missId, amt]) => (
+                      <button
+                        key={missId}
+                        type="button"
+                        onClick={() => navigateToItem(missId)}
+                        className="inline-flex cursor-pointer items-center gap-0.5 rounded-[2px] border border-amber/50 bg-panel px-1 py-[1px] text-amber hover:border-teal hover:text-teal"
+                      >
+                        <span>{ITEMS_BY_ID[missId]?.name ?? missId}</span>
+                        <span className="font-bold">×{amt}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             ) : null}
 
