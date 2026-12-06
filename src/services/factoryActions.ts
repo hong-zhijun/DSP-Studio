@@ -4507,7 +4507,7 @@ export function updateDysonSphereConfig(
     runtime.global.unlockedTechIds.includes('deep_space_expedition') ||
     graphState.boards.some((b) => b.id === BLUE_GIANT_BOARD_ID);
   const hasVolcanic =
-    runtime.global.unlockedTechIds.includes('lava_planet_expedition') ||
+    runtime.global.unlockedTechIds.includes('space_warper_systems') ||
     graphState.boards.some((b) => b.id === 'planet-5');
 
   let clampedLum: number | undefined;
