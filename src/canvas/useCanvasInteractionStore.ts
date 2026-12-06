@@ -1,8 +1,26 @@
+import type { Position } from '@xyflow/react';
 import { create } from 'zustand';
 import type { BeltWaypoint } from '@/types';
 import type { BendFirstAxis } from './beltGeometry';
 
 export type ManualBeltLayer = 'ground' | 'underground';
+
+export interface ActiveConnectSource {
+  nodeId: string;
+  handleId: string;
+}
+
+export interface SnappedPortTarget {
+  nodeId: string;
+  handleId: string;
+  buildingLabel: string;
+  portLabel: string;
+  x: number;
+  y: number;
+  position: Position;
+  valid: boolean;
+  invalidReason: string | null;
+}
 
 export interface ManualBeltDraft {
   sourceNodeId: string;
@@ -13,6 +31,7 @@ export interface ManualBeltDraft {
   bendFirst: BendFirstAxis;
   blocked: boolean;
   blockedReason: string | null;
+  snappedTarget: SnappedPortTarget | null;
 }
 
 export interface EdgeWaypointPreview {
@@ -27,6 +46,8 @@ interface CanvasInteractionState {
   conflictReason: string | null;
   manualBeltMode: boolean;
   manualBeltDraft: ManualBeltDraft | null;
+  activeConnectSource: ActiveConnectSource | null;
+  snappedPortTarget: SnappedPortTarget | null;
   edgeWaypointPreview: EdgeWaypointPreview | null;
 
   setDragConflicts: (
@@ -36,6 +57,10 @@ interface CanvasInteractionState {
   ) => void;
   clearDragConflicts: () => void;
 
+  setActiveConnectSource: (source: ActiveConnectSource | null) => void;
+  setSnappedPortTarget: (target: SnappedPortTarget | null) => void;
+  clearActiveConnection: () => void;
+
   setManualBeltMode: (enabled: boolean) => void;
   startManualBeltDraft: (sourceNodeId: string, sourceHandle: string) => void;
   updateManualBeltCursor: (
@@ -44,6 +69,7 @@ interface CanvasInteractionState {
     blockedReason?: string | null,
     hitNodeIds?: readonly string[],
     hitEdgeIds?: readonly string[],
+    snappedTarget?: SnappedPortTarget | null,
   ) => void;
   appendManualBeltWaypoint: (wp: BeltWaypoint) => void;
   popManualBeltWaypoint: () => boolean;
@@ -71,6 +97,25 @@ function setsEqual(a: ReadonlySet<string>, b: readonly string[]): boolean {
   return true;
 }
 
+function snappedTargetEqual(
+  a: SnappedPortTarget | null,
+  b: SnappedPortTarget | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.nodeId === b.nodeId &&
+    a.handleId === b.handleId &&
+    a.x === b.x &&
+    a.y === b.y &&
+    a.position === b.position &&
+    a.valid === b.valid &&
+    a.invalidReason === b.invalidReason &&
+    a.buildingLabel === b.buildingLabel &&
+    a.portLabel === b.portLabel
+  );
+}
+
 export const useCanvasInteractionStore = create<CanvasInteractionState>(
   (set, get) => ({
     conflictingNodeIds: EMPTY_SET,
@@ -78,6 +123,8 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
     conflictReason: null,
     manualBeltMode: false,
     manualBeltDraft: null,
+    activeConnectSource: null,
+    snappedPortTarget: null,
     edgeWaypointPreview: null,
 
     setDragConflicts: (nodeIds, edgeIds, reason = null) => {
@@ -112,11 +159,55 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
       });
     },
 
+    setActiveConnectSource: (source) => {
+      const state = get();
+      if (
+        state.activeConnectSource?.nodeId === source?.nodeId &&
+        state.activeConnectSource?.handleId === source?.handleId
+      ) {
+        return;
+      }
+      set({
+        activeConnectSource: source,
+        ...(source === null ? { snappedPortTarget: null } : {}),
+      });
+    },
+
+    setSnappedPortTarget: (target) => {
+      const state = get();
+      if (snappedTargetEqual(state.snappedPortTarget, target)) {
+        return;
+      }
+      set({ snappedPortTarget: target });
+    },
+
+    clearActiveConnection: () => {
+      const state = get();
+      if (
+        !state.activeConnectSource &&
+        !state.snappedPortTarget &&
+        !state.manualBeltDraft
+      ) {
+        return;
+      }
+      set({
+        activeConnectSource: state.manualBeltDraft
+          ? {
+              nodeId: state.manualBeltDraft.sourceNodeId,
+              handleId: state.manualBeltDraft.sourceHandle,
+            }
+          : null,
+        snappedPortTarget: state.manualBeltDraft?.snappedTarget ?? null,
+      });
+    },
+
     setManualBeltMode: (enabled) => {
       if (!enabled) {
         set({
           manualBeltMode: false,
           manualBeltDraft: null,
+          activeConnectSource: null,
+          snappedPortTarget: null,
           conflictingNodeIds: EMPTY_SET,
           conflictingEdgeIds: EMPTY_SET,
           conflictReason: null,
@@ -137,7 +228,10 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
           bendFirst: 'hv',
           blocked: false,
           blockedReason: null,
+          snappedTarget: null,
         },
+        activeConnectSource: { nodeId: sourceNodeId, handleId: sourceHandle },
+        snappedPortTarget: null,
         conflictingNodeIds: EMPTY_SET,
         conflictingEdgeIds: EMPTY_SET,
         conflictReason: null,
@@ -150,8 +244,10 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
       blockedReason = null,
       hitNodeIds = [],
       hitEdgeIds = [],
+      snappedTarget = null,
     ) => {
-      const draft = get().manualBeltDraft;
+      const state = get();
+      const draft = state.manualBeltDraft;
       if (!draft) return;
       const sameCursor =
         draft.cursorPos?.x === cursorPos?.x &&
@@ -160,8 +256,10 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
         sameCursor &&
         draft.blocked === blocked &&
         draft.blockedReason === blockedReason &&
-        setsEqual(get().conflictingNodeIds, hitNodeIds) &&
-        setsEqual(get().conflictingEdgeIds, hitEdgeIds)
+        snappedTargetEqual(draft.snappedTarget, snappedTarget) &&
+        snappedTargetEqual(state.snappedPortTarget, snappedTarget) &&
+        setsEqual(state.conflictingNodeIds, hitNodeIds) &&
+        setsEqual(state.conflictingEdgeIds, hitEdgeIds)
       ) {
         return;
       }
@@ -171,7 +269,9 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
           cursorPos,
           blocked,
           blockedReason,
+          snappedTarget,
         },
+        snappedPortTarget: snappedTarget,
         conflictingNodeIds:
           hitNodeIds.length > 0 ? new Set(hitNodeIds) : EMPTY_SET,
         conflictingEdgeIds:
@@ -191,7 +291,9 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
           waypoints: [...draft.waypoints, wp],
           blocked: false,
           blockedReason: null,
+          snappedTarget: null,
         },
+        snappedPortTarget: null,
         conflictingNodeIds: EMPTY_SET,
         conflictReason: null,
       });
@@ -207,7 +309,9 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
             layer: 'ground',
             blocked: false,
             blockedReason: null,
+            snappedTarget: null,
           },
+          snappedPortTarget: null,
           conflictingNodeIds: EMPTY_SET,
           conflictingEdgeIds: EMPTY_SET,
           conflictReason: null,
@@ -217,6 +321,8 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
       if (draft.waypoints.length === 0) {
         set({
           manualBeltDraft: null,
+          activeConnectSource: null,
+          snappedPortTarget: null,
           conflictingNodeIds: EMPTY_SET,
           conflictingEdgeIds: EMPTY_SET,
           conflictReason: null,
@@ -229,7 +335,9 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
           waypoints: draft.waypoints.slice(0, -1),
           blocked: false,
           blockedReason: null,
+          snappedTarget: null,
         },
+        snappedPortTarget: null,
         conflictingNodeIds: EMPTY_SET,
         conflictingEdgeIds: EMPTY_SET,
         conflictReason: null,
@@ -248,7 +356,9 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
           layer: nextLayer,
           blocked: false,
           blockedReason: null,
+          snappedTarget: null,
         },
+        snappedPortTarget: null,
         conflictingNodeIds: EMPTY_SET,
         conflictingEdgeIds: EMPTY_SET,
         conflictReason: null,
@@ -265,7 +375,9 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
           layer,
           blocked: false,
           blockedReason: null,
+          snappedTarget: null,
         },
+        snappedPortTarget: null,
         conflictingNodeIds: EMPTY_SET,
         conflictingEdgeIds: EMPTY_SET,
         conflictReason: null,
@@ -285,9 +397,18 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
 
     clearManualBeltDraft: () => {
       const state = get();
-      if (!state.manualBeltDraft && state.conflictingNodeIds.size === 0) return;
+      if (
+        !state.manualBeltDraft &&
+        !state.activeConnectSource &&
+        !state.snappedPortTarget &&
+        state.conflictingNodeIds.size === 0
+      ) {
+        return;
+      }
       set({
         manualBeltDraft: null,
+        activeConnectSource: null,
+        snappedPortTarget: null,
         conflictingNodeIds: EMPTY_SET,
         conflictingEdgeIds: EMPTY_SET,
         conflictReason: null,

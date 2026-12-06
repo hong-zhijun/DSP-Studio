@@ -8,8 +8,11 @@ import {
   validateNodesPlacement,
 } from '@/canvas/layoutCollision';
 import {
+  MAGNETIC_PORT_SNAP_RADIUS_PX,
   buildBeltEdgeGeometry,
+  findMagneticTargetPort,
   resolveNodeHandlePositionFromGraph,
+  validateSurfaceBeltRoute,
 } from '@/canvas/beltGeometry';
 import { TECH_TREE_LIST, type TechId } from '@/data/techTree';
 import type { ItemId } from '@/data/items';
@@ -777,5 +780,187 @@ describe('Canvas Collision, 20px Grid Snapping & Compact Underground Tunnels', (
     const exitNode = graph.nodes.find((n) => n.id === legRes.exitNodeId)!;
     expect(exitNode.type).toBe('tunnelPortal');
     expect(exitNode.position).toEqual({ x: 2480, y: 4080 });
+  });
+
+  it('routes front, above, below, and backside connections to a target input with zero false-positive building collision', () => {
+    const boardId = useGraphStore.getState().activeBoardId;
+    expect(tryPlaceBuilding('assembler_mk1', { x: 2400, y: 2400 })).toBe(true);
+    expect(tryPlaceBuilding('arc_smelter', { x: 2000, y: 2400 })).toBe(true); // Front
+    expect(tryPlaceBuilding('arc_smelter', { x: 2400, y: 2180 })).toBe(true); // Above
+    expect(tryPlaceBuilding('arc_smelter', { x: 2400, y: 2620 })).toBe(true); // Below
+    expect(tryPlaceBuilding('arc_smelter', { x: 2760, y: 2400 })).toBe(true); // Backside
+
+    const graph = useGraphStore.getState().graphs[boardId];
+    const target = graph.nodes.find((n) => n.data.buildingId === 'assembler_mk1')!;
+    const sources = graph.nodes.filter((n) => n.data.buildingId === 'arc_smelter');
+    expect(sources).toHaveLength(4);
+
+    const endHandle = resolveNodeHandlePositionFromGraph(target, 'target', 'in-0');
+    for (const src of sources) {
+      const startHandle = resolveNodeHandlePositionFromGraph(src, 'source', 'out-0');
+      const geom = buildBeltEdgeGeometry(startHandle, endHandle);
+      const res = validateSurfaceBeltRoute({
+        points: geom.points,
+        nodes: [src, target],
+        edges: [],
+        sourceNodeId: src.id,
+        targetNodeId: target.id,
+      });
+      expect(res.ok, `failed from (${src.position.x}, ${src.position.y}): ${res.reason}`).toBe(true);
+      expect(res.hitNodeIds).toEqual([]);
+    }
+  });
+
+  it('detours custom manual waypoints cleanly around target building when approaching from behind', () => {
+    const boardId = useGraphStore.getState().activeBoardId;
+    expect(tryPlaceBuilding('assembler_mk1', { x: 2400, y: 2800 })).toBe(true);
+    expect(tryPlaceBuilding('arc_smelter', { x: 2760, y: 2800 })).toBe(true);
+
+    const graph = useGraphStore.getState().graphs[boardId];
+    const target = graph.nodes.find((n) => n.data.buildingId === 'assembler_mk1')!;
+    const source = graph.nodes.find((n) => n.data.buildingId === 'arc_smelter')!;
+
+    const startHandle = resolveNodeHandlePositionFromGraph(source, 'source', 'out-0');
+    const endHandle = resolveNodeHandlePositionFromGraph(target, 'target', 'in-0');
+    // Manual waypoint directly behind target building (inside target Y span)
+    const behindWaypoints = [{ x: 2710, y: 2850 }];
+    const geom = buildBeltEdgeGeometry(startHandle, endHandle, behindWaypoints);
+
+    const check = validateSurfaceBeltRoute({
+      points: geom.points,
+      nodes: [source, target],
+      edges: [],
+      sourceNodeId: source.id,
+      targetNodeId: target.id,
+    });
+    expect(check.ok, check.reason).toBe(true);
+  });
+
+  it('strictly blocks surface belts that cut across a third-party intermediate building while exempting normal 14px port weld zones', () => {
+    const boardId = useGraphStore.getState().activeBoardId;
+    expect(tryPlaceBuilding('arc_smelter', { x: 2000, y: 3200 })).toBe(true);
+    expect(tryPlaceBuilding('storage_mk1', { x: 2340, y: 3200 })).toBe(true);
+    expect(tryPlaceBuilding('assembler_mk1', { x: 2680, y: 3200 })).toBe(true);
+
+    const graph = useGraphStore.getState().graphs[boardId];
+    const src = graph.nodes.find((n) => n.data.buildingId === 'arc_smelter')!;
+    const mid = graph.nodes.find((n) => n.data.buildingId === 'storage_mk1')!;
+    const tgt = graph.nodes.find((n) => n.data.buildingId === 'assembler_mk1')!;
+
+    const startH = resolveNodeHandlePositionFromGraph(src, 'source', 'out-0');
+    const endH = resolveNodeHandlePositionFromGraph(tgt, 'target', 'in-0');
+    const straightGeom = buildBeltEdgeGeometry(startH, endH);
+
+    // Without the middle blocker, a long 440px straight segment between src & tgt passes with zero false positives
+    const clearCheck = checkBeltPolylineHitsBuildings({
+      points: straightGeom.points,
+      nodes: [src, tgt],
+      sourceNodeId: src.id,
+      targetNodeId: tgt.id,
+    });
+    expect(clearCheck.ok).toBe(true);
+
+    // With the third-party storage in between, validateSurfaceBeltRoute strictly blocks and names the blocker
+    const blockedCheck = validateSurfaceBeltRoute({
+      points: straightGeom.points,
+      nodes: [src, mid, tgt],
+      edges: [],
+      sourceNodeId: src.id,
+      targetNodeId: tgt.id,
+    });
+    expect(blockedCheck.ok).toBe(false);
+    expect(blockedCheck.hitNodeIds).toContain(mid.id);
+    expect(blockedCheck.reason).toContain('传送带禁止压过建筑');
+
+    // A segment deliberately cutting backwards through target's interior must still be caught
+    const bodyCut = checkBeltPolylineHitsBuildings({
+      points: [
+        { x: tgt.position.x + 260, y: endH.y },
+        { x: endH.x, y: endH.y },
+      ],
+      nodes: [tgt],
+      targetNodeId: tgt.id,
+    });
+    expect(bodyCut.ok).toBe(false);
+    expect(bodyCut.hitNodeIds).toContain(tgt.id);
+  });
+
+  it('findMagneticTargetPort snaps within 28px, ignores >28px targets, and reports incompatibility or occupancy reasons', () => {
+    const boardId = useGraphStore.getState().activeBoardId;
+    expect(tryPlaceBuilding('arc_smelter', { x: 2000, y: 3600 })).toBe(true);
+    expect(tryPlaceBuilding('storage_mk1', { x: 2400, y: 3600 })).toBe(true);
+    expect(tryPlaceBuilding('assembler_mk1', { x: 2400, y: 3820 })).toBe(true);
+
+    let graph = useGraphStore.getState().graphs[boardId];
+    const smelter = graph.nodes.find((n) => n.data.buildingId === 'arc_smelter')!;
+    const storage = graph.nodes.find((n) => n.data.buildingId === 'storage_mk1')!;
+    const assembler = graph.nodes.find((n) => n.data.buildingId === 'assembler_mk1')!;
+
+    // Configure smelter to emit copper_ingot, assembler to require iron_ingot (craft_gear)
+    useGraphStore.getState().updateNodeData(smelter.id, { recipeId: 'smelt_copper_ingot' });
+    useGraphStore.getState().updateNodeData(assembler.id, { recipeId: 'craft_gear' });
+    graph = useGraphStore.getState().graphs[boardId];
+
+    const storageIn0 = resolveNodeHandlePositionFromGraph(storage, 'target', 'in-0');
+    const assemblerIn0 = resolveNodeHandlePositionFromGraph(assembler, 'target', 'in-0');
+
+    // 1. Within 28px (20px diagonal offset) of compatible storage in-0 -> locks valid match
+    const snappedValid = findMagneticTargetPort({
+      rawFlowPos: { x: storageIn0.x - 16, y: storageIn0.y - 12 }, // dist = 20 <= 28
+      sourceNodeId: smelter.id,
+      sourceHandle: 'out-0',
+      nodes: graph.nodes,
+      edges: graph.edges,
+    });
+    expect(snappedValid).not.toBeNull();
+    expect(snappedValid?.nodeId).toBe(storage.id);
+    expect(snappedValid?.handleId).toBe('in-0');
+    expect(snappedValid?.valid).toBe(true);
+    expect(snappedValid?.invalidReason).toBeNull();
+
+    // 2. Beyond 28px radius (35px left of storage in-0) -> returns null
+    const tooFar = findMagneticTargetPort({
+      rawFlowPos: { x: storageIn0.x - (MAGNETIC_PORT_SNAP_RADIUS_PX + 7), y: storageIn0.y },
+      sourceNodeId: smelter.id,
+      sourceHandle: 'out-0',
+      nodes: graph.nodes,
+      edges: graph.edges,
+    });
+    expect(tooFar).toBeNull();
+
+    // 3. Within 28px of incompatible assembler in-0 (needs iron_ingot, source emits copper_ingot) -> invalid + clear reason
+    const snappedIncompatible = findMagneticTargetPort({
+      rawFlowPos: { x: assemblerIn0.x - 10, y: assemblerIn0.y },
+      sourceNodeId: smelter.id,
+      sourceHandle: 'out-0',
+      nodes: graph.nodes,
+      edges: graph.edges,
+    });
+    expect(snappedIncompatible).not.toBeNull();
+    expect(snappedIncompatible?.nodeId).toBe(assembler.id);
+    expect(snappedIncompatible?.valid).toBe(false);
+    expect(snappedIncompatible?.invalidReason).toContain('物料不匹配');
+
+    // 4. Directly on an already-occupied target port -> reports single-port occupancy reason
+    const occupiedEdge = {
+      id: 'e-occupied-test',
+      source: assembler.id,
+      sourceHandle: 'out-0',
+      target: storage.id,
+      targetHandle: 'in-0',
+      data: { beltTier: 1 as const },
+    };
+    const snappedOccupied = findMagneticTargetPort({
+      rawFlowPos: { x: storageIn0.x - 2, y: storageIn0.y },
+      sourceNodeId: smelter.id,
+      sourceHandle: 'out-0',
+      nodes: graph.nodes,
+      edges: [...graph.edges, occupiedEdge],
+    });
+    expect(snappedOccupied).not.toBeNull();
+    expect(snappedOccupied?.nodeId).toBe(storage.id);
+    expect(snappedOccupied?.handleId).toBe('in-0');
+    expect(snappedOccupied?.valid).toBe(false);
+    expect(snappedOccupied?.invalidReason).toContain('单口单带');
   });
 });

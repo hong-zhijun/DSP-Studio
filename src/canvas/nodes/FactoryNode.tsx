@@ -315,17 +315,50 @@ export const FactoryNode = memo(function FactoryNode({
 
   const status: EngineNodeStatus =
     runtime?.status ?? (data.enabled ? 'IDLE' : 'HALT');
-  const statusTone = resolveStatusTone(status, buildingDef.accent);
+  const isMonitorAlarm =
+    data.buildingId === 'traffic_monitor' && Boolean(runtime?.monitorAlarm);
+  const isSolidOreVein =
+    data.buildingId === 'ore_vein' &&
+    SOLID_ORE_IDS.includes(data.veinResource ?? 'iron_ore');
+  const veinRemaining = isSolidOreVein
+    ? (runtime?.veinRemaining ?? data.veinReserve)
+    : undefined;
+  const isVeinDepleted =
+    isSolidOreVein && veinRemaining !== undefined && veinRemaining <= 0.01;
+  const isMagmaFissure = data.buildingId === 'magma_fissure';
+
+  const statusTone: SemanticTone = isMonitorAlarm || isVeinDepleted
+    ? 'red'
+    : isMagmaFissure
+      ? hasOutputConnected
+        ? 'blue'
+        : 'orange'
+      : resolveStatusTone(status, buildingDef.accent);
   const baseFaultTone = resolveFaultTone(status);
   const faultTone: 'none' | 'red' | 'orange' =
-    baseFaultTone !== 'none'
-      ? baseFaultTone
-      : runtime?.warpStarved
-        ? 'orange'
-        : 'none';
+    isMonitorAlarm || isVeinDepleted
+      ? 'red'
+      : baseFaultTone !== 'none'
+        ? baseFaultTone
+        : runtime?.warpStarved
+          ? 'orange'
+          : 'none';
+  const displayStatusLabel = isMonitorAlarm
+    ? 'ALARM'
+    : isVeinDepleted
+      ? 'DEPLETED'
+      : isMagmaFissure
+        ? hasOutputConnected
+          ? 'SYNC'
+          : 'SRC'
+        : formatStatusLabel(status);
   const bufferRatio = runtime?.bufferRatio ?? 0;
+  const loadRatioPct = Math.round(
+    Math.max(0, Math.min(1, runtime?.loadRatio ?? 0)) * 100,
+  );
   const throughput = runtime?.throughputPerMin ?? 0;
   const isRuntimeDrivenGenerator =
+    data.buildingId === 'geothermal_power_plant' ||
     data.buildingId === 'thermal_power_plant' ||
     data.buildingId === 'mini_fusion_plant' ||
     data.buildingId === 'artificial_star' ||
@@ -342,6 +375,18 @@ export const FactoryNode = memo(function FactoryNode({
   );
   const activeSprayLevel: ProliferatorTier = runtime?.sprayLevel ?? 0;
   const sprayDisplay = getSprayLevelDisplay(activeSprayLevel);
+  const isEnergySprayFacility =
+    data.buildingId === 'thermal_power_plant' ||
+    data.buildingId === 'mini_fusion_plant' ||
+    data.buildingId === 'artificial_star' ||
+    data.buildingId === 'energy_exchanger' ||
+    data.buildingId === 'ray_receiver';
+  const minerOverclockRatio =
+    data.buildingId === 'miner_mk2'
+      ? Math.max(1, Math.min(3, data.minerOverclockRatio ?? 1))
+      : 1;
+  const minerDirectSupply =
+    data.buildingId === 'miner_mk2' && data.minerDirectSupply !== false;
 
   const buildingRecipes = useMemo(
     () => getRecipesForBuilding(data.buildingId),
@@ -499,7 +544,7 @@ export const FactoryNode = memo(function FactoryNode({
       });
     }
 
-    if (data.buildingId !== 'ore_vein') {
+    if (data.buildingId !== 'ore_vein' && data.buildingId !== 'magma_fissure') {
       entries.push({
         id: 'toggle',
         label: data.enabled ? '停机休眠 (HALT)' : '启动运行 (RUN)',
@@ -578,6 +623,7 @@ export const FactoryNode = memo(function FactoryNode({
       {ports.inputs.map((port, idx) => (
         <EngineeringHandle
           key={port.id}
+          nodeId={id}
           id={port.id}
           direction="in"
           position={rotationSpec.inputPosition}
@@ -590,6 +636,7 @@ export const FactoryNode = memo(function FactoryNode({
       {ports.outputs.map((port, idx) => (
         <EngineeringHandle
           key={port.id}
+          nodeId={id}
           id={port.id}
           direction="out"
           position={rotationSpec.outputPosition}
@@ -710,18 +757,56 @@ export const FactoryNode = memo(function FactoryNode({
   // Passive nodes without meaningful item/load buffers omit the 10-segment bar for tighter height
   const showBufferBar =
     data.buildingId !== 'ore_vein' &&
+    data.buildingId !== 'magma_fissure' &&
     data.buildingId !== 'wind_turbine' &&
     data.buildingId !== 'solar_panel' &&
     data.buildingId !== 'landing_pod';
+
+  const rayLensCatalystMult = rayReceiverHasLens
+    ? activeSprayLevel === 3
+      ? 4.0
+      : activeSprayLevel === 2
+        ? 3.0
+        : activeSprayLevel === 1
+          ? 2.5
+          : 2.0
+    : 1.0;
 
   // Header Row 2 secondary metric
   let headerMeta: string;
   let headerMetaTone: SemanticTone = 'muted';
   if (data.buildingId === 'ore_vein') {
-    headerMeta = data.veinYieldRate
-      ? `丰度 ${data.veinYieldRate}/m`
-      : '∞ 无限储量';
-    headerMetaTone = data.veinYieldRate ? 'orange' : 'blue';
+    if (isVeinDepleted) {
+      headerMeta = '储量耗尽';
+      headerMetaTone = 'red';
+    } else if (isSolidOreVein && veinRemaining !== undefined) {
+      headerMeta = `余 ${formatCompactStock(veinRemaining)}`;
+      headerMetaTone = 'blue';
+    } else if ((data.veinResource ?? 'iron_ore') === 'crude_oil') {
+      const effYield = runtime?.veinEffectiveYield ?? data.veinYieldRate ?? 120;
+      headerMeta = `涌出 ${effYield.toFixed(1)}/m`;
+      headerMetaTone = 'orange';
+    } else {
+      headerMeta = data.veinYieldRate
+        ? `丰度 ${data.veinYieldRate}/m`
+        : '∞ 无限储量';
+      headerMetaTone = data.veinYieldRate ? 'orange' : 'blue';
+    }
+  } else if (data.buildingId === 'magma_fissure') {
+    const strength = data.geothermalStrength ?? 1.0;
+    headerMeta = `热流 ${Math.round(strength * 100)}%`;
+    headerMetaTone = 'orange';
+  } else if (data.buildingId === 'geothermal_power_plant') {
+    headerMeta = '清洁地热 · 免燃料';
+    headerMetaTone = 'teal';
+  } else if (data.buildingId === 'traffic_monitor') {
+    const cond = data.monitorCondition ?? 'below';
+    const targetRate = data.monitorTargetRate ?? 60;
+    headerMeta =
+      cond === 'blocked'
+        ? '堵线监测'
+        : `${cond === 'above' ? '>' : '<'} ${targetRate}/m`;
+    headerMetaTone = isMonitorAlarm ? 'red' : 'teal';
   } else if (data.buildingId === 'landing_pod') {
     headerMeta = '核心基地';
     headerMetaTone = 'teal';
@@ -759,11 +844,11 @@ export const FactoryNode = memo(function FactoryNode({
       headerMetaTone = 'muted';
     }
   } else if (data.buildingId === 'mini_fusion_plant') {
-    headerMeta = '额定 +15.0M';
-    headerMetaTone = 'blue';
+    headerMeta = `负载 ${loadRatioPct}% · +15M`;
+    headerMetaTone = loadRatioPct > 0 ? 'blue' : 'muted';
   } else if (data.buildingId === 'artificial_star') {
-    headerMeta = '额定 +72.0M';
-    headerMetaTone = 'orange';
+    headerMeta = `负载 ${loadRatioPct}% · +72M`;
+    headerMetaTone = loadRatioPct > 0 ? 'orange' : 'muted';
   } else if (
     data.buildingId === 'wind_turbine' ||
     data.buildingId === 'solar_panel'
@@ -771,14 +856,20 @@ export const FactoryNode = memo(function FactoryNode({
     headerMeta = '免燃料并网';
     headerMetaTone = 'muted';
   } else if (data.buildingId === 'thermal_power_plant') {
-    headerMeta = '额定 +2.16M';
-    headerMetaTone = 'muted';
+    headerMeta = `负载 ${loadRatioPct}% · +2.16M`;
+    headerMetaTone = loadRatioPct > 0 ? 'orange' : 'muted';
   } else if (data.buildingId === 'ray_receiver') {
     if (rayReceiverIsPhoton) {
-      headerMeta = rayReceiverHasLens ? '透镜×2 · 6/m' : '光子 · 3/m';
+      const photonMax = Number((3 * rayLensCatalystMult).toFixed(1));
+      headerMeta = rayReceiverHasLens
+        ? `透镜×${rayLensCatalystMult} · ${photonMax}/m`
+        : '光子 · 3/m';
       headerMetaTone = 'orange';
     } else {
-      headerMeta = rayReceiverHasLens ? '透镜×2 · +30M' : '效率 80% · +15M';
+      const powerMaxMw = Number((15 * rayLensCatalystMult).toFixed(1));
+      headerMeta = rayReceiverHasLens
+        ? `透镜×${rayLensCatalystMult} · +${powerMaxMw}M`
+        : `负载 ${loadRatioPct}% · +15M`;
       headerMetaTone = 'purple';
     }
   } else if (isLowPowerStandby) {
@@ -793,11 +884,23 @@ export const FactoryNode = memo(function FactoryNode({
   }
 
   const headerBadge =
-    isProliferatableNode && activeSprayLevel > 0 ? (
+    data.buildingId === 'miner_mk2' && minerOverclockRatio > 1.001 ? (
+      <StateTag
+        tone="orange"
+        className="px-1 py-0 text-[9.5px] leading-tight"
+        title={`大型采矿机超频 ${Math.round(minerOverclockRatio * 100)}%（产速×${minerOverclockRatio.toFixed(1)}，功耗×${(minerOverclockRatio * minerOverclockRatio).toFixed(2)}）`}
+      >
+        {Math.round(minerOverclockRatio * 100)}% OC
+      </StateTag>
+    ) : (isProliferatableNode || isEnergySprayFacility) && activeSprayLevel > 0 ? (
       <StateTag
         tone={sprayDisplay.tone}
         className="px-1 py-0 text-[9.5px] leading-tight"
-        title={`当前激活 ${sprayDisplay.code} 增产：${effectiveProlifMode === 'speedup' ? sprayDisplay.speedText : sprayDisplay.extraText}`}
+        title={
+          isEnergySprayFacility
+            ? `当前激活 ${sprayDisplay.code} 增产燃料/催化加成`
+            : `当前激活 ${sprayDisplay.code} 增产：${effectiveProlifMode === 'speedup' ? sprayDisplay.speedText : sprayDisplay.extraText}`
+        }
       >
         {sprayDisplay.code}
       </StateTag>
@@ -933,15 +1036,23 @@ export const FactoryNode = memo(function FactoryNode({
       );
     }
 
-    // 2. Natural Ore Vein (sm: 192px, no buffer bar, solid ores support hand-mining)
+    // 2. Natural Ore Vein (sm: 200px, no buffer bar, finite solid reserves / oil decay + hand-mining)
     if (data.buildingId === 'ore_vein') {
       const resId = data.veinResource ?? 'iron_ore';
       const res = ITEMS_BY_ID[resId];
-      const canHandMine = SOLID_ORE_IDS.includes(res.id) && !isVisitor;
+      const canHandMine = SOLID_ORE_IDS.includes(res.id) && !isVisitor && !isVeinDepleted;
+      const isOilVein = resId === 'crude_oil';
+      const oilEffectiveYield =
+        runtime?.veinEffectiveYield ?? data.veinYieldRate ?? 120;
       return (
         <div className="flex w-full flex-col gap-1.5">
           <div className="flex w-full items-center gap-2">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[3px] border border-subtle bg-cell">
+            <div
+              className={cn(
+                'flex h-10 w-10 shrink-0 items-center justify-center rounded-[3px] border bg-cell',
+                isVeinDepleted ? 'border-danger/55 opacity-60' : 'border-subtle',
+              )}
+            >
               <GameIcon
                 kind="item"
                 id={res.id}
@@ -955,14 +1066,31 @@ export const FactoryNode = memo(function FactoryNode({
               <span
                 className={cn(
                   'truncate text-[13px] font-bold leading-tight',
-                  TONE_TEXT_CLASS[res.tone],
+                  isVeinDepleted ? 'text-danger' : TONE_TEXT_CLASS[res.tone],
                 )}
               >
                 {res.name}
               </span>
-              <span className="text-[11px] text-fg-secondary tabular-nums">
-                {ports.outputs.length} 路采集接口
-              </span>
+              {isSolidOreVein && veinRemaining !== undefined ? (
+                <span
+                  className={cn(
+                    'text-[11px] font-semibold tabular-nums',
+                    isVeinDepleted ? 'text-danger' : 'text-fg-secondary',
+                  )}
+                >
+                  {isVeinDepleted
+                    ? '矿脉已枯竭 (0)'
+                    : `储量 ${formatCompactStock(veinRemaining)} · ${ports.outputs.length}口`}
+                </span>
+              ) : isOilVein ? (
+                <span className="text-[11px] font-semibold text-amber tabular-nums">
+                  当前涌出 {oilEffectiveYield.toFixed(1)} /m
+                </span>
+              ) : (
+                <span className="text-[11px] text-fg-secondary tabular-nums">
+                  {ports.outputs.length} 路采集接口
+                </span>
+              )}
             </div>
           </div>
           {canHandMine ? (
@@ -985,6 +1113,103 @@ export const FactoryNode = memo(function FactoryNode({
               ) : null}
             </AppButton>
           ) : null}
+        </div>
+      );
+    }
+
+    // 2b. Magma Fissure (sm: 200px, no buffer bar, fixed geothermal heat source)
+    if (data.buildingId === 'magma_fissure') {
+      const strength = data.geothermalStrength ?? 1.0;
+      const potentialMw = (4.8 * strength).toFixed(2);
+      return (
+        <div className="flex w-full flex-col gap-1">
+          <KvRow
+            label="热流强度"
+            value={`${Math.round(strength * 100)}%`}
+            tone="orange"
+            className="text-[11px]"
+          />
+          <KvRow
+            label="发电潜力"
+            value={`+${potentialMw} MW/台`}
+            tone="teal"
+            className="text-[11px]"
+          />
+        </div>
+      );
+    }
+
+    // 2c. Geothermal Power Plant (md: 220px, direct coupling to magma_fissure)
+    if (data.buildingId === 'geothermal_power_plant') {
+      const isCoupled = powerKw > 0.5 || hasInputConnected;
+      return (
+        <div className="flex w-full flex-col gap-1">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-[11px] text-fg-secondary">地热发电</span>
+            <span
+              className={cn(
+                'text-[15.5px] font-extrabold leading-tight tabular-nums',
+                powerKw > 0.5 ? 'text-teal' : 'text-fg-muted',
+              )}
+            >
+              {formatPowerKw(powerKw)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-1 text-[10.5px]">
+            <span className="text-fg-muted">裂口耦合</span>
+            <span
+              className={cn(
+                'font-semibold',
+                isCoupled && powerKw > 0.5 ? 'text-teal' : 'text-amber',
+              )}
+            >
+              {powerKw > 0.5
+                ? '岩浆地热并网'
+                : hasInputConnected
+                  ? '待启用'
+                  : '需连接岩浆裂缝'}
+            </span>
+          </div>
+        </div>
+      );
+    }
+
+    // 2d. Traffic Monitor (sm: 200px, 0 kW pass-through flow alarm)
+    if (data.buildingId === 'traffic_monitor') {
+      const targetRate = data.monitorTargetRate ?? 60;
+      const cond = data.monitorCondition ?? 'below';
+      const condLabel =
+        cond === 'above'
+          ? `高于 > ${targetRate}/m`
+          : cond === 'blocked'
+            ? '堵线告警'
+            : `低于 < ${targetRate}/m`;
+      return (
+        <div className="flex w-full flex-col gap-1">
+          <div className="flex items-baseline justify-between gap-1">
+            <span className="text-[10.5px] text-fg-secondary">实时流速</span>
+            <span
+              className={cn(
+                'text-[14.5px] font-extrabold leading-tight tabular-nums',
+                isMonitorAlarm
+                  ? 'text-danger'
+                  : throughput > 0
+                    ? 'text-teal'
+                    : 'text-fg-muted',
+              )}
+            >
+              {throughput.toFixed(1)}
+              <span className="text-[10px] font-semibold text-fg-muted">
+                {' '}/ {targetRate} /m
+              </span>
+            </span>
+          </div>
+          <KvRow
+            label="监测条件"
+            value={condLabel}
+            tone={isMonitorAlarm ? 'red' : 'blue'}
+            className="text-[10.5px]"
+          />
         </div>
       );
     }
@@ -1210,7 +1435,17 @@ export const FactoryNode = memo(function FactoryNode({
       );
       const displayItem = topStoredItem ?? storageFilterItem;
       const botCount = runtime?.botCount ?? data.botCount ?? 0;
-      const showBotStrip = botCount > 0 || data.storageSyncMaterials === true;
+      const boxMode = data.boxLogisticsMode ?? 'none';
+      const boxItem =
+        boxMode !== 'none' && data.boxLogisticsItem
+          ? ITEMS_BY_ID[data.boxLogisticsItem]
+          : null;
+      const hasBoxDelivery = Boolean(boxMode !== 'none' && boxItem);
+      const showBotStrip =
+        botCount > 0 ||
+        data.storageSyncMaterials === true ||
+        data.storageRecycleOverflow === true ||
+        hasBoxDelivery;
       return (
         <div className="flex w-full flex-col gap-1.5">
           <div className="flex w-full items-center gap-2">
@@ -1254,10 +1489,11 @@ export const FactoryNode = memo(function FactoryNode({
           {showBotStrip ? (
             <div
               className={cn(
-                'flex items-center justify-between gap-1.5 rounded-[2px] border px-1.5 py-0.5 text-[10px] tabular-nums',
-                data.storageSyncMaterials && botCount > 0
+                'flex items-center justify-between gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] tabular-nums',
+                (data.storageSyncMaterials || data.storageRecycleOverflow || hasBoxDelivery) &&
+                  botCount > 0
                   ? 'border-teal/45 bg-teal-soft/40 text-teal'
-                  : data.storageSyncMaterials
+                  : data.storageSyncMaterials || data.storageRecycleOverflow || hasBoxDelivery
                     ? 'border-amber/50 bg-amber-soft/50 text-amber'
                     : 'border-subtle bg-cell text-fg-secondary',
               )}
@@ -1273,12 +1509,34 @@ export const FactoryNode = memo(function FactoryNode({
                 />
                 <span>配送机 {botCount}/10</span>
               </span>
-              <span className="font-bold">
-                {data.storageSyncMaterials
-                  ? botCount > 0
-                    ? 'SYNC'
-                    : '缺机'
-                  : '待机'}
+              <span className="inline-flex items-center gap-1 font-bold">
+                {data.storageRecycleOverflow ? (
+                  <span className="rounded-[2px] border border-sky/50 bg-sky-soft px-1 text-[9px] text-sky">
+                    回收
+                  </span>
+                ) : null}
+                <span>
+                  {data.storageSyncMaterials || data.storageRecycleOverflow || hasBoxDelivery
+                    ? botCount > 0
+                      ? 'SYNC'
+                      : '缺机'
+                    : '待机'}
+                </span>
+              </span>
+            </div>
+          ) : null}
+
+          {hasBoxDelivery && boxItem ? (
+            <div className="flex items-center justify-between gap-1 rounded-[2px] border border-subtle bg-cell px-1.5 py-0.5 text-[10px] tabular-nums">
+              <span className="text-fg-muted">箱间飞运</span>
+              <span className="inline-flex min-w-0 items-center gap-1 font-semibold">
+                <StateTag
+                  tone={boxMode === 'supply' ? 'teal' : 'orange'}
+                  className="px-1 py-0 text-[9px]"
+                >
+                  {boxMode === 'supply' ? '供' : '需'}
+                </StateTag>
+                <span className="truncate text-fg-primary">{boxItem.name}</span>
               </span>
             </div>
           ) : null}
@@ -1330,7 +1588,17 @@ export const FactoryNode = memo(function FactoryNode({
       const firstFiltered = mk2OutSlots.find((s) => s.item)?.item ?? null;
       const displayItem = topStoredItem ?? firstFiltered;
       const botCount = runtime?.botCount ?? data.botCount ?? 0;
-      const showBotStrip = botCount > 0 || data.storageSyncMaterials === true;
+      const boxMode = data.boxLogisticsMode ?? 'none';
+      const boxItem =
+        boxMode !== 'none' && data.boxLogisticsItem
+          ? ITEMS_BY_ID[data.boxLogisticsItem]
+          : null;
+      const hasBoxDelivery = Boolean(boxMode !== 'none' && boxItem);
+      const showBotStrip =
+        botCount > 0 ||
+        data.storageSyncMaterials === true ||
+        data.storageRecycleOverflow === true ||
+        hasBoxDelivery;
 
       return (
         <div className="flex w-full flex-col gap-1.5">
@@ -1368,10 +1636,11 @@ export const FactoryNode = memo(function FactoryNode({
           {showBotStrip ? (
             <div
               className={cn(
-                'flex items-center justify-between gap-1.5 rounded-[2px] border px-1.5 py-0.5 text-[10px] tabular-nums',
-                data.storageSyncMaterials && botCount > 0
+                'flex items-center justify-between gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] tabular-nums',
+                (data.storageSyncMaterials || data.storageRecycleOverflow || hasBoxDelivery) &&
+                  botCount > 0
                   ? 'border-teal/45 bg-teal-soft/40 text-teal'
-                  : data.storageSyncMaterials
+                  : data.storageSyncMaterials || data.storageRecycleOverflow || hasBoxDelivery
                     ? 'border-amber/50 bg-amber-soft/50 text-amber'
                     : 'border-subtle bg-cell text-fg-secondary',
               )}
@@ -1387,12 +1656,34 @@ export const FactoryNode = memo(function FactoryNode({
                 />
                 <span>配送机 {botCount}/10</span>
               </span>
-              <span className="font-bold">
-                {data.storageSyncMaterials
-                  ? botCount > 0
-                    ? 'SYNC'
-                    : '缺机'
-                  : '待机'}
+              <span className="inline-flex items-center gap-1 font-bold">
+                {data.storageRecycleOverflow ? (
+                  <span className="rounded-[2px] border border-sky/50 bg-sky-soft px-1 text-[9px] text-sky">
+                    回收
+                  </span>
+                ) : null}
+                <span>
+                  {data.storageSyncMaterials || data.storageRecycleOverflow || hasBoxDelivery
+                    ? botCount > 0
+                      ? 'SYNC'
+                      : '缺机'
+                    : '待机'}
+                </span>
+              </span>
+            </div>
+          ) : null}
+
+          {hasBoxDelivery && boxItem ? (
+            <div className="flex items-center justify-between gap-1 rounded-[2px] border border-subtle bg-cell px-1.5 py-0.5 text-[10px] tabular-nums">
+              <span className="text-fg-muted">箱间飞运</span>
+              <span className="inline-flex min-w-0 items-center gap-1 font-semibold">
+                <StateTag
+                  tone={boxMode === 'supply' ? 'teal' : 'orange'}
+                  className="px-1 py-0 text-[9px]"
+                >
+                  {boxMode === 'supply' ? '供' : '需'}
+                </StateTag>
+                <span className="truncate text-fg-primary">{boxItem.name}</span>
               </span>
             </div>
           ) : null}
@@ -1710,13 +2001,28 @@ export const FactoryNode = memo(function FactoryNode({
       );
     }
 
-    // 5d. Orbital Collector (md: 210px, H2 120/m + D2 20/m scaled by mining bonus + built-in interstellar supply)
+    // 5d. Orbital Collector (md: 220px, Gas Giant H2/D2 or Ice Giant Fire Ice/H2 + built-in interstellar supply)
     if (data.buildingId === 'orbital_collector') {
-      const h2Stock = Math.floor(runtime?.logisticsStorage?.hydrogen ?? 0);
-      const d2Stock = Math.floor(runtime?.logisticsStorage?.deuterium ?? 0);
+      const isIceGiant =
+        data.veinResource === 'fire_ice' ||
+        ports.outputs[0]?.itemId === 'fire_ice' ||
+        (runtime?.logisticsStorage?.fire_ice ?? 0) > 0;
+      const primaryItem = isIceGiant
+        ? { id: 'fire_ice' as const, name: '可燃冰', code: 'ICE', tone: 'blue' as const, baseRate: 120 }
+        : { id: 'hydrogen' as const, name: '氢', code: 'H2', tone: 'blue' as const, baseRate: 120 };
+      const secondaryItem = isIceGiant
+        ? { id: 'hydrogen' as const, name: '氢', code: 'H2', tone: 'teal' as const, baseRate: 60 }
+        : { id: 'deuterium' as const, name: '重氢', code: 'D2', tone: 'purple' as const, baseRate: 20 };
+
+      const primaryStock = Math.floor(
+        runtime?.logisticsStorage?.[primaryItem.id] ?? 0,
+      );
+      const secondaryStock = Math.floor(
+        runtime?.logisticsStorage?.[secondaryItem.id] ?? 0,
+      );
       const miningBonus = getMiningBonusMultiplier(unlockedTechIds);
-      const h2Rate = Math.round(120 * miningBonus);
-      const d2Rate = Math.round(20 * miningBonus);
+      const primaryRate = Math.round(primaryItem.baseRate * miningBonus);
+      const secondaryRate = Math.round(secondaryItem.baseRate * miningBonus);
       const isOrbitalStarved = status === 'STARVED';
       return (
         <div className="flex w-full flex-col gap-1.5">
@@ -1724,35 +2030,35 @@ export const FactoryNode = memo(function FactoryNode({
             <div className="flex h-10 w-[64px] shrink-0 items-center justify-center gap-1 rounded-[3px] border border-quantum/45 bg-cell px-1">
               <GameIcon
                 kind="item"
-                id="hydrogen"
+                id={primaryItem.id}
                 size={24}
-                alt="氢"
-                fallbackCode="H2"
-                fallbackTone="blue"
+                alt={primaryItem.name}
+                fallbackCode={primaryItem.code}
+                fallbackTone={primaryItem.tone}
               />
               <GameIcon
                 kind="item"
-                id="deuterium"
+                id={secondaryItem.id}
                 size={24}
-                alt="重氢"
-                fallbackCode="D2"
-                fallbackTone="purple"
+                alt={secondaryItem.name}
+                fallbackCode={secondaryItem.code}
+                fallbackTone={secondaryItem.tone}
               />
             </div>
             <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
               {isOrbitalStarved ? (
                 <span className="truncate text-[10.5px] font-bold text-amber">
-                  待接入气巨轨道点
+                  {isIceGiant ? '待接入冰巨轨道点' : '待接入巨星轨道点'}
                 </span>
               ) : (
                 <span className="truncate text-[10.5px] font-bold text-quantum tabular-nums">
-                  氢 {h2Rate}/m · 重氢 {d2Rate}/m
+                  {primaryItem.name} {primaryRate}/m · {secondaryItem.name} {secondaryRate}/m
                 </span>
               )}
               <div className="flex items-center gap-1 text-[10px] text-fg-secondary tabular-nums">
                 <StateTag tone="purple">星际供应</StateTag>
                 <span className="truncate font-semibold text-sky">
-                  {formatCompactStock(h2Stock)}/{formatCompactStock(d2Stock)}
+                  {formatCompactStock(primaryStock)}/{formatCompactStock(secondaryStock)}
                 </span>
               </div>
             </div>
@@ -1846,14 +2152,23 @@ export const FactoryNode = memo(function FactoryNode({
       );
     }
 
-    // 5g. Energy Exchanger (md: 210px, charge -45MW / discharge +45MW / standby)
+    // 5g. Energy Exchanger (md: 220px, charge -45MW / discharge +45MW / standby, scaled by spray tier + load throttling)
     if (data.buildingId === 'energy_exchanger') {
       const mode = data.exchangerMode ?? 'standby';
+      const spraySpeedMult =
+        activeSprayLevel === 3
+          ? 2.0
+          : activeSprayLevel === 2
+            ? 1.5
+            : activeSprayLevel === 1
+              ? 1.25
+              : 1.0;
+      const capMw = Number((45 * spraySpeedMult).toFixed(2));
       const modeTag =
         mode === 'charge'
-          ? { label: '充电 (-45MW)', tone: 'orange' as const }
+          ? { label: `充电 (-${capMw}MW)`, tone: 'orange' as const }
           : mode === 'discharge'
-            ? { label: '放电 (+45MW)', tone: 'teal' as const }
+            ? { label: `放电 (+${capMw}MW)`, tone: 'teal' as const }
             : { label: '待机 (0MW)', tone: 'muted' as const };
       const inItemId: ItemId =
         mode === 'discharge' ? 'accumulator_full' : 'accumulator';
@@ -1900,22 +2215,27 @@ export const FactoryNode = memo(function FactoryNode({
             <span className="font-semibold text-fg-secondary">
               {mode === 'standby'
                 ? '检视器切模式'
-                : `${throughput.toFixed(1)} 颗/m`}
+                : `${throughput.toFixed(1)}/m · 载${loadRatioPct}%`}
             </span>
           </div>
         </div>
       );
     }
 
-    // 5h. Mini Fusion Plant (md: 210px, deuteron_fuel_rod -> +15 MW)
+    // 5h. Mini Fusion Plant (md: 220px, deuteron_fuel_rod -> +15 MW, throttled by grid load + extra-bonus spray)
     if (data.buildingId === 'mini_fusion_plant') {
       const isFiring = powerKw > 0.5;
+      const isFuelThrottled = !isFiring && status !== 'STARVED' && status !== 'HALT';
       return (
         <div className="flex w-full items-center gap-2">
           <div
             className={cn(
               'flex h-11 w-11 shrink-0 items-center justify-center rounded-[3px] border bg-cell',
-              isFiring ? 'border-sky/55' : 'border-danger/50',
+              isFiring
+                ? 'border-sky/55'
+                : isFuelThrottled
+                  ? 'border-subtle'
+                  : 'border-danger/50',
             )}
           >
             <GameIcon
@@ -1928,14 +2248,27 @@ export const FactoryNode = memo(function FactoryNode({
             />
           </div>
           <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-            <span
-              className={cn(
-                'truncate text-[11px] font-semibold leading-tight',
-                isFiring ? 'text-sky' : 'text-danger',
-              )}
-            >
-              {isFiring ? '氘核聚变发电' : '待接氘核燃料棒'}
-            </span>
+            <div className="flex items-center justify-between gap-1">
+              <span
+                className={cn(
+                  'truncate text-[11px] font-semibold leading-tight',
+                  isFiring
+                    ? 'text-sky'
+                    : isFuelThrottled
+                      ? 'text-fg-secondary'
+                      : 'text-danger',
+                )}
+              >
+                {isFiring
+                  ? '氘核聚变发电'
+                  : isFuelThrottled
+                    ? '节流待机 (0耗棒)'
+                    : '待接氘核燃料棒'}
+              </span>
+              <span className="shrink-0 text-[10px] font-bold text-fg-muted tabular-nums">
+                {loadRatioPct}%
+              </span>
+            </div>
             <span
               className={cn(
                 'text-[15.5px] font-extrabold leading-tight tabular-nums',
@@ -1949,15 +2282,20 @@ export const FactoryNode = memo(function FactoryNode({
       );
     }
 
-    // 5h2. Artificial Star (md: 210px, antimatter_fuel_rod -> +72.00 MW)
+    // 5h2. Artificial Star (md: 220px, antimatter_fuel_rod -> +72.00 MW, up to +144 MW with Mk.III spray)
     if (data.buildingId === 'artificial_star') {
       const isFiring = powerKw > 0.5;
+      const isFuelThrottled = !isFiring && status !== 'STARVED' && status !== 'HALT';
       return (
         <div className="flex w-full items-center gap-2">
           <div
             className={cn(
               'flex h-11 w-11 shrink-0 items-center justify-center rounded-[3px] border bg-cell',
-              isFiring ? 'border-amber/55' : 'border-danger/50',
+              isFiring
+                ? 'border-amber/55'
+                : isFuelThrottled
+                  ? 'border-subtle'
+                  : 'border-danger/50',
             )}
           >
             <GameIcon
@@ -1970,16 +2308,27 @@ export const FactoryNode = memo(function FactoryNode({
             />
           </div>
           <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-            <span
-              className={cn(
-                'truncate text-[11px] font-semibold leading-tight tabular-nums',
-                isFiring ? 'text-amber' : 'text-danger',
-              )}
-            >
-              {isFiring
-                ? `湮灭燃棒 ${throughput.toFixed(2)}/m`
-                : '待接反物质燃料棒'}
-            </span>
+            <div className="flex items-center justify-between gap-1">
+              <span
+                className={cn(
+                  'truncate text-[11px] font-semibold leading-tight tabular-nums',
+                  isFiring
+                    ? 'text-amber'
+                    : isFuelThrottled
+                      ? 'text-fg-secondary'
+                      : 'text-danger',
+                )}
+              >
+                {isFiring
+                  ? `湮灭燃棒 ${throughput.toFixed(2)}/m`
+                  : isFuelThrottled
+                    ? '节流待机 (0耗棒)'
+                    : '待接反物质燃料棒'}
+              </span>
+              <span className="shrink-0 text-[10px] font-bold text-fg-muted tabular-nums">
+                {loadRatioPct}%
+              </span>
+            </div>
             <span
               className={cn(
                 'text-[15.5px] font-extrabold leading-tight tabular-nums',
@@ -2025,70 +2374,98 @@ export const FactoryNode = memo(function FactoryNode({
       );
     }
 
-    // 6. Extractors (md: 210px)
+    // 6. Extractors (md: 220px; miner_mk2 displays overclock & drone direct-supply status)
     if (
       data.buildingId === 'miner_mk1' ||
       data.buildingId === 'miner_mk2' ||
       data.buildingId === 'water_pump' ||
       data.buildingId === 'oil_extractor'
     ) {
+      const isMinerMk2 = data.buildingId === 'miner_mk2';
+      const directPoolStock =
+        isMinerMk2 && extractorItemId
+          ? Math.floor(runtime?.logisticsStorage?.[extractorItemId] ?? 0)
+          : 0;
       return (
-        <div className="flex w-full items-center gap-2">
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[3px] border border-subtle bg-cell">
-            {extractorItem ? (
-              <GameIcon
-                kind="item"
-                id={extractorItem.id}
-                size={36}
-                alt={extractorItem.name}
-                fallbackCode={extractorItem.shortCode}
-                fallbackTone={extractorItem.tone}
-              />
-            ) : (
-              <span className="text-center text-[9.5px] font-bold leading-tight text-fg-muted">
-                待接
-                <br />
-                矿脉
+        <div className="flex w-full flex-col gap-1.5">
+          <div className="flex w-full items-center gap-2">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[3px] border border-subtle bg-cell">
+              {extractorItem ? (
+                <GameIcon
+                  kind="item"
+                  id={extractorItem.id}
+                  size={36}
+                  alt={extractorItem.name}
+                  fallbackCode={extractorItem.shortCode}
+                  fallbackTone={extractorItem.tone}
+                />
+              ) : (
+                <span className="text-center text-[9.5px] font-bold leading-tight text-fg-muted">
+                  待接
+                  <br />
+                  矿脉
+                </span>
+              )}
+            </div>
+            <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+              <span
+                className={cn(
+                  'truncate text-[11.5px] font-bold leading-tight',
+                  extractorItem
+                    ? TONE_TEXT_CLASS[extractorItem.tone]
+                    : 'text-fg-muted',
+                )}
+              >
+                {extractorItem ? extractorItem.name : '未接入矿脉'}
               </span>
-            )}
+              <span
+                className={cn(
+                  'text-[15.5px] font-extrabold leading-tight tabular-nums',
+                  throughput > 0 ? TONE_TEXT_CLASS[statusTone] : 'text-fg-muted',
+                )}
+              >
+                {throughput.toFixed(1)}{' '}
+                <span className="text-[10.5px] font-semibold">/m</span>
+              </span>
+            </div>
           </div>
-          <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-            <span
-              className={cn(
-                'truncate text-[11.5px] font-bold leading-tight',
-                extractorItem
-                  ? TONE_TEXT_CLASS[extractorItem.tone]
-                  : 'text-fg-muted',
+          {isMinerMk2 && (minerDirectSupply || minerOverclockRatio > 1.001) ? (
+            <div className="flex items-center justify-between gap-1 rounded-[2px] border border-subtle bg-cell px-1.5 py-0.5 text-[10px] tabular-nums">
+              {minerDirectSupply ? (
+                <span className="inline-flex items-center gap-1 font-semibold text-sky">
+                  <Plane className="h-3 w-3" />
+                  <span>无人机直供</span>
+                </span>
+              ) : (
+                <span className="text-fg-muted">仅传送带出矿</span>
               )}
-            >
-              {extractorItem ? extractorItem.name : '未接入矿脉'}
-            </span>
-            <span
-              className={cn(
-                'text-[15.5px] font-extrabold leading-tight tabular-nums',
-                throughput > 0 ? TONE_TEXT_CLASS[statusTone] : 'text-fg-muted',
-              )}
-            >
-              {throughput.toFixed(1)}{' '}
-              <span className="text-[10.5px] font-semibold">/m</span>
-            </span>
-          </div>
+              <span className="font-bold text-fg-secondary">
+                {minerDirectSupply ? `${directPoolStock}/500` : `${Math.round(minerOverclockRatio * 100)}%`}
+              </span>
+            </div>
+          ) : null}
         </div>
       );
     }
 
-    // 7. Thermal Power Plant (md: 210px)
+    // 7. Thermal Power Plant (md: 220px, throttled by grid load)
     if (data.buildingId === 'thermal_power_plant') {
       const isThermalFiring = powerKw > 0.5 && Boolean(fuelItem);
+      const isFuelThrottled =
+        !isThermalFiring && status !== 'STARVED' && status !== 'HALT' && Boolean(fuelItem);
       return (
         <div className="flex w-full items-center gap-2">
           <div
             className={cn(
               'flex h-11 w-11 shrink-0 items-center justify-center rounded-[3px] border bg-cell',
-              isThermalFiring ? 'border-amber/50' : 'border-danger/50',
+              isThermalFiring
+                ? 'border-amber/50'
+                : isFuelThrottled
+                  ? 'border-subtle'
+                  : 'border-danger/50',
             )}
           >
-            {isThermalFiring && fuelItem ? (
+            {fuelItem ? (
               <GameIcon
                 kind="item"
                 id={fuelItem.id}
@@ -2102,16 +2479,27 @@ export const FactoryNode = memo(function FactoryNode({
             )}
           </div>
           <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-            <span
-              className={cn(
-                'truncate text-[11px] font-semibold leading-tight',
-                isThermalFiring ? 'text-amber' : 'text-danger',
-              )}
-            >
-              {isThermalFiring && fuelItem
-                ? `燃烧: ${fuelItem.name}`
-                : '待接入燃料'}
-            </span>
+            <div className="flex items-center justify-between gap-1">
+              <span
+                className={cn(
+                  'truncate text-[11px] font-semibold leading-tight',
+                  isThermalFiring
+                    ? 'text-amber'
+                    : isFuelThrottled
+                      ? 'text-fg-secondary'
+                      : 'text-danger',
+                )}
+              >
+                {isThermalFiring && fuelItem
+                  ? `燃烧: ${fuelItem.name}`
+                  : isFuelThrottled
+                    ? '节流待机 (0耗料)'
+                    : '待接入燃料'}
+              </span>
+              <span className="shrink-0 text-[10px] font-bold text-fg-muted tabular-nums">
+                {loadRatioPct}%
+              </span>
+            </div>
             <span
               className={cn(
                 'text-[15.5px] font-extrabold leading-tight tabular-nums',
@@ -2125,8 +2513,9 @@ export const FactoryNode = memo(function FactoryNode({
       );
     }
 
-    // 8. Ray Receiver (md: 210px — power / photon dual mode + graviton lens 2x catalyst)
+    // 8. Ray Receiver (md: 220px — power / photon dual mode + graviton lens 2x~4x catalyst)
     if (data.buildingId === 'ray_receiver') {
+      const receiverMaxMw = Number((15 * rayLensCatalystMult).toFixed(2));
       return (
         <div className="flex w-full flex-col gap-1.5">
           <div className="flex items-center justify-between gap-1">
@@ -2134,7 +2523,7 @@ export const FactoryNode = memo(function FactoryNode({
               {rayReceiverIsPhoton ? '☀ 光子生成' : '⚡ 并网发电'}
             </StateTag>
             <StateTag tone={rayReceiverHasLens ? 'teal' : 'muted'}>
-              {rayReceiverHasLens ? '透镜 ×2' : '无催化'}
+              {rayReceiverHasLens ? `透镜 ×${rayLensCatalystMult}` : '无催化'}
             </StateTag>
           </div>
           {rayReceiverIsPhoton ? (
@@ -2150,9 +2539,14 @@ export const FactoryNode = memo(function FactoryNode({
                 />
               </div>
               <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-                <span className="truncate text-[10.5px] font-semibold text-amber">
-                  临界光子凝聚
-                </span>
+                <div className="flex items-center justify-between gap-1">
+                  <span className="truncate text-[10.5px] font-semibold text-amber">
+                    临界光子凝聚
+                  </span>
+                  <span className="shrink-0 text-[10px] font-bold text-fg-muted tabular-nums">
+                    {loadRatioPct}%
+                  </span>
+                </div>
                 <span
                   className={cn(
                     'text-[14.5px] font-extrabold leading-tight tabular-nums',
@@ -2172,8 +2566,8 @@ export const FactoryNode = memo(function FactoryNode({
                 tone={powerKw > 0 ? 'teal' : 'muted'}
               />
               <KvRow
-                label="接收上限"
-                value={rayReceiverHasLens ? '+30.00 MW' : '+15.00 MW'}
+                label="上限 / 负载"
+                value={`+${receiverMaxMw.toFixed(2)} MW · ${loadRatioPct}%`}
                 tone="purple"
               />
             </div>
@@ -2792,7 +3186,7 @@ export const FactoryNode = memo(function FactoryNode({
                 headerBadge={headerBadge}
                 headerMeta={headerMeta}
                 headerMetaTone={headerMetaTone}
-                statusLabel={formatStatusLabel(status)}
+                statusLabel={displayStatusLabel}
                 statusTone={statusTone}
                 faultTone={faultTone}
                 bufferRatio={bufferRatio}

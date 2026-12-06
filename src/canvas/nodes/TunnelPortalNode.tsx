@@ -267,6 +267,7 @@ export const TunnelPortalNode = memo(function TunnelPortalNode({
         {isExit ? (
           <>
             <EngineeringHandle
+              nodeId={id}
               id="ug-in"
               direction="in"
               position={rotationSpec.inputPosition}
@@ -275,6 +276,7 @@ export const TunnelPortalNode = memo(function TunnelPortalNode({
               className="!border-dashed !opacity-60"
             />
             <EngineeringHandle
+              nodeId={id}
               id="out-0"
               direction="out"
               position={rotationSpec.outputPosition}
@@ -285,6 +287,7 @@ export const TunnelPortalNode = memo(function TunnelPortalNode({
         ) : (
           <>
             <EngineeringHandle
+              nodeId={id}
               id="in-0"
               direction="in"
               position={rotationSpec.inputPosition}
@@ -292,6 +295,7 @@ export const TunnelPortalNode = memo(function TunnelPortalNode({
               title={`地上入地口 (${rotationSpec.inputSideLabel})`}
             />
             <EngineeringHandle
+              nodeId={id}
               id="ug-out"
               direction="out"
               position={rotationSpec.outputPosition}

@@ -2,6 +2,7 @@ import {
   BaseEdge,
   EdgeLabelRenderer,
   useReactFlow,
+  useStoreApi,
   type Edge,
   type EdgeProps,
 } from '@xyflow/react';
@@ -23,7 +24,7 @@ import {
   resolveNodeHandlePositionFromGraph,
   validateSurfaceBeltRoute,
 } from '../beltGeometry';
-import { snapPointToBeltLane } from '../layoutCollision';
+import { getNodeBounds, snapPointToBeltLane } from '../layoutCollision';
 import { useCanvasInteractionStore } from '../useCanvasInteractionStore';
 
 const LABEL_TONE_TEXT: Record<SemanticTone, string> = {
@@ -70,6 +71,7 @@ export const EngineeringEdge = memo(function EngineeringEdge({
   data,
 }: EdgeProps<Edge<EngineeringEdgeData>>) {
   const { screenToFlowPosition } = useReactFlow();
+  const rfStoreApi = useStoreApi();
   const runtime = useEdgeRuntime(id);
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
   const isDragConflicting = useCanvasInteractionStore((s) =>
@@ -90,9 +92,43 @@ export const EngineeringEdge = memo(function EngineeringEdge({
     ? edgeWpPreview.waypoints
     : data?.waypoints;
 
+  // Read endpoint node bounding boxes so SVG hit/selection path matches back-side detour routing identically
+  const rfLookup = rfStoreApi.getState().nodeLookup;
+  const graphStateForBounds = useGraphStore.getState();
+  const activeGraphForBounds =
+    graphStateForBounds.graphs[graphStateForBounds.activeBoardId];
+  const srcInt = rfLookup.get(source);
+  const tgtInt = rfLookup.get(target);
+  const srcGraphNode = !srcInt
+    ? activeGraphForBounds?.nodes.find((n) => n.id === source)
+    : undefined;
+  const tgtGraphNode = !tgtInt
+    ? activeGraphForBounds?.nodes.find((n) => n.id === target)
+    : undefined;
+  const srcBounds = srcInt
+    ? {
+        x: srcInt.internals.positionAbsolute.x,
+        y: srcInt.internals.positionAbsolute.y,
+        width: srcInt.measured?.width ?? 220,
+        height: srcInt.measured?.height ?? 110,
+      }
+    : srcGraphNode
+      ? getNodeBounds(srcGraphNode)
+      : undefined;
+  const tgtBounds = tgtInt
+    ? {
+        x: tgtInt.internals.positionAbsolute.x,
+        y: tgtInt.internals.positionAbsolute.y,
+        width: tgtInt.measured?.width ?? 220,
+        height: tgtInt.measured?.height ?? 110,
+      }
+    : tgtGraphNode
+      ? getNodeBounds(tgtGraphNode)
+      : undefined;
+
   const geom = buildBeltEdgeGeometry(
-    { x: sourceX, y: sourceY, position: sourcePosition },
-    { x: targetX, y: targetY, position: targetPosition },
+    { x: sourceX, y: sourceY, position: sourcePosition, nodeBounds: srcBounds },
+    { x: targetX, y: targetY, position: targetPosition, nodeBounds: tgtBounds },
     !isUnderground && !isVeinCoupling ? activeWaypoints : undefined,
   );
   const { svgPath: edgePath, labelX, labelY } = geom;

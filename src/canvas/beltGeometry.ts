@@ -5,7 +5,11 @@ import {
   type InternalNode,
   type Node,
 } from '@xyflow/react';
-import { getNodePorts, isVeinCouplingBuildingPair } from '@/data/ports';
+import {
+  getNodePorts,
+  isVeinCouplingBuildingPair,
+  validateConnection,
+} from '@/data/ports';
 import type {
   BeltWaypoint,
   EngineeringEdgeData,
@@ -13,20 +17,27 @@ import type {
   NodeRotation,
 } from '@/types';
 import {
+  BELT_BUILDING_CLEARANCE,
+  BELT_PORT_WELD_TRIM_PX,
   BELT_TRACK_CLEARANCE_PX,
   CANVAS_GRID_SIZE,
   MIN_TUNNEL_SPAN,
   checkBeltPolylineHitsBuildings,
+  estimateNodeSize,
   getFactoryPortLaneOffsetPx,
   getNodeBounds,
+  segmentIntersectsRect,
   segmentsCrossOrOverlap,
   snapPointToBeltLane,
   snapPointToCanvasGrid,
+  snapToBeltLane,
+  type Rect2D,
 } from './layoutCollision';
 import { getRotationSpec, normalizeNodeRotation } from './rotation';
 
 export const BELT_EDGE_BORDER_RADIUS = 4;
 export const BELT_EDGE_OFFSET = 18;
+export const MAGNETIC_PORT_SNAP_RADIUS_PX = 28;
 
 export interface Point2D {
   x: number;
@@ -53,6 +64,8 @@ export interface ResolvedHandle {
   x: number;
   y: number;
   position: Position;
+  /** Optional owning node bounding box in flow coordinates for clean back-side detour routing. */
+  nodeBounds?: Rect2D;
 }
 
 const SVG_SEGMENT_RE =
@@ -218,6 +231,347 @@ export function buildRoundedPolylineSvgPath(
   return cmds.join(' ');
 }
 
+function clearBeltLaneLess(edge: number, minClear = 8): number {
+  let lane = snapToBeltLane(edge - minClear);
+  while (lane > edge - minClear) {
+    lane -= CANVAS_GRID_SIZE;
+  }
+  return lane;
+}
+
+function clearBeltLaneGreater(edge: number, minClear = 8): number {
+  let lane = snapToBeltLane(edge + minClear);
+  while (lane < edge + minClear) {
+    lane += CANVAS_GRID_SIZE;
+  }
+  return lane;
+}
+
+function getHandleOutPoint(handle: ResolvedHandle): Point2D {
+  const box = handle.nodeBounds;
+  if (box) {
+    switch (handle.position) {
+      case Position.Left:
+        return { x: clearBeltLaneLess(box.x, 8), y: handle.y };
+      case Position.Right:
+        return { x: clearBeltLaneGreater(box.x + box.width, 8), y: handle.y };
+      case Position.Top:
+        return { x: handle.x, y: clearBeltLaneLess(box.y, 8) };
+      case Position.Bottom:
+        return { x: handle.x, y: clearBeltLaneGreater(box.y + box.height, 8) };
+    }
+  }
+  const n = getHandleNormal(handle.position);
+  return {
+    x: handle.x + n.x * CANVAS_GRID_SIZE,
+    y: handle.y + n.y * CANVAS_GRID_SIZE,
+  };
+}
+
+function pointStrictlyInsideBox(p: Point2D, box: Rect2D, inset = 2): boolean {
+  return (
+    p.x > box.x + inset &&
+    p.x < box.x + box.width - inset &&
+    p.y > box.y + inset &&
+    p.y < box.y + box.height - inset
+  );
+}
+
+function polylineHitsBox(
+  points: readonly Point2D[],
+  box: Rect2D,
+  role: 'source' | 'target' | 'obstacle',
+  padding = -2,
+): boolean {
+  const segCount = points.length - 1;
+  for (let i = 0; i < segCount; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    const trimStart = role === 'source' && i === 0 ? BELT_PORT_WELD_TRIM_PX : 0;
+    const trimEnd =
+      role === 'target' && i === segCount - 1 ? BELT_PORT_WELD_TRIM_PX : 0;
+    if (trimStart > 0 || trimEnd > 0) {
+      const trimmed = trimSegmentEnds(a, b, trimStart, trimEnd);
+      if (!trimmed) {
+        if (
+          (trimStart > 0 && pointStrictlyInsideBox(b, box, 2)) ||
+          (trimEnd > 0 && pointStrictlyInsideBox(a, box, 2))
+        ) {
+          return true;
+        }
+        continue;
+      }
+      if (segmentIntersectsRect(trimmed[0], trimmed[1], box, padding)) {
+        return true;
+      }
+      continue;
+    }
+    if (segmentIntersectsRect(a, b, box, padding)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function segmentsHitBox(
+  points: readonly Point2D[],
+  box: Rect2D,
+  padding = 2,
+): boolean {
+  for (let i = 0; i < points.length - 1; i++) {
+    if (segmentIntersectsRect(points[i], points[i + 1], box, padding)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function polylineLengthAndBends(points: readonly Point2D[]): {
+  length: number;
+  bends: number;
+} {
+  let length = 0;
+  for (let i = 0; i < points.length - 1; i++) {
+    length += Math.hypot(
+      points[i + 1].x - points[i].x,
+      points[i + 1].y - points[i].y,
+    );
+  }
+  return { length, bends: Math.max(0, points.length - 2) };
+}
+
+/**
+ * Routes orthogonally between `from` and `to` while avoiding `box` (used when entering
+ * a target port or leaving a source port from the back/side of a building card).
+ */
+function routeOrthogonalAroundSingleBox(
+  from: Point2D,
+  to: Point2D,
+  box: Rect2D,
+  preferHorizFirst: boolean,
+): Point2D[] {
+  const candidates: Point2D[][] = [];
+
+  // 1. Direct L-bends (try preferred axis first)
+  const makeL = (horizFirst: boolean): Point2D[] => {
+    const out: Point2D[] = [{ x: from.x, y: from.y }];
+    appendOrthogonalStep(out, to, horizFirst);
+    return simplifyOrthogonalPoints(out);
+  };
+  candidates.push(makeL(preferHorizFirst));
+  candidates.push(makeL(!preferHorizFirst));
+
+  // 2. Detour above / below box (horizontal corridors)
+  const aboveY = clearBeltLaneLess(box.y, 8);
+  const belowY = clearBeltLaneGreater(box.y + box.height, 8);
+  for (const laneY of [aboveY, belowY]) {
+    candidates.push(
+      simplifyOrthogonalPoints([
+        from,
+        { x: from.x, y: laneY },
+        { x: to.x, y: laneY },
+        to,
+      ]),
+    );
+  }
+
+  // 3. Detour left / right of box (vertical corridors)
+  const leftX = clearBeltLaneLess(box.x, 8);
+  const rightX = clearBeltLaneGreater(box.x + box.width, 8);
+  for (const laneX of [leftX, rightX]) {
+    candidates.push(
+      simplifyOrthogonalPoints([
+        from,
+        { x: laneX, y: from.y },
+        { x: laneX, y: to.y },
+        to,
+      ]),
+    );
+  }
+
+  // 4. 3-bend wrap around corner if from and to are on opposite sides
+  for (const laneY of [aboveY, belowY]) {
+    for (const laneX of [leftX, rightX]) {
+      candidates.push(
+        simplifyOrthogonalPoints([
+          from,
+          { x: from.x, y: laneY },
+          { x: laneX, y: laneY },
+          { x: laneX, y: to.y },
+          to,
+        ]),
+      );
+      candidates.push(
+        simplifyOrthogonalPoints([
+          from,
+          { x: laneX, y: from.y },
+          { x: laneX, y: laneY },
+          { x: to.x, y: laneY },
+          to,
+        ]),
+      );
+    }
+  }
+
+  let best: Point2D[] | null = null;
+  let bestScore = Infinity;
+  for (const cand of candidates) {
+    if (segmentsHitBox(cand, box, BELT_BUILDING_CLEARANCE)) continue;
+    const { length, bends } = polylineLengthAndBends(cand);
+    const score = length + bends * 12;
+    if (score < bestScore) {
+      bestScore = score;
+      best = cand;
+    }
+  }
+
+  return best ?? candidates[0];
+}
+
+/**
+ * Computes a clean orthogonal auto-routed belt polyline between `start` and `end`
+ * that detours around `start.nodeBounds` and `end.nodeBounds` along 20n+10 belt lanes
+ * whenever a direct smoothstep route would cut across the source or target building card.
+ */
+export function buildAutoOrthogonalBeltPoints(
+  start: ResolvedHandle,
+  end: ResolvedHandle,
+): Point2D[] | null {
+  const startBox = start.nodeBounds;
+  const endBox = end.nodeBounds;
+  if (!startBox && !endBox) return null;
+
+  const startOut = getHandleOutPoint(start);
+  const endOut = getHandleOutPoint(end);
+
+  const boxes: Rect2D[] = [];
+  if (startBox) boxes.push(startBox);
+  if (endBox) boxes.push(endBox);
+
+  const minX = Math.min(...boxes.map((b) => b.x));
+  const maxX = Math.max(...boxes.map((b) => b.x + b.width));
+  const minY = Math.min(...boxes.map((b) => b.y));
+  const maxY = Math.max(...boxes.map((b) => b.y + b.height));
+
+  const yCorridors: number[] = [
+    clearBeltLaneLess(minY, 8),
+    clearBeltLaneGreater(maxY, 8),
+  ];
+  const xCorridors: number[] = [
+    clearBeltLaneLess(minX, 8),
+    clearBeltLaneGreater(maxX, 8),
+  ];
+
+  // Add per-box skirts and any clear vertical/horizontal gap lane between startBox and endBox
+  if (startBox && endBox) {
+    yCorridors.push(
+      clearBeltLaneLess(startBox.y, 8),
+      clearBeltLaneGreater(startBox.y + startBox.height, 8),
+      clearBeltLaneLess(endBox.y, 8),
+      clearBeltLaneGreater(endBox.y + endBox.height, 8),
+    );
+    xCorridors.push(
+      clearBeltLaneLess(startBox.x, 8),
+      clearBeltLaneGreater(startBox.x + startBox.width, 8),
+      clearBeltLaneLess(endBox.x, 8),
+      clearBeltLaneGreater(endBox.x + endBox.width, 8),
+    );
+
+    const upperBottom = Math.min(
+      startBox.y + startBox.height,
+      endBox.y + endBox.height,
+    );
+    const lowerTop = Math.max(startBox.y, endBox.y);
+    if (lowerTop - upperBottom >= 12) {
+      yCorridors.push(snapToBeltLane((upperBottom + lowerTop) / 2));
+    }
+
+    const leftRight = Math.min(
+      startBox.x + startBox.width,
+      endBox.x + endBox.width,
+    );
+    const rightLeft = Math.max(startBox.x, endBox.x);
+    if (rightLeft - leftRight >= 12) {
+      xCorridors.push(snapToBeltLane((leftRight + rightLeft) / 2));
+    }
+  }
+
+  const uniqY = Array.from(new Set(yCorridors));
+  const uniqX = Array.from(new Set(xCorridors));
+
+  const candidates: Point2D[][] = [];
+  const pushCand = (mid: readonly Point2D[]) => {
+    candidates.push(
+      simplifyOrthogonalPoints([
+        { x: start.x, y: start.y },
+        startOut,
+        ...mid,
+        endOut,
+        { x: end.x, y: end.y },
+      ]),
+    );
+  };
+
+  // Direct L-paths between startOut and endOut
+  pushCand([{ x: endOut.x, y: startOut.y }]);
+  pushCand([{ x: startOut.x, y: endOut.y }]);
+
+  // 2-bend U/Z corridors
+  for (const ly of uniqY) {
+    pushCand([
+      { x: startOut.x, y: ly },
+      { x: endOut.x, y: ly },
+    ]);
+  }
+  for (const lx of uniqX) {
+    pushCand([
+      { x: lx, y: startOut.y },
+      { x: lx, y: endOut.y },
+    ]);
+  }
+
+  // 3-bend wrap paths for orthogonal/backside combinations
+  const outerY = [clearBeltLaneLess(minY, 8), clearBeltLaneGreater(maxY, 8)];
+  const outerX = [clearBeltLaneLess(minX, 8), clearBeltLaneGreater(maxX, 8)];
+  for (const ly of outerY) {
+    for (const lx of outerX) {
+      pushCand([
+        { x: startOut.x, y: ly },
+        { x: lx, y: ly },
+        { x: lx, y: endOut.y },
+      ]);
+      pushCand([
+        { x: lx, y: startOut.y },
+        { x: lx, y: ly },
+        { x: endOut.x, y: ly },
+      ]);
+    }
+  }
+
+  const evalWithPadding = (boxPadding: number): Point2D[] | null => {
+    let best: Point2D[] | null = null;
+    let bestScore = Infinity;
+    for (const cand of candidates) {
+      if (startBox && polylineHitsBox(cand, startBox, 'source', boxPadding)) {
+        continue;
+      }
+      if (endBox && polylineHitsBox(cand, endBox, 'target', boxPadding)) {
+        continue;
+      }
+      const { length, bends } = polylineLengthAndBends(cand);
+      const score = length + bends * 14;
+      if (score < bestScore) {
+        bestScore = score;
+        best = cand;
+      }
+    }
+    return best;
+  };
+
+  // Prefer routes with >= +2px clearance from both buildings; fall back to -2px endpoint clearance
+  return evalWithPadding(BELT_BUILDING_CLEARANCE) ?? evalWithPadding(-2);
+}
+
 export function buildCustomOrthogonalPoints(
   start: ResolvedHandle,
   end: ResolvedHandle,
@@ -225,19 +579,28 @@ export function buildCustomOrthogonalPoints(
 ): Point2D[] {
   const pts: Point2D[] = [{ x: start.x, y: start.y }];
 
-  // Step 1: exit start handle cleanly along its outward normal
+  // Step 1: exit start handle cleanly along its outward normal (detouring around source box if needed)
   const sNorm = getHandleNormal(start.position);
   const startHoriz = sNorm.x !== 0;
   const firstWp = waypoints[0];
   const firstDot =
     (firstWp.x - start.x) * sNorm.x + (firstWp.y - start.y) * sNorm.y;
   if (firstDot < 10) {
-    const stubOut = {
-      x: start.x + sNorm.x * BELT_EDGE_OFFSET,
-      y: start.y + sNorm.y * BELT_EDGE_OFFSET,
-    };
+    const stubOut = getHandleOutPoint(start);
     pts.push(stubOut);
-    appendOrthogonalStep(pts, firstWp, !startHoriz);
+    if (start.nodeBounds) {
+      const routed = routeOrthogonalAroundSingleBox(
+        stubOut,
+        firstWp,
+        start.nodeBounds,
+        !startHoriz,
+      );
+      for (let i = 1; i < routed.length; i++) {
+        pts.push(routed[i]);
+      }
+    } else {
+      appendOrthogonalStep(pts, firstWp, !startHoriz);
+    }
   } else {
     appendOrthogonalStep(pts, firstWp, startHoriz);
   }
@@ -252,22 +615,53 @@ export function buildCustomOrthogonalPoints(
     appendOrthogonalStep(pts, waypoints[i], !incomingHoriz);
   }
 
-  // Step 3: enter target handle cleanly along its inward normal
+  // Step 3: enter target handle cleanly along its inward normal (detouring around target box if approaching from behind/side)
   const eNorm = getHandleNormal(end.position);
   const endHoriz = eNorm.x !== 0;
   const lastPt = pts[pts.length - 1];
   const endDot =
     (lastPt.x - end.x) * eNorm.x + (lastPt.y - end.y) * eNorm.y;
   if (endDot < 10) {
-    const stubIn = {
-      x: end.x + eNorm.x * BELT_EDGE_OFFSET,
-      y: end.y + eNorm.y * BELT_EDGE_OFFSET,
-    };
-    appendOrthogonalStep(pts, stubIn, endHoriz);
+    const stubIn = getHandleOutPoint(end);
+    if (end.nodeBounds) {
+      const routed = routeOrthogonalAroundSingleBox(
+        lastPt,
+        stubIn,
+        end.nodeBounds,
+        endHoriz,
+      );
+      for (let i = 1; i < routed.length; i++) {
+        pts.push(routed[i]);
+      }
+    } else {
+      appendOrthogonalStep(pts, stubIn, endHoriz);
+    }
     pts.push({ x: end.x, y: end.y });
   } else {
     // Approach end along its port axis (horizontal into Left/Right, vertical into Top/Bottom)
-    appendOrthogonalStep(pts, { x: end.x, y: end.y }, !endHoriz);
+    const directTrial = simplifyOrthogonalPoints([
+      lastPt,
+      !endHoriz ? { x: end.x, y: lastPt.y } : { x: lastPt.x, y: end.y },
+      { x: end.x, y: end.y },
+    ]);
+    if (
+      end.nodeBounds &&
+      polylineHitsBox(directTrial, end.nodeBounds, 'target', -2)
+    ) {
+      const stubIn = getHandleOutPoint(end);
+      const routed = routeOrthogonalAroundSingleBox(
+        lastPt,
+        stubIn,
+        end.nodeBounds,
+        !endHoriz,
+      );
+      for (let i = 1; i < routed.length; i++) {
+        pts.push(routed[i]);
+      }
+      pts.push({ x: end.x, y: end.y });
+    } else {
+      appendOrthogonalStep(pts, { x: end.x, y: end.y }, !endHoriz);
+    }
   }
 
   return simplifyOrthogonalPoints(pts);
@@ -342,6 +736,36 @@ export function buildBeltEdgeGeometry(
       offset: BELT_EDGE_OFFSET,
     });
     const geom = buildSmoothStepGeometry(start, end);
+
+    // If the default smoothstep path cuts across source or target building card (e.g. backside/side approach),
+    // automatically detour cleanly along 20n+10 belt lanes outside the building envelope.
+    const hitsStartBox =
+      start.nodeBounds !== undefined &&
+      polylineHitsBox(geom.points, start.nodeBounds, 'source', -2);
+    const hitsEndBox =
+      end.nodeBounds !== undefined &&
+      polylineHitsBox(geom.points, end.nodeBounds, 'target', -2);
+    if (hitsStartBox || hitsEndBox) {
+      const detourPts = buildAutoOrthogonalBeltPoints(start, end);
+      if (detourPts && detourPts.length >= 2) {
+        const detourGeom = buildPolylineGeometryFromPoints(detourPts);
+        const detourSvg = buildRoundedPolylineSvgPath(
+          detourGeom.points,
+          BELT_EDGE_BORDER_RADIUS,
+        );
+        const mid = sampleGeometryAtDistance(
+          detourGeom,
+          detourGeom.totalLen * 0.5,
+        );
+        return {
+          ...detourGeom,
+          svgPath: detourSvg,
+          labelX: mid.x,
+          labelY: mid.y,
+        };
+      }
+    }
+
     return {
       ...geom,
       svgPath,
@@ -476,18 +900,25 @@ export function resolveNodeHandlePositionFromGraph(
 
   switch (fallbackPosition) {
     case Position.Top:
-      return { x: bounds.x + laneOffsetPx, y: bounds.y, position: fallbackPosition };
+      return {
+        x: bounds.x + laneOffsetPx,
+        y: bounds.y,
+        position: fallbackPosition,
+        nodeBounds: bounds,
+      };
     case Position.Right:
       return {
         x: bounds.x + bounds.width,
         y: bounds.y + laneOffsetPx,
         position: fallbackPosition,
+        nodeBounds: bounds,
       };
     case Position.Bottom:
       return {
         x: bounds.x + laneOffsetPx,
         y: bounds.y + bounds.height,
         position: fallbackPosition,
+        nodeBounds: bounds,
       };
     case Position.Left:
     default:
@@ -495,6 +926,7 @@ export function resolveNodeHandlePositionFromGraph(
         x: bounds.x,
         y: bounds.y + laneOffsetPx,
         position: fallbackPosition,
+        nodeBounds: bounds,
       };
   }
 }
@@ -938,16 +1370,37 @@ function positionOnBoxEdge(
   pos: Position,
   offsetRatio: number,
 ): ResolvedHandle {
+  const nodeBounds: Rect2D = { x: absX, y: absY, width, height };
   switch (pos) {
     case Position.Top:
-      return { x: absX + width * offsetRatio, y: absY, position: pos };
+      return {
+        x: absX + width * offsetRatio,
+        y: absY,
+        position: pos,
+        nodeBounds,
+      };
     case Position.Right:
-      return { x: absX + width, y: absY + height * offsetRatio, position: pos };
+      return {
+        x: absX + width,
+        y: absY + height * offsetRatio,
+        position: pos,
+        nodeBounds,
+      };
     case Position.Bottom:
-      return { x: absX + width * offsetRatio, y: absY + height, position: pos };
+      return {
+        x: absX + width * offsetRatio,
+        y: absY + height,
+        position: pos,
+        nodeBounds,
+      };
     case Position.Left:
     default:
-      return { x: absX, y: absY + height * offsetRatio, position: pos };
+      return {
+        x: absX,
+        y: absY + height * offsetRatio,
+        position: pos,
+        nodeBounds,
+      };
   }
 }
 
@@ -962,6 +1415,26 @@ export function resolveHandlePosition(
   const rotSpec = getRotationSpec(rotation);
   const fallbackPosition =
     kind === 'source' ? rotSpec.outputPosition : rotSpec.inputPosition;
+  const estSize = nodeData?.buildingId
+    ? estimateNodeSize(nodeData)
+    : { width: 220, height: 110 };
+  const resolvedW =
+    nodeData?.buildingId === 'belt_junction' ||
+    nodeData?.buildingId === 'underground_tunnel'
+      ? (nodeInternal.measured?.width ?? 20)
+      : (nodeInternal.measured?.width ?? estSize.width);
+  const resolvedH =
+    nodeData?.buildingId === 'belt_junction' ||
+    nodeData?.buildingId === 'underground_tunnel'
+      ? (nodeInternal.measured?.height ?? 20)
+      : (nodeInternal.measured?.height ?? estSize.height);
+  const nodeBounds: Rect2D = {
+    x: abs.x,
+    y: abs.y,
+    width: resolvedW,
+    height: resolvedH,
+  };
+
   const list = nodeInternal.internals.handleBounds?.[kind];
   if (list && list.length > 0) {
     const matched =
@@ -971,32 +1444,43 @@ export function resolveHandlePosition(
     const hy = abs.y + matched.y;
     switch (pos) {
       case Position.Top:
-        return { x: hx + matched.width / 2, y: hy, position: pos };
+        return { x: hx + matched.width / 2, y: hy, position: pos, nodeBounds };
       case Position.Right:
-        return { x: hx + matched.width, y: hy + matched.height / 2, position: pos };
+        return {
+          x: hx + matched.width,
+          y: hy + matched.height / 2,
+          position: pos,
+          nodeBounds,
+        };
       case Position.Bottom:
-        return { x: hx + matched.width / 2, y: hy + matched.height, position: pos };
+        return {
+          x: hx + matched.width / 2,
+          y: hy + matched.height,
+          position: pos,
+          nodeBounds,
+        };
       case Position.Left:
       default:
-        return { x: hx, y: hy + matched.height / 2, position: pos };
+        return { x: hx, y: hy + matched.height / 2, position: pos, nodeBounds };
     }
   }
 
   if (nodeData?.buildingId === 'belt_junction') {
-    const width = nodeInternal.measured?.width ?? 20;
-    const height = nodeInternal.measured?.height ?? 20;
     const pos = getJunctionSidePosition(rotation, handleId, kind);
-    return positionOnBoxEdge(abs.x, abs.y, width, height, pos, 0.5);
+    return positionOnBoxEdge(abs.x, abs.y, resolvedW, resolvedH, pos, 0.5);
   }
 
   if (nodeData?.buildingId === 'underground_tunnel') {
-    const width = nodeInternal.measured?.width ?? 20;
-    const height = nodeInternal.measured?.height ?? 20;
-    return positionOnBoxEdge(abs.x, abs.y, width, height, fallbackPosition, 0.5);
+    return positionOnBoxEdge(
+      abs.x,
+      abs.y,
+      resolvedW,
+      resolvedH,
+      fallbackPosition,
+      0.5,
+    );
   }
 
-  const width = nodeInternal.measured?.width ?? 220;
-  const height = nodeInternal.measured?.height ?? 110;
   if (nodeData?.buildingId) {
     const ports = getNodePorts(nodeData);
     const portList = kind === 'source' ? ports.outputs : ports.inputs;
@@ -1012,22 +1496,29 @@ export function resolveHandlePosition(
       idx,
       Math.max(1, portList.length),
       isVerticalEdge,
-      width,
+      resolvedW,
     );
     switch (fallbackPosition) {
       case Position.Top:
-        return { x: abs.x + laneOffsetPx, y: abs.y, position: fallbackPosition };
+        return {
+          x: abs.x + laneOffsetPx,
+          y: abs.y,
+          position: fallbackPosition,
+          nodeBounds,
+        };
       case Position.Right:
         return {
-          x: abs.x + width,
+          x: abs.x + resolvedW,
           y: abs.y + laneOffsetPx,
           position: fallbackPosition,
+          nodeBounds,
         };
       case Position.Bottom:
         return {
           x: abs.x + laneOffsetPx,
-          y: abs.y + height,
+          y: abs.y + resolvedH,
           position: fallbackPosition,
+          nodeBounds,
         };
       case Position.Left:
       default:
@@ -1035,14 +1526,15 @@ export function resolveHandlePosition(
           x: abs.x,
           y: abs.y + laneOffsetPx,
           position: fallbackPosition,
+          nodeBounds,
         };
     }
   }
   return positionOnBoxEdge(
     abs.x,
     abs.y,
-    width,
-    height,
+    resolvedW,
+    resolvedH,
     fallbackPosition,
     0.5,
   );
@@ -1132,4 +1624,141 @@ export function pickJunctionSideHandle(
     case 270: // B->T: in-1 is Left (dx < 0), in-2 is Right (dx >= 0)
       return dx < 0 ? 'in-1' : 'in-2';
   }
+}
+
+export interface MagneticTargetPortMatch {
+  nodeId: string;
+  handleId: string;
+  buildingLabel: string;
+  portLabel: string;
+  x: number;
+  y: number;
+  position: Position;
+  nodeBounds?: Rect2D;
+  distance: number;
+  valid: boolean;
+  invalidReason: string | null;
+}
+
+/**
+ * Finds the best target input handle within `radiusPx` (default 28px) of `rawFlowPos`
+ * across FactoryNode, BeltJunctionNode, and TunnelPortalNode inputs, validating
+ * occupancy & material/vein compatibility via `validateConnection`.
+ */
+export function findMagneticTargetPort(params: {
+  rawFlowPos: Point2D;
+  sourceNodeId: string;
+  sourceHandle: string;
+  nodes: readonly Node<FactoryNodeData>[];
+  edges: readonly Edge<EngineeringEdgeData>[];
+  nodeLookup?: ReadonlyMap<string, InternalNode>;
+  radiusPx?: number;
+}): MagneticTargetPortMatch | null {
+  const {
+    rawFlowPos,
+    sourceNodeId,
+    sourceHandle,
+    nodes,
+    edges,
+    nodeLookup,
+    radiusPx = MAGNETIC_PORT_SNAP_RADIUS_PX,
+  } = params;
+
+  const isSourceUnderground = sourceHandle === 'ug-out';
+  let bestValid: MagneticTargetPortMatch | null = null;
+  let bestInvalid: MagneticTargetPortMatch | null = null;
+
+  for (const node of nodes) {
+    if (node.id === sourceNodeId) continue;
+
+    const internal = nodeLookup?.get(node.id);
+    const bounds = internal
+      ? {
+          x: internal.internals.positionAbsolute.x,
+          y: internal.internals.positionAbsolute.y,
+          width:
+            node.data.buildingId === 'belt_junction' ||
+            node.data.buildingId === 'underground_tunnel'
+              ? (internal.measured?.width ?? 20)
+              : (internal.measured?.width ?? estimateNodeSize(node.data).width),
+          height:
+            node.data.buildingId === 'belt_junction' ||
+            node.data.buildingId === 'underground_tunnel'
+              ? (internal.measured?.height ?? 20)
+              : (internal.measured?.height ?? estimateNodeSize(node.data).height),
+        }
+      : getNodeBounds(node);
+
+    // Fast AABB reject before scanning individual ports
+    const expand = radiusPx + 12;
+    if (
+      rawFlowPos.x < bounds.x - expand ||
+      rawFlowPos.x > bounds.x + bounds.width + expand ||
+      rawFlowPos.y < bounds.y - expand ||
+      rawFlowPos.y > bounds.y + bounds.height + expand
+    ) {
+      continue;
+    }
+
+    const inputPorts = getNodePorts(node.data).inputs;
+    if (inputPorts.length === 0) continue;
+
+    for (const port of inputPorts) {
+      // Surface belts should not snap to subterranean ug-in tunnel ports
+      if (!isSourceUnderground && port.kind === 'underground') continue;
+
+      const resolved = internal
+        ? resolveHandlePosition(internal, 'target', port.id)
+        : resolveNodeHandlePositionFromGraph(node, 'target', port.id);
+      const distance = Math.hypot(
+        rawFlowPos.x - resolved.x,
+        rawFlowPos.y - resolved.y,
+      );
+      if (distance > radiusPx) continue;
+
+      const check = validateConnection(
+        {
+          source: sourceNodeId,
+          sourceHandle,
+          target: node.id,
+          targetHandle: port.id,
+        },
+        nodes,
+        edges,
+      );
+
+      const candidate: MagneticTargetPortMatch = {
+        nodeId: node.id,
+        handleId: port.id,
+        buildingLabel: node.data.label,
+        portLabel: port.label,
+        x: resolved.x,
+        y: resolved.y,
+        position: resolved.position,
+        nodeBounds: resolved.nodeBounds ?? bounds,
+        distance,
+        valid: check.valid,
+        invalidReason: check.valid ? null : (check.reason ?? '端口不兼容'),
+      };
+
+      if (candidate.valid) {
+        if (!bestValid || candidate.distance < bestValid.distance) {
+          bestValid = candidate;
+        }
+      } else {
+        if (!bestInvalid || candidate.distance < bestInvalid.distance) {
+          bestInvalid = candidate;
+        }
+      }
+    }
+  }
+
+  // Prefer a valid port within snap radius unless cursor is directly centered on an invalid port (<= 7px)
+  if (bestValid && bestInvalid) {
+    if (bestInvalid.distance <= 7 && bestInvalid.distance < bestValid.distance) {
+      return bestInvalid;
+    }
+    return bestValid;
+  }
+  return bestValid ?? bestInvalid;
 }

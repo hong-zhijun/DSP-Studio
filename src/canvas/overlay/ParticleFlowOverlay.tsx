@@ -313,6 +313,106 @@ function evalQuadBezier(
   return { x, y, tx, ty };
 }
 
+function drawLogisticsBot(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  angle: number,
+  loaded: boolean,
+  cargoColor: string,
+  palette: CanvasPalette,
+): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+
+  if (loaded) {
+    ctx.globalAlpha = 0.94;
+    ctx.fillStyle = cargoColor;
+    ctx.fillRect(-3.2, -3.2, 6.4, 6.4);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = palette.fgPrimary;
+    ctx.strokeRect(-3.2, -3.2, 6.4, 6.4);
+
+    // Crisp leading beacon square
+    ctx.fillStyle = palette.teal;
+    ctx.fillRect(1.2, -1, 2, 2);
+  } else {
+    ctx.globalAlpha = 0.58;
+    ctx.fillStyle = palette.bgPanel;
+    ctx.fillRect(-2.6, -2.6, 5.2, 5.2);
+    ctx.lineWidth = 1.1;
+    ctx.strokeStyle = palette.fgMuted;
+    ctx.strokeRect(-2.6, -2.6, 5.2, 5.2);
+  }
+
+  ctx.restore();
+}
+
+function drawCadLockReticleAndLabel(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  ok: boolean,
+  label: string,
+  palette: CanvasPalette,
+): void {
+  const accent = ok ? palette.teal : palette.red;
+  const r = 10;
+  const c = 4;
+
+  ctx.save();
+  ctx.globalAlpha = 0.96;
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  // Top-left
+  ctx.moveTo(x - r, y - r + c);
+  ctx.lineTo(x - r, y - r);
+  ctx.lineTo(x - r + c, y - r);
+  // Top-right
+  ctx.moveTo(x + r - c, y - r);
+  ctx.lineTo(x + r, y - r);
+  ctx.lineTo(x + r, y - r + c);
+  // Bottom-left
+  ctx.moveTo(x - r, y + r - c);
+  ctx.lineTo(x - r, y + r);
+  ctx.lineTo(x - r + c, y + r);
+  // Bottom-right
+  ctx.moveTo(x + r - c, y + r);
+  ctx.lineTo(x + r, y + r);
+  ctx.lineTo(x + r, y + r - c);
+  ctx.stroke();
+
+  // Compact CAD engineering nameplate above the target port
+  ctx.font =
+    '700 10.5px "JetBrains Mono", "SFMono-Regular", Consolas, "PingFang SC", monospace';
+  const maxChars = 34;
+  const displayLabel =
+    label.length > maxChars ? `${label.slice(0, maxChars - 1)}…` : label;
+  const textW = ctx.measureText(displayLabel).width;
+  const padX = 7;
+  const boxW = Math.ceil(textW + padX * 2 + 2);
+  const boxH = 20;
+  const bx = Math.round(x - boxW / 2);
+  const by = Math.round(y - r - boxH - 6);
+
+  ctx.fillStyle = palette.bgPanel;
+  ctx.fillRect(bx, by, boxW, boxH);
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(bx, by, boxW, boxH);
+  // 2px left emphasis bar per AGENTS.md
+  ctx.fillStyle = accent;
+  ctx.fillRect(bx, by, 2.5, boxH);
+
+  ctx.fillStyle = accent;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(displayLabel, bx + boxW / 2 + 1, by + boxH / 2 + 0.5);
+  ctx.restore();
+}
+
 function drawDeltaDrone(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -1023,6 +1123,92 @@ export function ParticleFlowOverlay() {
             continue;
           }
 
+          // 1b. Same-planet Box-to-Box Logistics Bot Flight (compact short-range arc)
+          if (flight.kind === 'bot' && flight.boardId === activeBoardId) {
+            const srcNode = nodeLookup.get(flight.sourceNodeId);
+            const tgtNode = nodeLookup.get(flight.targetNodeId);
+            if (!srcNode || !tgtNode) continue;
+            if (
+              flightMode === 'selected' &&
+              !srcNode.selected &&
+              !tgtNode.selected
+            ) {
+              continue;
+            }
+
+            const p0 = getNodeTopAnchor(srcNode);
+            const p2 = getNodeTopAnchor(tgtNode);
+            const dx = p2.x - p0.x;
+            const dy = p2.y - p0.y;
+            const dist = Math.max(1, Math.hypot(dx, dy));
+
+            const lift = Math.min(76, Math.max(24, dist * 0.12));
+            const nx = -dy / dist;
+            const ny = dx / dist;
+            const laneSep = (routeSeed - 0.5) * 22 + 8;
+            const p1 = {
+              x: (p0.x + p2.x) / 2 + nx * laneSep,
+              y: (p0.y + p2.y) / 2 - lift + ny * laneSep,
+            };
+
+            const minX = Math.min(p0.x, p1.x, p2.x);
+            const maxX = Math.max(p0.x, p1.x, p2.x);
+            const minY = Math.min(p0.y, p1.y, p2.y);
+            const maxY = Math.max(p0.y, p1.y, p2.y);
+            if (
+              maxX < viewMinX ||
+              minX > viewMaxX ||
+              maxY < viewMinY ||
+              minY > viewMaxY
+            ) {
+              continue;
+            }
+
+            // Crisp teal dashed short-range courier track
+            fCtx.save();
+            fCtx.strokeStyle = palette.teal;
+            fCtx.globalAlpha = 0.46;
+            fCtx.lineWidth = 1.25;
+            fCtx.setLineDash([4, 4]);
+            fCtx.lineDashOffset = -elapsedSec * 20;
+            fCtx.beginPath();
+            fCtx.moveTo(p0.x, p0.y);
+            fCtx.quadraticCurveTo(p1.x, p1.y, p2.x, p2.y);
+            fCtx.stroke();
+            fCtx.setLineDash([]);
+
+            fCtx.globalAlpha = 0.72;
+            fCtx.fillStyle = palette.teal;
+            fCtx.fillRect(p0.x - 2, p0.y - 2, 4, 4);
+            fCtx.fillRect(p2.x - 2, p2.y - 2, 4, 4);
+            fCtx.restore();
+
+            const botCount = Math.max(
+              1,
+              Math.min(3, Math.ceil(flight.ratePerMin / 45)),
+            );
+            const legDuration = Math.max(1.4, Math.min(4.8, dist / 210));
+            for (let b = 0; b < botCount; b++) {
+              const phase =
+                (elapsedSec / legDuration + b / botCount + routeSeed * 2) % 2;
+              const loaded = phase < 1;
+              const t = loaded ? phase : 2 - phase;
+              const pos = evalQuadBezier(p0, p1, p2, t);
+              const heading = Math.atan2(pos.ty, pos.tx) + (loaded ? 0 : Math.PI);
+
+              drawLogisticsBot(
+                fCtx,
+                pos.x,
+                pos.y,
+                heading,
+                loaded,
+                cargoColor,
+                palette,
+              );
+            }
+            continue;
+          }
+
           // 2. Interstellar Vessel Launch / Landing Trajectory (cross-board)
           if (flight.kind === 'vessel') {
             const endpoints: Array<{ nodeId: string; departing: boolean }> = [];
@@ -1144,6 +1330,73 @@ export function ParticleFlowOverlay() {
         fCtx.globalAlpha = 1;
       }
 
+      // Subtle engineering pulse alert frame on active traffic_monitor alarms
+      if (zoom > 0.01) {
+        let hasTransformedForAlarm = false;
+        const alarmPulse = 0.38 + 0.48 * (0.5 + 0.5 * Math.sin(now * 0.0075));
+        for (const [nodeId, internal] of nodeLookup) {
+          const nData = internal.data as FactoryNodeData | undefined;
+          if (nData?.buildingId !== 'traffic_monitor') continue;
+          const nMetric = runtime.nodesById[nodeId];
+          if (!nMetric?.monitorAlarm) continue;
+
+          const abs = internal.internals.positionAbsolute;
+          const nw = internal.measured?.width ?? 200;
+          const nh = internal.measured?.height ?? 104;
+          if (
+            abs.x + nw < viewMinX ||
+            abs.x > viewMaxX ||
+            abs.y + nh < viewMinY ||
+            abs.y > viewMaxY
+          ) {
+            continue;
+          }
+
+          if (!hasTransformedForAlarm) {
+            fCtx.save();
+            fCtx.setTransform(dpr * zoom, 0, 0, dpr * zoom, dpr * vx, dpr * vy);
+            hasTransformedForAlarm = true;
+          }
+
+          const padOut = 3;
+          fCtx.globalAlpha = alarmPulse;
+          fCtx.strokeStyle = palette.red;
+          fCtx.lineWidth = 1.8;
+          fCtx.strokeRect(
+            abs.x - padOut,
+            abs.y - padOut,
+            nw + padOut * 2,
+            nh + padOut * 2,
+          );
+
+          // Crisp 6px corner alert brackets
+          const bx1 = abs.x - padOut - 2;
+          const by1 = abs.y - padOut - 2;
+          const bx2 = abs.x + nw + padOut + 2;
+          const by2 = abs.y + nh + padOut + 2;
+          const tick = 7;
+          fCtx.globalAlpha = Math.min(1, alarmPulse + 0.2);
+          fCtx.lineWidth = 2.2;
+          fCtx.beginPath();
+          fCtx.moveTo(bx1, by1 + tick);
+          fCtx.lineTo(bx1, by1);
+          fCtx.lineTo(bx1 + tick, by1);
+          fCtx.moveTo(bx2 - tick, by1);
+          fCtx.lineTo(bx2, by1);
+          fCtx.lineTo(bx2, by1 + tick);
+          fCtx.moveTo(bx1, by2 - tick);
+          fCtx.lineTo(bx1, by2);
+          fCtx.lineTo(bx1 + tick, by2);
+          fCtx.moveTo(bx2 - tick, by2);
+          fCtx.lineTo(bx2, by2);
+          fCtx.lineTo(bx2, by2 - tick);
+          fCtx.stroke();
+        }
+        if (hasTransformedForAlarm) {
+          fCtx.restore();
+        }
+      }
+
       // Live manual conveyor belt routing preview (drawn on top flight canvas at 60fps)
       const manualDraft = useCanvasInteractionStore.getState().manualBeltDraft;
       if (manualDraft && manualDraft.cursorPos) {
@@ -1222,18 +1475,40 @@ export function ParticleFlowOverlay() {
             fCtx.fillRect(leg.exitPos.x, leg.exitPos.y, 20, 20);
             fCtx.strokeRect(leg.exitPos.x, leg.exitPos.y, 20, 20);
           } else {
-            const previewPts = buildManualBeltPreviewPoints({
-              start,
-              committedWaypoints: manualDraft.waypoints,
-              cursorSnapped: manualDraft.cursorPos,
-              bendFirst: manualDraft.bendFirst,
-            });
-            if (previewPts.length >= 2) {
-              const previewGeom = buildPolylineGeometryFromPoints(previewPts);
-              const railCol = manualDraft.blocked ? palette.red : previewStyle.rail;
-              const arrowCol = manualDraft.blocked ? palette.red : previewStyle.arrow;
+            const snap = manualDraft.snappedTarget;
+            let previewGeom: PolylineGeometry | null = null;
+            if (snap) {
+              const tgtInternal = rfState.nodeLookup.get(snap.nodeId);
+              const tgtHandle = tgtInternal
+                ? resolveHandlePosition(tgtInternal, 'target', snap.handleId)
+                : { x: snap.x, y: snap.y, position: snap.position };
+              previewGeom = buildBeltEdgeGeometry(
+                start,
+                tgtHandle,
+                manualDraft.waypoints.length > 0
+                  ? manualDraft.waypoints
+                  : undefined,
+              );
+            } else {
+              const previewPts = buildManualBeltPreviewPoints({
+                start,
+                committedWaypoints: manualDraft.waypoints,
+                cursorSnapped: manualDraft.cursorPos,
+                bendFirst: manualDraft.bendFirst,
+              });
+              if (previewPts.length >= 2) {
+                previewGeom = buildPolylineGeometryFromPoints(previewPts);
+              }
+            }
 
-              fCtx.globalAlpha = manualDraft.blocked ? 0.92 : 0.86;
+            const isError =
+              manualDraft.blocked || (snap !== null && !snap.valid);
+
+            if (previewGeom && previewGeom.points.length >= 2) {
+              const railCol = isError ? palette.red : previewStyle.rail;
+              const arrowCol = isError ? palette.red : previewStyle.arrow;
+
+              fCtx.globalAlpha = isError ? 0.92 : 0.88;
               drawDoubleRailTrack(
                 fCtx,
                 previewGeom,
@@ -1246,17 +1521,32 @@ export function ParticleFlowOverlay() {
               );
 
               // Committed 20px-grid corner markers (crisp CAD squares)
-              fCtx.fillStyle = manualDraft.blocked ? palette.red : palette.teal;
+              fCtx.fillStyle = isError ? palette.red : palette.teal;
               fCtx.strokeStyle = palette.beltBed;
               fCtx.lineWidth = 1.5;
               for (const wp of manualDraft.waypoints) {
                 fCtx.fillRect(wp.x - 4, wp.y - 4, 8, 8);
                 fCtx.strokeRect(wp.x - 4, wp.y - 4, 8, 8);
               }
+            }
 
+            if (snap) {
+              const snapOk = snap.valid && !manualDraft.blocked;
+              const label = snapOk
+                ? `[✓ 对接: ${snap.buildingLabel} · ${snap.portLabel}]`
+                : `[✕ ${snap.invalidReason ?? manualDraft.blockedReason ?? '无法对接'}]`;
+              drawCadLockReticleAndLabel(
+                fCtx,
+                snap.x,
+                snap.y,
+                snapOk,
+                label,
+                palette,
+              );
+            } else {
               // Live cursor target crosshair square
               const cur = manualDraft.cursorPos;
-              fCtx.strokeStyle = manualDraft.blocked ? palette.red : palette.teal;
+              fCtx.strokeStyle = isError ? palette.red : palette.teal;
               fCtx.lineWidth = 1.6;
               fCtx.strokeRect(cur.x - 5, cur.y - 5, 10, 10);
             }

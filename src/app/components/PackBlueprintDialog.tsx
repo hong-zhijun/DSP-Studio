@@ -115,6 +115,7 @@ function buildBlueprintSpecFromSelection(
   for (const n of selectedNodes) {
     if (
       n.data.buildingId === 'ore_vein' ||
+      n.data.buildingId === 'magma_fissure' ||
       n.data.buildingId === 'landing_pod' ||
       n.data.buildingId === 'blueprint_module'
     ) {
@@ -428,6 +429,7 @@ export function PackBlueprintDialog({
     const invalidNodes = nodes.filter(
       (n) =>
         n.data.buildingId === 'ore_vein' ||
+        n.data.buildingId === 'magma_fissure' ||
         n.data.buildingId === 'landing_pod' ||
         n.data.buildingId === 'blueprint_module',
     );
@@ -683,7 +685,7 @@ export function PackBlueprintDialog({
               <>
                 {preview.invalidNodes.length > 0 ? (
                   <div className="mb-2 rounded-[3px] border border-danger/50 bg-danger-soft px-2.5 py-1.5 text-[11px] text-danger">
-                    选区包含不可封装节点（天然矿脉 / 着陆舱 / 已有蓝图模块）：
+                    选区包含不可封装节点（天然矿脉 / 岩浆裂缝 / 着陆舱 / 已有蓝图模块）：
                     {preview.invalidNodes.map((n) => n.data.label).join('、')}，请取消勾选后再试。
                   </div>
                 ) : null}
