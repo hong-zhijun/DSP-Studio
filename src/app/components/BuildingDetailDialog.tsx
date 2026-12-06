@@ -127,9 +127,10 @@ const POWER_CHAIN: BuildingChainStep[] = [
   { buildingId: 'wind_turbine', metric: '+300 kW' },
   { buildingId: 'thermal_power_plant', metric: '+2.16 MW' },
   { buildingId: 'solar_panel', metric: '+360 kW 阵列' },
+  { buildingId: 'geothermal_power_plant', metric: '+4.80 MW 地热' },
   { buildingId: 'mini_fusion_plant', metric: '+15.0 MW 聚变' },
-  { buildingId: 'ray_receiver', metric: '+15~30 MW 射线' },
-  { buildingId: 'artificial_star', metric: '+72.0 MW 反物质' },
+  { buildingId: 'ray_receiver', metric: '+15~60 MW 射线' },
+  { buildingId: 'artificial_star', metric: '+72~144 MW 反物质' },
 ];
 
 const ACCUMULATOR_CHAIN: BuildingChainStep[] = [
@@ -150,6 +151,7 @@ const COLLIDER_CHAIN: BuildingChainStep[] = [
 
 const LOGISTICS_ENHANCE_CHAIN: BuildingChainStep[] = [
   { buildingId: 'splitter', metric: '输入/输出双优先' },
+  { buildingId: 'traffic_monitor', metric: '0 kW 在线测速告警' },
   { buildingId: 'spray_coater', metric: '增产喷涂 Mk.I~III' },
   { buildingId: 'automatic_piler', metric: '2~4 层集装 (3600/m)' },
 ];
@@ -169,6 +171,7 @@ const BUILDING_FAMILY_CHAINS: Partial<Record<BuildingId, BuildingChainStep[]>> =
   matrix_lab: MATRIX_LAB_CHAIN,
   matrix_lab_mk2: MATRIX_LAB_CHAIN,
   splitter: LOGISTICS_ENHANCE_CHAIN,
+  traffic_monitor: LOGISTICS_ENHANCE_CHAIN,
   spray_coater: LOGISTICS_ENHANCE_CHAIN,
   automatic_piler: LOGISTICS_ENHANCE_CHAIN,
   planetary_logistics_station: INDEPENDENT_LOGISTICS_STATIONS,
@@ -176,6 +179,7 @@ const BUILDING_FAMILY_CHAINS: Partial<Record<BuildingId, BuildingChainStep[]>> =
   wind_turbine: POWER_CHAIN,
   thermal_power_plant: POWER_CHAIN,
   solar_panel: POWER_CHAIN,
+  geothermal_power_plant: POWER_CHAIN,
   mini_fusion_plant: POWER_CHAIN,
   artificial_star: POWER_CHAIN,
   accumulator_node: ACCUMULATOR_CHAIN,
@@ -910,30 +914,66 @@ export function BuildingDetailDialog({
               </div>
             </div>
           ) : building.id === 'miner_mk1' || building.id === 'miner_mk2' ? (
-            <div className="flex flex-wrap gap-1.5">
-              {MINABLE_SOLID_VEIN_IDS.map((oreId) => {
-                const ore = ITEMS_BY_ID[oreId];
-                const baseRate = building.id === 'miner_mk2' ? 180 : 90;
-                return (
-                  <div
-                    key={oreId}
-                    className="inline-flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2 py-1 text-[11.5px] tabular-nums"
-                  >
-                    <GameIcon
-                      kind="item"
-                      id={ore.id}
-                      size={18}
-                      alt={ore.name}
-                      fallbackCode={ore.shortCode}
-                      fallbackTone={ore.tone}
-                    />
-                    <span className="font-semibold text-fg-primary">{ore.name}</span>
-                    <span className="font-bold text-teal">
-                      {(baseRate * miningBonus).toFixed(0)}/m
-                    </span>
+            <div className="space-y-2">
+              <div className="flex flex-wrap gap-1.5">
+                {MINABLE_SOLID_VEIN_IDS.map((oreId) => {
+                  const ore = ITEMS_BY_ID[oreId];
+                  const baseRate = building.id === 'miner_mk2' ? 180 : 90;
+                  return (
+                    <div
+                      key={oreId}
+                      className="inline-flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2 py-1 text-[11.5px] tabular-nums"
+                    >
+                      <GameIcon
+                        kind="item"
+                        id={ore.id}
+                        size={18}
+                        alt={ore.name}
+                        fallbackCode={ore.shortCode}
+                        fallbackTone={ore.tone}
+                      />
+                      <span className="font-semibold text-fg-primary">{ore.name}</span>
+                      <span className="font-bold text-teal">
+                        {(baseRate * miningBonus).toFixed(0)}/m
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+              {building.id === 'miner_mk2' ? (
+                <div className="space-y-1 rounded-[3px] border border-sky/40 bg-sky-soft/35 px-2.5 py-2 text-[11px] leading-relaxed text-fg-secondary tabular-nums">
+                  <div>
+                    <strong className="text-sky">100%~300% 超频采集：</strong>
+                    右侧检视栏可调节超频倍率，采集速率线性提升（最高 <strong className="text-teal">3.0×</strong>），工作功耗按超频倍率平方增长（100% <span className="text-amber">-1.20 MW</span> / 200% <span className="text-amber">-4.80 MW</span> / 300% <span className="text-danger">-10.80 MW</span>）。
                   </div>
-                );
-              })}
+                  <div>
+                    <strong className="text-teal">无人机直取供应池：</strong>
+                    默认开启 <span className="font-semibold text-fg-primary">minerDirectSupply</span>，内置 <strong className="text-fg-primary">500</strong> 上限本地原矿池，同星球配置本地需求的 PLS / ILS 物流塔可直接派物流运输机飞来取矿，无需牵拉长距离传送带。
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : building.id === 'traffic_monitor' ? (
+            <div className="space-y-2 rounded-[3px] border border-subtle bg-panel p-2.5 text-[11.5px] tabular-nums">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <StateTag tone="teal">0 kW 零功耗直通</StateTag>
+                <StateTag tone="blue">透传集装层数与增产喷涂</StateTag>
+                <StateTag tone="orange">免分拣器</StateTag>
+              </div>
+              <p className="text-[11px] leading-relaxed text-fg-secondary">
+                串联在传送带主干路上实时测速，不损耗任何带宽、堆叠层数或增产喷涂点数。支持在检视栏设定目标流速阈值（<strong className="text-fg-primary">60 ~ 7200 /m</strong>）及触发条件：<strong className="text-amber">低于目标告警 (below)</strong>、<strong className="text-amber">高于目标告警 (above)</strong> 或 <strong className="text-danger">堵线停滞告警 (blocked)</strong>。触发告警时节点高亮警示并实时推送至顶栏与星图巡检告警徽章。
+              </p>
+            </div>
+          ) : building.id === 'geothermal_power_plant' ? (
+            <div className="space-y-2 rounded-[3px] border border-amber/40 bg-panel p-2.5 text-[11.5px] tabular-nums">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <StateTag tone="orange">基准 +4.80 MW × 热流倍率</StateTag>
+                <StateTag tone="teal">第 1 顺位清洁常发电</StateTag>
+                <StateTag tone="blue">支持发电阵列并联</StateTag>
+              </div>
+              <p className="text-[11px] leading-relaxed text-fg-secondary">
+                左口免带直连 <strong className="text-amber">[MAG] 岩浆裂缝</strong>（预置于 [05] 熔岩硫酸星，地热丰度通常为 <strong className="text-fg-primary">100% ~ 140%</strong>），无需任何燃料即可全天候稳定输出 <strong className="text-teal">+4.80 ~ +6.72 MW/台</strong> 清洁电力。优先覆盖星球基础负载，与能量枢纽及燃料电站配合大幅节省燃料消耗。
+              </p>
             </div>
           ) : building.id === 'spray_coater' ? (
             <div className="space-y-2 text-[11.5px] tabular-nums">
@@ -997,9 +1037,9 @@ export function BuildingDetailDialog({
                     fallbackCode="H2"
                     fallbackTone="blue"
                   />
-                  <span className="font-semibold text-fg-primary">氢</span>
+                  <span className="font-semibold text-fg-primary">氢（气巨/冰巨）</span>
                   <span className="font-bold text-sky">
-                    {(120 * miningBonus).toFixed(0)}/m
+                    {(120 * miningBonus).toFixed(0)} / {(60 * miningBonus).toFixed(0)}/m
                   </span>
                 </div>
                 <div className="inline-flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
@@ -1011,14 +1051,28 @@ export function BuildingDetailDialog({
                     fallbackCode="D2"
                     fallbackTone="purple"
                   />
-                  <span className="font-semibold text-fg-primary">重氢</span>
+                  <span className="font-semibold text-fg-primary">重氢（气巨）</span>
                   <span className="font-bold text-quantum">
                     {(20 * miningBonus).toFixed(0)}/m
                   </span>
                 </div>
+                <div className="inline-flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
+                  <GameIcon
+                    kind="item"
+                    id="fire_ice"
+                    size={18}
+                    alt="可燃冰"
+                    fallbackCode="ICE"
+                    fallbackTone="blue"
+                  />
+                  <span className="font-semibold text-fg-primary">可燃冰（冰巨）</span>
+                  <span className="font-bold text-teal">
+                    {(120 * miningBonus).toFixed(0)}/m
+                  </span>
+                </div>
               </div>
               <div className="rounded-[3px] border border-quantum/40 bg-quantum-soft/40 px-2.5 py-1.5 text-[11px] text-fg-secondary">
-                仅部署于 [04] 环带气态巨星轨道点；免电运行并内置 5000 上限星际供应池，星际物流船可直接跨星拉取。
+                可部署于 [04] 环带气态巨星（产氢 120/m + 重氢 20/m）或 [07] 环带冰巨星（产可燃冰 120/m + 氢 60/m）；免电运行并内置 5000 上限星际供应池，支持开启了轨道取货的星际物流站直取。
               </div>
             </div>
           ) : building.id === 'fractionator' ? (
@@ -1176,75 +1230,93 @@ export function BuildingDetailDialog({
               <span className="font-bold text-teal">盈余自动充电 / 亏空自动放电 (±1.50 MW)</span>
             </div>
           ) : building.id === 'energy_exchanger' ? (
-            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 text-[11.5px] tabular-nums">
-              <div className="flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2 py-1.5">
-                <GameIcon
-                  kind="item"
-                  id="accumulator"
-                  size={16}
-                  alt="蓄电器"
-                  fallbackCode="ACC"
-                  fallbackTone="muted"
-                />
-                <ArrowRight className="h-3 w-3 text-sky" />
-                <GameIcon
-                  kind="item"
-                  id="accumulator_full"
-                  size={16}
-                  alt="满蓄电器"
-                  fallbackCode="ACF"
-                  fallbackTone="teal"
-                />
-                <span className="font-semibold text-sky">充电 -45 MW (2s/颗)</span>
+            <div className="space-y-2 text-[11.5px] tabular-nums">
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                <div className="flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2 py-1.5">
+                  <GameIcon
+                    kind="item"
+                    id="accumulator"
+                    size={16}
+                    alt="蓄电器"
+                    fallbackCode="ACC"
+                    fallbackTone="muted"
+                  />
+                  <ArrowRight className="h-3 w-3 text-sky" />
+                  <GameIcon
+                    kind="item"
+                    id="accumulator_full"
+                    size={16}
+                    alt="满蓄电器"
+                    fallbackCode="ACF"
+                    fallbackTone="teal"
+                  />
+                  <span className="font-semibold text-sky">充电 -45 MW (Mk.III -90 MW)</span>
+                </div>
+                <div className="flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2 py-1.5">
+                  <GameIcon
+                    kind="item"
+                    id="accumulator_full"
+                    size={16}
+                    alt="满蓄电器"
+                    fallbackCode="ACF"
+                    fallbackTone="teal"
+                  />
+                  <ArrowRight className="h-3 w-3 text-amber" />
+                  <GameIcon
+                    kind="item"
+                    id="accumulator"
+                    size={16}
+                    alt="蓄电器"
+                    fallbackCode="ACC"
+                    fallbackTone="muted"
+                  />
+                  <span className="font-semibold text-amber">放电 +45 MW (Mk.III +90 MW)</span>
+                </div>
               </div>
-              <div className="flex items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2 py-1.5">
-                <GameIcon
-                  kind="item"
-                  id="accumulator_full"
-                  size={16}
-                  alt="满蓄电器"
-                  fallbackCode="ACF"
-                  fallbackTone="teal"
-                />
-                <ArrowRight className="h-3 w-3 text-amber" />
-                <GameIcon
-                  kind="item"
-                  id="accumulator"
-                  size={16}
-                  alt="蓄电器"
-                  fallbackCode="ACC"
-                  fallbackTone="muted"
-                />
-                <span className="font-semibold text-amber">放电 +45 MW (2s/颗)</span>
+              <div className="rounded-[3px] border border-teal/40 bg-teal-soft/30 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-fg-secondary">
+                <strong className="text-teal">放电优先级 & 喷涂永久加速：</strong>
+                放电模式享有第 2 顺位供电（优先于燃料电厂省燃料，清洁电充足时 0 消耗满蓄电器）。输入增产喷涂蓄电器时充放电功率乘以 <strong className="text-fg-primary">(1 + speedBonus)</strong>（Mk.I 56.25 MW / Mk.II 67.5 MW / Mk.III <strong className="text-amber">90.0 MW</strong>），并完整保留喷涂点数输出下游，一次喷涂永久循环提速。
               </div>
             </div>
           ) : building.id === 'mini_fusion_plant' ? (
-            <div className="inline-flex items-center gap-2 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5 text-[11.5px] tabular-nums">
-              <GameIcon
-                kind="item"
-                id="deuteron_fuel_rod"
-                size={18}
-                alt="氘核燃料棒"
-                fallbackCode="DFR"
-                fallbackTone="blue"
-              />
-              <span className="font-semibold text-fg-primary">氘核燃料棒 ×1.0/m</span>
-              <ArrowRight className="h-3.5 w-3.5 text-teal" />
-              <span className="font-bold text-teal">稳定清洁发电 +15.00 MW</span>
+            <div className="space-y-2 text-[11.5px] tabular-nums">
+              <div className="inline-flex flex-wrap items-center gap-2 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
+                <GameIcon
+                  kind="item"
+                  id="deuteron_fuel_rod"
+                  size={18}
+                  alt="氘核燃料棒"
+                  fallbackCode="DFR"
+                  fallbackTone="blue"
+                />
+                <span className="font-semibold text-fg-primary">氘核燃料棒 ×1.0/m</span>
+                <ArrowRight className="h-3.5 w-3.5 text-teal" />
+                <span className="font-bold text-teal">稳定清洁发电 +15.00 MW (Mk.III +18.75 MW)</span>
+              </div>
+              <div className="rounded-[3px] border border-amber/40 bg-amber-soft/25 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-fg-secondary">
+                <strong className="text-amber">按需节流 & 喷涂增产不增耗：</strong>
+                按电网剩余缺口等比例节流慢烧燃料（空载 0 消耗）。输入增产喷涂燃料棒时总能量与最大功率同步乘以 <strong className="text-fg-primary">(1 + extraBonus)</strong>（Mk.I 16.88 MW / Mk.II 18.00 MW / Mk.III <strong className="text-teal">18.75 MW</strong>），单棒燃烧时长不变，增产不增耗。
+              </div>
             </div>
           ) : building.id === 'artificial_star' ? (
-            <div className="inline-flex flex-wrap items-center gap-2 rounded-[3px] border border-amber/40 bg-panel px-2.5 py-1.5 text-[11.5px] tabular-nums">
-              <GameIcon
-                kind="item"
-                id="antimatter_fuel_rod"
-                size={18}
-                alt="反物质燃料棒"
-                fallbackCode="AFR"
-                fallbackTone="red"
-              />
-              <span className="font-semibold text-fg-primary">反物质燃料棒 ×0.5/m</span>
-              <ArrowRight className="h-3.5 w-3.5 text-amber" />
-              <span className="font-bold text-amber">终极稳定发电 +72.00 MW</span>
+            <div className="space-y-2 text-[11.5px] tabular-nums">
+              <div className="inline-flex flex-wrap items-center gap-2 rounded-[3px] border border-amber/40 bg-panel px-2.5 py-1.5">
+                <GameIcon
+                  kind="item"
+                  id="antimatter_fuel_rod"
+                  size={18}
+                  alt="反物质燃料棒"
+                  fallbackCode="AFR"
+                  fallbackTone="red"
+                />
+                <span className="font-semibold text-fg-primary">反物质燃料棒 ×0.5/m</span>
+                <ArrowRight className="h-3.5 w-3.5 text-amber" />
+                <span className="font-bold text-amber">终极稳定发电 +72.00 MW (Mk.III +144.0 MW)</span>
+              </div>
+              <div className="rounded-[3px] border border-amber/40 bg-amber-soft/25 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-fg-secondary">
+                <strong className="text-amber">按需节流 & 喷涂功率翻倍：</strong>
+                按电网剩余缺口等比例节流省棒。输入增产喷涂反物质燃料棒时最大发电功率与满载耗棒速率同步乘以 <strong className="text-fg-primary">(1 + speedBonus)</strong>（Mk.I 90.0 MW / Mk.II 108.0 MW / Mk.III <strong className="text-amber">144.0 MW</strong>），单棒总能量不变，单台功率密度翻倍。
+              </div>
             </div>
           ) : building.id === 'ray_receiver' ? (
             <div className="space-y-1.5 text-[11.5px] tabular-nums">
@@ -1252,7 +1324,7 @@ export function BuildingDetailDialog({
                 <div className="rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
                   <div className="font-bold text-teal">⚡ 并网发电模式</div>
                   <div className="text-[10.5px] text-fg-secondary">
-                    当前传输效率 {(rayTransmissionEff * 100).toFixed(1)}% · 并网输出 +15.00 MW/台（透镜催化 +30.00 MW，支持阵列并联）
+                    当前传输效率 {(rayTransmissionEff * 100).toFixed(1)}% · 并网输出 +15.00 MW/台（未喷涂透镜 +30 MW / Mk.III 喷涂透镜 <strong className="text-teal">+60.00 MW</strong>）
                   </div>
                 </div>
                 <div className="rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
@@ -1268,11 +1340,11 @@ export function BuildingDetailDialog({
                     <span>☀ 光子生成模式 [T28]</span>
                   </div>
                   <div className="text-[10.5px] text-fg-secondary">
-                    请求 60 MW 戴森功率 → 凝聚 3.0/m 临界光子（透镜催化 6.0/m）
+                    请求 60 MW 戴森功率 → 凝聚 3.0/m 临界光子（未喷涂透镜 6.0/m / Mk.III 喷涂透镜 <strong className="text-amber">12.0/m</strong>）
                   </div>
                 </div>
               </div>
-              <div className="flex items-center gap-1.5 rounded-[3px] border border-teal/40 bg-teal-soft/30 px-2.5 py-1 text-[10.5px] text-fg-secondary">
+              <div className="flex items-center gap-1.5 rounded-[3px] border border-teal/40 bg-teal-soft/30 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-fg-secondary">
                 <GameIcon
                   kind="item"
                   id="graviton_lens"
@@ -1282,7 +1354,7 @@ export function BuildingDetailDialog({
                   fallbackTone="teal"
                 />
                 <span>
-                  可选在 [in-0] 输入引力透镜（仅耗 0.05/m）触发 <strong className="text-teal">2.0× 催化翻倍</strong>；无透镜亦可常规运行。
+                  可选在 [in-0] 输入引力透镜（仅耗 0.05/m）触发催化：未喷涂 <strong className="text-teal">2.0×</strong>；增产喷涂透镜倍率升至 <strong className="text-fg-primary">2×(1+speedBonus)</strong>（Mk.I 2.5× / Mk.II 3.0× / Mk.III <strong className="text-amber">4.0×</strong>，最高 60 MW 或 12.0 光子/m）。
                 </span>
               </div>
             </div>
@@ -1352,33 +1424,39 @@ export function BuildingDetailDialog({
               </span>
             </div>
           ) : building.id === 'thermal_power_plant' ? (
-            <div className="grid grid-cols-2 gap-1.5">
-              {THERMAL_FUEL_IDS.map((fuelId) => {
-                const fuel = ITEMS_BY_ID[fuelId];
-                return (
-                  <div
-                    key={fuelId}
-                    className="flex items-center justify-between gap-2 rounded-[3px] border border-subtle bg-panel px-2 py-1.5 text-[11.5px] tabular-nums"
-                  >
-                    <span className="inline-flex items-center gap-1.5">
-                      <GameIcon
-                        kind="item"
-                        id={fuel.id}
-                        size={18}
-                        alt={fuel.name}
-                        fallbackCode={fuel.shortCode}
-                        fallbackTone={fuel.tone}
-                      />
-                      <span className="font-semibold text-fg-primary">
-                        {fuel.name}
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-1.5">
+                {THERMAL_FUEL_IDS.map((fuelId) => {
+                  const fuel = ITEMS_BY_ID[fuelId];
+                  return (
+                    <div
+                      key={fuelId}
+                      className="flex items-center justify-between gap-2 rounded-[3px] border border-subtle bg-panel px-2 py-1.5 text-[11.5px] tabular-nums"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <GameIcon
+                          kind="item"
+                          id={fuel.id}
+                          size={18}
+                          alt={fuel.name}
+                          fallbackCode={fuel.shortCode}
+                          fallbackTone={fuel.tone}
+                        />
+                        <span className="font-semibold text-fg-primary">
+                          {fuel.name}
+                        </span>
                       </span>
-                    </span>
-                    <span className="text-[10.5px] font-semibold text-amber">
-                      {fuel.fuelBurnRatePerMin}/m → +2.16 MW
-                    </span>
-                  </div>
-                );
-              })}
+                      <span className="text-[10.5px] font-semibold text-amber">
+                        {fuel.fuelBurnRatePerMin}/m → +2.16 MW
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="rounded-[3px] border border-amber/40 bg-amber-soft/25 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-fg-secondary tabular-nums">
+                <strong className="text-amber">按需节流 & 喷涂增产不增耗：</strong>
+                按电网剩余缺口等比例节流慢烧燃料（清洁电/能量枢纽足够时 0 耗燃料）。输入增产喷涂燃料时总热量与最大发电功率同步乘以 <strong className="text-fg-primary">(1 + extraBonus)</strong>（Mk.I 2.43 MW / Mk.II 2.59 MW / Mk.III <strong className="text-teal">2.70 MW</strong>），满载燃烧时长不变、增产不增耗。
+              </div>
             </div>
           ) : building.id === 'em_rail_ejector' ? (
             <div className="inline-flex items-center gap-2 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5 text-[11.5px] tabular-nums">

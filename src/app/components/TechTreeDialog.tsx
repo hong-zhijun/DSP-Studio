@@ -46,6 +46,7 @@ import {
   getRayTransmissionEfficiency,
   getRequiredTechMatrices,
   getResearchSpeedMultiplier,
+  getVeinConsumptionRatio,
   isVictoryUnlocked,
   removeTechAndDependentsFromQueue,
   reorderResearchQueue,
@@ -111,8 +112,12 @@ function getInfiniteBonusSummary(
 ): string | null {
   switch (techId) {
     case 'inf_vein_utilization': {
+      const lv = getInfiniteTechLevel(infiniteTechLevels, 'inf_vein_utilization');
       const mul = getEffectiveMiningMultiplier(unlockedTechIds, infiniteTechLevels);
-      return `实时全星系采集倍率 ×${mul.toFixed(2)}`;
+      const consumePct = (
+        getVeinConsumptionRatio(infiniteTechLevels) * 100
+      ).toFixed(1);
+      return `采集倍率 ×${mul.toFixed(2)} (+${lv * 10}%) · 矿脉单矿消耗率 ${consumePct}%`;
     }
     case 'inf_ray_transmission': {
       const eff = getRayTransmissionEfficiency(infiniteTechLevels);
@@ -586,9 +591,15 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
                     prog,
                     infiniteTechLevels,
                   );
-                  const planetReward = tech.unlockPlanetSlot
-                    ? getSolarSystemPlanetTemplate(tech.unlockPlanetSlot)
-                    : null;
+                  const planetRewardSlots = Array.from(
+                    new Set([
+                      ...(tech.unlockPlanetSlots ?? []),
+                      ...(tech.unlockPlanetSlot ? [tech.unlockPlanetSlot] : []),
+                    ]),
+                  );
+                  const planetRewards = planetRewardSlots
+                    .map((slot) => getSolarSystemPlanetTemplate(slot))
+                    .filter((tpl): tpl is NonNullable<typeof tpl> => Boolean(tpl));
 
                   const requiredMatrices = getRequiredTechMatrices(
                     tech,
@@ -751,15 +762,18 @@ export function TechTreeDialog({ open, onOpenChange }: TechTreeDialogProps) {
                               <span>{infiniteBonusLabel}</span>
                             </span>
                           ) : null}
-                          {planetReward ? (
-                            <span className="inline-flex items-center gap-1 rounded-[2px] border border-sky/50 bg-sky-soft px-1.5 py-[1px] text-[10px] font-semibold text-sky">
+                          {planetRewards.map((planetReward) => (
+                            <span
+                              key={planetReward.id}
+                              className="inline-flex items-center gap-1 rounded-[2px] border border-sky/50 bg-sky-soft px-1.5 py-[1px] text-[10px] font-semibold text-sky"
+                            >
                               <Globe className="h-3 w-3 shrink-0" />
                               <span>
                                 解锁 [{planetReward.code}] {planetReward.name}
                                 {planetReward.starSystem !== 'home' ? ' · ✦ 外星系' : ''}
                               </span>
                             </span>
-                          ) : null}
+                          ))}
                           {tech.beltStackCap && tech.beltStackCap > 1 ? (
                             <span className="inline-flex items-center gap-1 rounded-[2px] border border-sky/50 bg-sky-soft px-1.5 py-[1px] text-[10px] font-semibold text-sky tabular-nums">
                               <Layers className="h-3 w-3 shrink-0" />

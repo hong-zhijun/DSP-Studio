@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   Check,
   FlaskConical,
   Lock,
@@ -9,6 +10,7 @@ import {
 import {
   AppButton,
   AppDialog,
+  AppTooltip,
   GameIcon,
   ModuleBox,
   StateTag,
@@ -22,9 +24,10 @@ import {
 } from '@/data/starterPlanet';
 import {
   TECH_BY_ID,
-  getMaxUnlockedPlanetSlot,
+  getUnlockedPlanetSlots,
   type TechId,
 } from '@/data/techTree';
+import type { BoardAlertSummary } from '@/engine/protocol';
 import { cn } from '@/lib/cn';
 import { demolishBoardWithRefund } from '@/services/factoryActions';
 import { useAuthStore, useGraphStore, useRuntimeStore } from '@/stores';
@@ -41,10 +44,56 @@ const PLANET_UNLOCK_TECH_BY_SLOT: Partial<
 > = {
   2: { techId: 'planetary_exploration_1', shortLabel: 'T16 行星际探索 I · 荒漠星' },
   3: { techId: 'interstellar_logistics', shortLabel: 'T22 星际物流与极寒珍奇星' },
-  4: { techId: 'gas_giant_harvest', shortLabel: 'T26 气态巨星轨道采集' },
+  4: { techId: 'gas_giant_harvest', shortLabel: 'T26 气态/冰巨星轨道采集' },
   5: { techId: 'space_warper_systems', shortLabel: 'T33 空间翘曲与熔岩硫酸星系' },
   6: { techId: 'deep_space_expedition', shortLabel: 'T36 蓝巨星深空远征与单极磁学' },
+  7: { techId: 'gas_giant_harvest', shortLabel: 'T26 气态/冰巨星轨道采集' },
 };
+
+export interface BoardAlertInfo {
+  hasAlert: boolean;
+  totalIssues: number;
+  tone: 'red' | 'orange';
+  reasons: string[];
+  compactLabel: string;
+}
+
+export function getBoardAlertInfo(alert?: BoardAlertSummary): BoardAlertInfo {
+  if (!alert) {
+    return {
+      hasAlert: false,
+      totalIssues: 0,
+      tone: 'orange',
+      reasons: [],
+      compactLabel: '',
+    };
+  }
+  const reasons: string[] = [];
+  const compactParts: string[] = [];
+  if (alert.lowPower) {
+    reasons.push('⚡ 电网供电不足');
+    compactParts.push('⚡');
+  }
+  if (alert.monitorAlarmCount > 0) {
+    reasons.push(`⚠ 流速监测告警 ×${alert.monitorAlarmCount}`);
+    compactParts.push(`⚠${alert.monitorAlarmCount}`);
+  }
+  if (alert.depletedVeinCount > 0) {
+    reasons.push(`⛏ 枯竭矿脉 ×${alert.depletedVeinCount}`);
+    compactParts.push(`⛏${alert.depletedVeinCount}`);
+  }
+  const totalIssues =
+    (alert.lowPower ? 1 : 0) +
+    Math.max(0, alert.monitorAlarmCount) +
+    Math.max(0, alert.depletedVeinCount);
+  return {
+    hasAlert: totalIssues > 0,
+    totalIssues,
+    tone: alert.lowPower || alert.monitorAlarmCount > 0 ? 'red' : 'orange',
+    reasons,
+    compactLabel: compactParts.join(' '),
+  };
+}
 
 export function getStarSystemMeta(starSystem?: StarSystemId): {
   short: string;
@@ -55,8 +104,8 @@ export function getStarSystemMeta(starSystem?: StarSystemId): {
 } {
   if (starSystem === 'volcanic') {
     return {
-      short: '✦ 熔岩系',
-      detail: '需空间翘曲器远航',
+      short: '✦ 熔岩系 1.35×',
+      detail: '1.35× 戴森球光度 · 需空间翘曲器远航',
       tone: 'orange',
       toneClass: 'text-amber',
       isCrossSystem: true,
@@ -64,16 +113,16 @@ export function getStarSystemMeta(starSystem?: StarSystemId): {
   }
   if (starSystem === 'blue_giant') {
     return {
-      short: '✦ 蓝巨星系',
-      detail: '需翘曲器 · 2.4× 戴森球光度',
+      short: '✦ 蓝巨星系 2.4×',
+      detail: '2.4× 戴森球光度 · 需空间翘曲器远航',
       tone: 'blue',
       toneClass: 'text-sky',
       isCrossSystem: true,
     };
   }
   return {
-    short: '母星系',
-    detail: '系内直航 · 免翘曲器',
+    short: '母恒星系 1.0×',
+    detail: '1.0× 戴森球光度 · 系内直航免翘曲器',
     tone: 'teal',
     toneClass: 'text-teal',
     isCrossSystem: false,
@@ -94,6 +143,8 @@ export function getPlanetKindLabel(
       return '蓝巨星极磁伴星';
     case 'gas_giant':
       return '气态巨星';
+    case 'ice_giant':
+      return '冰巨星';
     case 'desert':
       return '荒漠行星';
     case 'ice_giant_moon':
@@ -110,6 +161,7 @@ function getPlanetFallbackTone(iconId: string): SemanticTone {
       return 'orange';
     case 'cryo':
     case 'gas_giant':
+    case 'ice_giant':
     case 'blue_giant_moon':
       return 'blue';
     default:
@@ -131,10 +183,11 @@ export function PlanetSelectorDialog({
   const activeBoardId = useGraphStore((s) => s.activeBoardId);
   const setActiveBoard = useGraphStore((s) => s.setActiveBoard);
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
+  const boardAlerts = useRuntimeStore((s) => s.global.boardAlerts);
 
-  const maxUnlockedSlot = getMaxUnlockedPlanetSlot(unlockedTechIds);
-  const unlockedPlanetCount = SOLAR_SYSTEM_PLANETS.filter(
-    (p) => p.slot <= maxUnlockedSlot,
+  const unlockedSlots = getUnlockedPlanetSlots(unlockedTechIds);
+  const unlockedPlanetCount = SOLAR_SYSTEM_PLANETS.filter((p) =>
+    unlockedSlots.has(p.slot),
   ).length;
 
   const legacyCustomBoards = boards.filter(
@@ -145,7 +198,7 @@ export function PlanetSelectorDialog({
   );
 
   const handleSelectSolarPlanet = (planet: SolarSystemPlanetTemplate) => {
-    if (planet.slot > maxUnlockedSlot) {
+    if (!unlockedSlots.has(planet.slot)) {
       const hint = PLANET_UNLOCK_TECH_BY_SLOT[planet.slot];
       toast.info(`尚未解锁 [${planet.code}] ${planet.name}`, {
         description: hint
@@ -283,13 +336,43 @@ export function PlanetSelectorDialog({
                       <span className="truncate text-[13px] font-bold text-fg-primary">
                         [{board.code}] {board.name}
                       </span>
-                      {isActive ? (
-                        <StateTag tone="teal" bordered>
-                          ACTIVE
-                        </StateTag>
-                      ) : (
-                        <StateTag tone="blue">VIEW</StateTag>
-                      )}
+                      <div className="flex shrink-0 items-center gap-1">
+                        {(() => {
+                          const alertInfo = getBoardAlertInfo(boardAlerts?.[board.id]);
+                          if (!alertInfo.hasAlert) return null;
+                          return (
+                            <AppTooltip
+                              side="top"
+                              content={
+                                <div className="space-y-0.5 text-[11px] tabular-nums">
+                                  <div className="font-semibold text-fg-primary">
+                                    [{board.code}] {board.name} 告警
+                                  </div>
+                                  {alertInfo.reasons.map((r) => (
+                                    <div key={r} className="text-fg-secondary">
+                                      {r}
+                                    </div>
+                                  ))}
+                                </div>
+                              }
+                            >
+                              <span className="inline-flex">
+                                <StateTag tone={alertInfo.tone} bordered>
+                                  <AlertTriangle className="mr-0.5 h-2.5 w-2.5" />
+                                  {alertInfo.compactLabel}
+                                </StateTag>
+                              </span>
+                            </AppTooltip>
+                          );
+                        })()}
+                        {isActive ? (
+                          <StateTag tone="teal" bordered>
+                            ACTIVE
+                          </StateTag>
+                        ) : (
+                          <StateTag tone="blue">VIEW</StateTag>
+                        )}
+                      </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] tabular-nums">
                       <StateTag tone={starMeta.tone}>{starMeta.short}</StateTag>
@@ -319,12 +402,15 @@ export function PlanetSelectorDialog({
                 const matchedBoard = boards.find(
                   (b) => b.id === planet.id || b.planetSlot === planet.slot,
                 );
-                const isUnlocked = planet.slot <= maxUnlockedSlot;
+                const isUnlocked = unlockedSlots.has(planet.slot);
                 const isActive =
                   isUnlocked &&
                   (activeBoardId === planet.id ||
                     (matchedBoard !== undefined &&
                       activeBoardId === matchedBoard.id));
+                const alertInfo = getBoardAlertInfo(
+                  boardAlerts?.[matchedBoard?.id ?? planet.id],
+                );
 
                 const starMeta = getStarSystemMeta(
                   matchedBoard?.starSystem ?? planet.starSystem,
@@ -413,15 +499,41 @@ export function PlanetSelectorDialog({
                         >
                           [{planet.code}] {planet.name}
                         </span>
-                        {isActive ? (
-                          <StateTag tone="teal" bordered>
-                            ACTIVE
-                          </StateTag>
-                        ) : isUnlocked ? (
-                          <StateTag tone="blue">ONLINE</StateTag>
-                        ) : (
-                          <StateTag tone="muted">LOCKED</StateTag>
-                        )}
+                        <div className="flex shrink-0 items-center gap-1">
+                          {isUnlocked && alertInfo.hasAlert ? (
+                            <AppTooltip
+                              side="top"
+                              content={
+                                <div className="space-y-0.5 text-[11px] tabular-nums">
+                                  <div className="font-semibold text-fg-primary">
+                                    [{planet.code}] {planet.name} 异常告警
+                                  </div>
+                                  {alertInfo.reasons.map((r) => (
+                                    <div key={r} className="text-fg-secondary">
+                                      {r}
+                                    </div>
+                                  ))}
+                                </div>
+                              }
+                            >
+                              <span className="inline-flex">
+                                <StateTag tone={alertInfo.tone} bordered>
+                                  <AlertTriangle className="mr-0.5 h-2.5 w-2.5" />
+                                  {alertInfo.compactLabel}
+                                </StateTag>
+                              </span>
+                            </AppTooltip>
+                          ) : null}
+                          {isActive ? (
+                            <StateTag tone="teal" bordered>
+                              ACTIVE
+                            </StateTag>
+                          ) : isUnlocked ? (
+                            <StateTag tone="blue">ONLINE</StateTag>
+                          ) : (
+                            <StateTag tone="muted">LOCKED</StateTag>
+                          )}
+                        </div>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] tabular-nums">

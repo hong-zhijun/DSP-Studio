@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   BatteryCharging,
+  Box,
   FlaskConical,
   Globe,
   Infinity as InfinityIcon,
@@ -29,6 +30,7 @@ import {
 } from '@/components/ui';
 import { BUILDINGS_BY_ID } from '@/data/buildings';
 import { ITEMS_BY_ID, ITEMS_LIST, type ItemId } from '@/data/items';
+import { ICE_GIANT_BOARD_ID } from '@/data/starterPlanet';
 import {
   TECH_BY_ID,
   TECH_TREE_LIST,
@@ -38,11 +40,13 @@ import {
   getLogisticsCarrierMultiplier,
   getRayTransmissionEfficiency,
   getResearchSpeedMultiplier,
+  getVeinConsumptionRatio,
   isVictoryUnlocked,
 } from '@/data/techTree';
 import { cn } from '@/lib/cn';
 import { useGraphStore, useRuntimeStore } from '@/stores';
-import type { LogisticsMode } from '@/types';
+import type { LogisticsMode, StarSystemId } from '@/types';
+import { getBoardAlertInfo } from './PlanetSelectorDialog';
 
 export interface TelemetryDrawerProps {
   open: boolean;
@@ -249,7 +253,11 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
         const activeVessels = runtime?.activeVessels ?? 0;
 
         if (bId === 'orbital_collector') {
-          const orbItems: ItemId[] = ['hydrogen', 'deuterium'];
+          const isIceGiant =
+            board.planetKind === 'ice_giant' || board.id === ICE_GIANT_BOARD_ID;
+          const orbItems: ItemId[] = isIceGiant
+            ? ['fire_ice', 'hydrogen']
+            : ['hydrogen', 'deuterium'];
           for (const itemId of orbItems) {
             entries.push({
               nodeId: node.id,
@@ -390,10 +398,64 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
     };
   }, [boards, graphs, logisticsQuery, nodesById]);
 
-  const dysonShellCapacity = Math.max(0, global.dysonStructurePoints * 20);
+  const starSystemOrder: readonly {
+    id: StarSystemId;
+    code: string;
+    name: string;
+    tone: 'teal' | 'orange' | 'blue';
+  }[] = [
+    { id: 'home', code: 'HOME', name: '母恒星系', tone: 'teal' },
+    { id: 'volcanic', code: 'VOLC', name: '熔岩恒星系', tone: 'orange' },
+    { id: 'blue_giant', code: 'BLUE', name: '蓝巨星系', tone: 'blue' },
+  ];
+
+  const allSystemDyson = useMemo(() => {
+    const bySys = global.dysonBySystem;
+    if (!bySys) {
+      return {
+        totalOrbitPowerKw: global.dysonOrbitPowerKw,
+        totalStructurePoints: global.dysonStructurePoints,
+        totalCellSails: global.dysonCellSails,
+        totalSolarSails: global.dysonSolarSails,
+      };
+    }
+    const list = [bySys.home, bySys.volcanic, bySys.blue_giant].filter(Boolean);
+    return {
+      totalOrbitPowerKw: list.reduce((s, d) => s + (d?.orbitPowerKw ?? 0), 0),
+      totalStructurePoints: list.reduce((s, d) => s + (d?.structurePoints ?? 0), 0),
+      totalCellSails: list.reduce((s, d) => s + (d?.cellSails ?? 0), 0),
+      totalSolarSails: list.reduce((s, d) => s + (d?.solarSails ?? 0), 0),
+    };
+  }, [
+    global.dysonBySystem,
+    global.dysonCellSails,
+    global.dysonOrbitPowerKw,
+    global.dysonSolarSails,
+    global.dysonStructurePoints,
+  ]);
+
+  const boardAlertEntries = useMemo(
+    () =>
+      boards
+        .map((board) => ({
+          board,
+          info: getBoardAlertInfo(global.boardAlerts?.[board.id]),
+        }))
+        .filter((e) => e.info.hasAlert),
+    [boards, global.boardAlerts],
+  );
+  const totalBoardAlertCount = boardAlertEntries.reduce(
+    (sum, e) => sum + e.info.totalIssues,
+    0,
+  );
+  const hasCriticalBoardAlert = boardAlertEntries.some(
+    (e) => e.info.tone === 'red',
+  );
+
+  const dysonShellCapacity = Math.max(0, allSystemDyson.totalStructurePoints * 20);
   const dysonCellFillRatio =
     dysonShellCapacity > 0
-      ? Math.min(1, global.dysonCellSails / dysonShellCapacity)
+      ? Math.min(1, allSystemDyson.totalCellSails / dysonShellCapacity)
       : 0;
   const dysonLuminosity = global.dysonLuminosityMultiplier ?? 1;
   const dysonLayers = global.dysonLayers ?? [];
@@ -409,6 +471,7 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
   const regularTechCount = TECH_TREE_LIST.filter((t) => !t.isInfinite).length;
   const infiniteLevels = global.infiniteTechLevels ?? {};
   const veinLv = getInfiniteTechLevel(infiniteLevels, 'inf_vein_utilization');
+  const veinConsumePct = (getVeinConsumptionRatio(infiniteLevels) * 100).toFixed(1);
   const rayLv = getInfiniteTechLevel(infiniteLevels, 'inf_ray_transmission');
   const carrierLv = getInfiniteTechLevel(infiniteLevels, 'inf_logistics_carrier');
   const researchLv = getInfiniteTechLevel(infiniteLevels, 'inf_research_speed');
@@ -468,9 +531,13 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
             value: 'grid',
             label: '电网 & 戴森',
             badge:
-              Object.values(global.boardsPower).some(
-                (p) => p.powerReqKw > 0 && p.powerSatisfaction < 0.99,
-              ) ? (
+              totalBoardAlertCount > 0 ? (
+                <StateTag tone={hasCriticalBoardAlert ? 'red' : 'orange'}>
+                  告警 {totalBoardAlertCount}
+                </StateTag>
+              ) : Object.values(global.boardsPower).some(
+                  (p) => p.powerReqKw > 0 && p.powerSatisfaction < 0.99,
+                ) ? (
                 <StateTag tone="orange">告警</StateTag>
               ) : null,
           },
@@ -670,10 +737,10 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
             <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
               <div className="rounded-[2px] border border-subtle bg-panel px-2 py-1">
                 <div className="text-[9.5px] text-fg-muted">
-                  采集倍率 {veinLv > 0 ? `(∞Lv.${veinLv})` : ''}
+                  采集 / 矿耗 {veinLv > 0 ? `(∞Lv.${veinLv})` : ''}
                 </div>
                 <div className="text-[12px] font-bold text-teal">
-                  ×{effectiveMining.toFixed(2)}
+                  ×{effectiveMining.toFixed(2)} · {veinConsumePct}%
                 </div>
               </div>
               <div className="rounded-[2px] border border-subtle bg-panel px-2 py-1">
@@ -1001,7 +1068,11 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
                                     {st.droneCount}
                                   </span>
                                 ) : (
-                                  <span className="text-quantum">气巨星际直供</span>
+                                  <span className="text-quantum">
+                                    {st.boardId === ICE_GIANT_BOARD_ID
+                                      ? '冰巨星际直供'
+                                      : '气巨星际直供'}
+                                  </span>
                                 )}
                                 {st.buildingId ===
                                 'interstellar_logistics_station' ? (
@@ -1053,18 +1124,25 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
                   const srcNode = nodeLabelById[flight.sourceNodeId];
                   const tgtNode = nodeLabelById[flight.targetNodeId];
                   const isVessel = flight.kind === 'vessel';
+                  const isBot = flight.kind === 'bot';
 
                   return (
                     <div
                       key={`${flight.kind}-${flight.sourceNodeId}-${flight.targetNodeId}-${flight.itemId}-${idx}`}
                       className={cn(
                         'flex items-center justify-between gap-2 rounded-[3px] border border-subtle border-l-2 bg-panel px-2 py-1.5 text-[11px] tabular-nums',
-                        isVessel ? 'border-l-quantum' : 'border-l-teal',
+                        isVessel
+                          ? 'border-l-quantum'
+                          : isBot
+                            ? 'border-l-sky'
+                            : 'border-l-teal',
                       )}
                     >
                       <div className="flex min-w-0 flex-1 items-center gap-1.5">
                         {isVessel ? (
                           <Rocket className="h-3.5 w-3.5 shrink-0 text-quantum" />
+                        ) : isBot ? (
+                          <Box className="h-3.5 w-3.5 shrink-0 text-sky" />
                         ) : (
                           <Plane className="h-3.5 w-3.5 shrink-0 text-teal" />
                         )}
@@ -1092,8 +1170,10 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
-                        <StateTag tone={isVessel ? 'purple' : 'teal'}>
-                          {isVessel ? '星际船' : '无人机'}
+                        <StateTag
+                          tone={isVessel ? 'purple' : isBot ? 'blue' : 'teal'}
+                        >
+                          {isVessel ? '星际船' : isBot ? '箱间配送机' : '无人机'}
                         </StateTag>
                         <span className="font-bold text-sky">
                           {flight.ratePerMin.toFixed(1)}/m
@@ -1113,6 +1193,59 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
 
         {/* ================= TAB 3: GRID & DYSON // 分星电网与戴森壳 ================= */}
         <AppTabsContent value="grid" className="mt-3 space-y-3 focus:outline-none">
+          {/* Galaxy Alert Summary Banner */}
+          {boardAlertEntries.length > 0 ? (
+            <ModuleBox
+              title="GALAXY ALERTS // 全星系星球告警汇总"
+              status={
+                <StateTag
+                  tone={hasCriticalBoardAlert ? 'red' : 'orange'}
+                  bordered
+                >
+                  {boardAlertEntries.length} 星 · {totalBoardAlertCount} 项
+                </StateTag>
+              }
+            >
+              <div className="space-y-1.5">
+                {boardAlertEntries.map(({ board, info }) => (
+                  <div
+                    key={board.id}
+                    className={cn(
+                      'flex items-center justify-between gap-2 rounded-[3px] border border-l-2 bg-panel px-2 py-1.5 text-[11px] tabular-nums',
+                      info.tone === 'red'
+                        ? 'border-danger/50 border-l-danger'
+                        : 'border-amber/50 border-l-amber',
+                    )}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-fg-primary">
+                        [{board.code}] {board.name}
+                      </div>
+                      <div
+                        className={cn(
+                          'text-[10.5px]',
+                          info.tone === 'red' ? 'text-danger' : 'text-amber',
+                        )}
+                      >
+                        {info.reasons.join(' · ')}
+                      </div>
+                    </div>
+                    {board.id !== activeBoardId ? (
+                      <AppButton
+                        size="xs"
+                        onClick={() => setActiveBoard(board.id)}
+                      >
+                        巡检
+                      </AppButton>
+                    ) : (
+                      <StateTag tone="teal">当前</StateTag>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </ModuleBox>
+          ) : null}
+
           {/* Per-Planet Power Grid Diagnostics */}
           <ModuleBox
             title="PLANETARY GRIDS // 分星独立电网与储能"
@@ -1125,6 +1258,7 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
             <div className="space-y-2">
               {boards.map((board) => {
                 const power = global.boardsPower[board.id];
+                const alertInfo = getBoardAlertInfo(global.boardAlerts?.[board.id]);
                 const g = graphs[board.id];
                 const isActive = board.id === activeBoardId;
                 const genKw = power?.powerGenKw ?? 0;
@@ -1135,6 +1269,10 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
                 const accCapMj = (power?.accumulatorCapacityKj ?? 0) / 1000;
                 const accNetKw = power?.accumulatorNetKw ?? 0;
                 const isGasGiant = board.planetKind === 'gas_giant';
+                const isIceGiant =
+                  board.planetKind === 'ice_giant' ||
+                  board.id === ICE_GIANT_BOARD_ID;
+                const isGiantOrbit = isGasGiant || isIceGiant;
 
                 const satTone =
                   reqKw <= 0.1
@@ -1150,9 +1288,9 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
                     key={board.id}
                     className={cn(
                       'space-y-1.5 rounded-[3px] border border-l-2 bg-panel p-2.5',
-                      satTone === 'red'
+                      satTone === 'red' || alertInfo.tone === 'red' && alertInfo.hasAlert
                         ? 'border-danger/60 border-l-danger'
-                        : satTone === 'orange'
+                        : satTone === 'orange' || alertInfo.hasAlert
                           ? 'border-amber/60 border-l-amber'
                           : isActive
                             ? 'border-teal/50 border-l-teal'
@@ -1160,12 +1298,14 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
                     )}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                         <span className="truncate text-[12px] font-bold text-fg-primary">
                           [{board.code}] {board.name}
                         </span>
                         {isGasGiant ? (
                           <StateTag tone="purple">气态巨星</StateTag>
+                        ) : isIceGiant ? (
+                          <StateTag tone="blue">冰巨星</StateTag>
                         ) : typeof board.solarMultiplier === 'number' ? (
                           <StateTag tone="orange">
                             光照 {board.solarMultiplier.toFixed(2)}x
@@ -1175,6 +1315,11 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
                           <StateTag tone="orange">✦ 熔岩系</StateTag>
                         ) : board.starSystem === 'blue_giant' ? (
                           <StateTag tone="blue">✦ 蓝巨星系</StateTag>
+                        ) : null}
+                        {alertInfo.hasAlert ? (
+                          <StateTag tone={alertInfo.tone} bordered>
+                            {alertInfo.compactLabel}
+                          </StateTag>
                         ) : null}
                         {isActive ? <StateTag tone="teal">当前</StateTag> : null}
                       </div>
@@ -1194,7 +1339,20 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
                       </div>
                     </div>
 
-                    {isGasGiant ? (
+                    {alertInfo.hasAlert ? (
+                      <div
+                        className={cn(
+                          'rounded-[2px] border px-2 py-1 text-[10.5px] tabular-nums',
+                          alertInfo.tone === 'red'
+                            ? 'border-danger/40 bg-danger-soft text-danger'
+                            : 'border-amber/40 bg-amber-soft text-amber',
+                        )}
+                      >
+                        {alertInfo.reasons.join(' · ')}
+                      </div>
+                    ) : null}
+
+                    {isGiantOrbit ? (
                       <div className="text-[11px] text-fg-secondary">
                         赤道轨道采集器免电独立运行，无需星球电网供电。
                       </div>
@@ -1251,55 +1409,109 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
             </div>
           </ModuleBox>
 
-          {/* Dyson Sphere & Multi-Layer Permanent Shell Diagnostics */}
+          {/* Dyson Sphere & Multi-Star-System Permanent Shell Diagnostics */}
           <ModuleBox
-            title="DYSON SPHERE // 多层戴森球壳与轨道能量"
+            title="DYSON SPHERE // 三恒星系戴森球总览"
             status={
               <div className="flex items-center gap-1">
                 <StateTag tone={dysonLuminosity > 1.01 ? 'blue' : 'teal'}>
-                  ×{dysonLuminosity.toFixed(2)} 光度
+                  当前 ×{dysonLuminosity.toFixed(2)}
                 </StateTag>
                 <StateTag
                   tone={
-                    global.dysonStructurePoints > 0
+                    allSystemDyson.totalStructurePoints > 0
                       ? 'purple'
-                      : global.dysonSolarSails > 0
+                      : allSystemDyson.totalSolarSails > 0
                         ? 'orange'
                         : 'muted'
                   }
                 >
-                  {formatMw(global.dysonOrbitPowerKw)}
+                  总 {formatMw(allSystemDyson.totalOrbitPowerKw)}
                 </StateTag>
               </div>
             }
           >
+            {/* Three Star Systems Breakdown */}
+            <div className="grid grid-cols-3 gap-1.5 pb-1.5 tabular-nums">
+              {starSystemOrder.map((sys) => {
+                const st = global.dysonBySystem?.[sys.id];
+                const lum =
+                  st?.luminosityMultiplier ??
+                  (sys.id === 'blue_giant'
+                    ? 2.4
+                    : sys.id === 'volcanic'
+                      ? 1.35
+                      : 1.0);
+                const pKw = st?.orbitPowerKw ?? 0;
+                const sPts = Math.floor(st?.structurePoints ?? 0);
+                const cSails = Math.floor(st?.cellSails ?? 0);
+                const fSails = Math.floor(st?.solarSails ?? 0);
+                return (
+                  <div
+                    key={sys.id}
+                    className={cn(
+                      'rounded-[3px] border border-subtle border-l-2 bg-panel px-2 py-1.5',
+                      sys.tone === 'blue'
+                        ? 'border-l-sky'
+                        : sys.tone === 'orange'
+                          ? 'border-l-amber'
+                          : 'border-l-teal',
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[10px]">
+                      <span className="font-bold text-fg-primary">
+                        {sys.code}
+                      </span>
+                      <span
+                        className={
+                          sys.tone === 'blue'
+                            ? 'text-sky'
+                            : sys.tone === 'orange'
+                              ? 'text-amber'
+                              : 'text-teal'
+                        }
+                      >
+                        {lum.toFixed(2)}×
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-[12px] font-bold text-teal">
+                      {formatMw(pKw)}
+                    </div>
+                    <div className="text-[9.5px] text-fg-muted">
+                      {sPts}点 · {cSails}壳 · {fSails}云
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
             <div className="grid grid-cols-2 gap-2 pb-1 tabular-nums">
               <div className="rounded-[3px] border border-subtle bg-panel p-2">
                 <div className="flex items-center gap-1 text-[10.5px] text-fg-muted">
                   <Sun className="h-3 w-3 text-quantum" />
-                  <span>永久结构点 ({enabledDysonLayers.length}/4 层启用)</span>
+                  <span>三系总结构点 (当前 {enabledDysonLayers.length}/4 层)</span>
                 </div>
                 <div className="mt-0.5 text-[15px] font-bold text-quantum">
-                  {Math.floor(global.dysonStructurePoints).toLocaleString()}
+                  {Math.floor(allSystemDyson.totalStructurePoints).toLocaleString()}
                 </div>
                 <div className="text-[10px] text-fg-muted">
-                  永久 +{formatMw(dysonStructPowerKw)}
+                  当前系结构 +{formatMw(dysonStructPowerKw)}
                 </div>
               </div>
 
               <div className="rounded-[3px] border border-subtle bg-panel p-2">
                 <div className="flex items-center gap-1 text-[10.5px] text-fg-muted">
                   <Zap className="h-3 w-3 text-teal" />
-                  <span>永久壳帆 (不衰减)</span>
+                  <span>三系永久壳帆 (不衰减)</span>
                 </div>
                 <div className="mt-0.5 text-[15px] font-bold text-teal">
-                  {Math.floor(global.dysonCellSails).toLocaleString()}
+                  {Math.floor(allSystemDyson.totalCellSails).toLocaleString()}
                   <span className="ml-1 text-[10.5px] font-normal text-fg-muted">
                     / {Math.floor(dysonShellCapacity).toLocaleString()}
                   </span>
                 </div>
                 <div className="text-[10px] text-fg-muted">
-                  永久 +{formatMw(dysonCellPowerKw)}
+                  当前系壳帆 +{formatMw(dysonCellPowerKw)}
                 </div>
               </div>
             </div>
@@ -1307,7 +1519,7 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
             {dysonShellCapacity > 0 ? (
               <div className="space-y-1 pb-1">
                 <div className="flex items-center justify-between text-[10.5px] text-fg-muted tabular-nums">
-                  <span>戴森壳面吸附进度</span>
+                  <span>全星系戴森壳面吸附进度</span>
                   <span className="text-teal">
                     {Math.round(dysonCellFillRatio * 100)}%
                   </span>
@@ -1317,18 +1529,18 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
             ) : null}
 
             <KvRow
-              label="动态吸帆上限"
+              label="当前系动态吸帆上限"
               value={`${dysonAbsorbRate.toFixed(1)} /m`}
               tone="orange"
             />
             <KvRow
-              label="衰减在轨太阳帆"
-              value={`${Math.floor(global.dysonSolarSails).toLocaleString()} 帆 (+${formatMw(dysonSwarmPowerKw)})`}
+              label="三系衰减在轨太阳帆"
+              value={`${Math.floor(allSystemDyson.totalSolarSails).toLocaleString()} 帆 (当前系 +${formatMw(dysonSwarmPowerKw)})`}
               tone="orange"
             />
             <KvRow
-              label="戴森总轨道发电"
-              value={formatMw(global.dysonOrbitPowerKw)}
+              label="三恒星系戴森总发电"
+              value={formatMw(allSystemDyson.totalOrbitPowerKw)}
               tone="teal"
             />
             <KvRow

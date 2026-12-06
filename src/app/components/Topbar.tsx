@@ -1,5 +1,6 @@
 import {
   Activity,
+  AlertTriangle,
   ChevronDown,
   Cloud,
   Database,
@@ -44,8 +45,8 @@ import {
   getInfiniteTechLevel,
   getLogisticsBonusMultiplier,
   getLogisticsCarrierMultiplier,
-  getMaxUnlockedPlanetSlot,
   getRequiredTechMatrices,
+  getUnlockedPlanetSlots,
   isVictoryUnlocked,
   type TechId,
 } from '@/data/techTree';
@@ -65,7 +66,11 @@ import {
   usePreferencesStore,
   useRuntimeStore,
 } from '@/stores';
-import { getPlanetKindLabel, getStarSystemMeta } from './PlanetSelectorDialog';
+import {
+  getBoardAlertInfo,
+  getPlanetKindLabel,
+  getStarSystemMeta,
+} from './PlanetSelectorDialog';
 
 export interface TopbarProps {
   onOpenPlanetSelector: () => void;
@@ -110,10 +115,25 @@ export function Topbar({
   const global = useRuntimeStore((s) => s.global);
 
   const isVisitor = visitorMode.active;
-  const maxUnlockedSlot = getMaxUnlockedPlanetSlot(global.unlockedTechIds);
-  const unlockedPlanetCount = SOLAR_SYSTEM_PLANETS.filter(
-    (p) => p.slot <= maxUnlockedSlot,
+  const unlockedSlots = getUnlockedPlanetSlots(global.unlockedTechIds);
+  const unlockedPlanetCount = SOLAR_SYSTEM_PLANETS.filter((p) =>
+    unlockedSlots.has(p.slot),
   ).length;
+
+  const boardAlerts = global.boardAlerts ?? {};
+  const alertedBoardEntries = boards
+    .map((b) => ({
+      board: b,
+      info: getBoardAlertInfo(boardAlerts[b.id]),
+    }))
+    .filter((entry) => entry.info.hasAlert);
+  const totalAlertIssues = alertedBoardEntries.reduce(
+    (sum, entry) => sum + entry.info.totalIssues,
+    0,
+  );
+  const hasCriticalAlert = alertedBoardEntries.some(
+    (entry) => entry.info.tone === 'red',
+  );
 
   const activeBoard =
     boards.find((b) => b.id === activeBoardId) ?? boards[0] ?? null;
@@ -465,7 +485,7 @@ export function Topbar({
           <AppTooltip
             side="bottom"
             content={
-              <div className="space-y-0.5 text-[11px] tabular-nums">
+              <div className="space-y-1 text-[11px] tabular-nums">
                 <div className="flex items-center justify-between gap-3 font-semibold text-fg-primary">
                   <span>
                     [{activePlanetCode}] {activePlanetName} · {activePlanetKindLabel}
@@ -475,6 +495,36 @@ export function Topbar({
                 <div className={cn('font-medium', activeStarMeta.toneClass)}>
                   {activeStarMeta.short} · {activeStarMeta.detail}
                 </div>
+                {alertedBoardEntries.length > 0 ? (
+                  <div className="space-y-0.5 border-t border-subtle pt-1">
+                    <div
+                      className={cn(
+                        'font-semibold',
+                        hasCriticalAlert ? 'text-danger' : 'text-amber',
+                      )}
+                    >
+                      全星系巡检告警 ({alertedBoardEntries.length} 颗行星)
+                    </div>
+                    {alertedBoardEntries.map(({ board, info }) => (
+                      <div
+                        key={board.id}
+                        className="flex items-start justify-between gap-2 text-[10.5px]"
+                      >
+                        <span className="shrink-0 font-semibold text-fg-primary">
+                          [{board.code}] {board.name}
+                        </span>
+                        <span
+                          className={cn(
+                            'text-right',
+                            info.tone === 'red' ? 'text-danger' : 'text-amber',
+                          )}
+                        >
+                          {info.reasons.join(' · ')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
                 <div className="text-fg-muted">
                   {isVisitor
                     ? `点击打开星图切换观摩行星 (${boards.length} 颗)`
@@ -487,7 +537,14 @@ export function Topbar({
               type="button"
               onClick={onOpenPlanetSelector}
               aria-label="打开星图切换行星"
-              className="group inline-flex max-w-[300px] cursor-pointer items-center gap-2 rounded-[3px] border border-strong bg-cell px-2 py-[3px] text-[12px] text-fg-primary transition-colors hover:border-teal hover:bg-hover"
+              className={cn(
+                'group inline-flex max-w-[340px] cursor-pointer items-center gap-2 rounded-[3px] border bg-cell px-2 py-[3px] text-[12px] text-fg-primary transition-colors hover:bg-hover',
+                alertedBoardEntries.length > 0
+                  ? hasCriticalAlert
+                    ? 'border-danger/80 hover:border-danger'
+                    : 'border-amber/80 hover:border-amber'
+                  : 'border-strong hover:border-teal',
+              )}
             >
               <GameIcon
                 kind="planet"
@@ -515,6 +572,16 @@ export function Topbar({
               <span className="min-w-0 truncate font-semibold text-teal">
                 [{activePlanetCode}] {activePlanetName}
               </span>
+              {alertedBoardEntries.length > 0 ? (
+                <StateTag
+                  tone={hasCriticalAlert ? 'red' : 'orange'}
+                  bordered
+                  className="shrink-0"
+                >
+                  <AlertTriangle className="mr-0.5 h-2.5 w-2.5" />
+                  {totalAlertIssues}
+                </StateTag>
+              ) : null}
               <span className="shrink-0 rounded-[2px] border border-subtle bg-base px-1 py-[0.5px] text-[10px] font-semibold text-fg-secondary tabular-nums">
                 {isVisitor
                   ? `${boards.length} 星`

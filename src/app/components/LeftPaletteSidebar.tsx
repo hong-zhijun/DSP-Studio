@@ -25,6 +25,7 @@ import {
   STARTER_MATERIALS,
   type ItemId,
 } from '@/data/items';
+import { getRecipesForBuilding } from '@/data/recipes';
 import {
   getRequiredTechForBuilding,
   getUnlockedBuildings,
@@ -292,12 +293,40 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
 
   const grouped = useMemo(() => {
     const filtered = isSearching
-      ? placeableBuildings.filter(
-          (b) =>
+      ? placeableBuildings.filter((b) => {
+          if (
             b.name.toLowerCase().includes(trimmedQuery) ||
             b.code.toLowerCase().includes(trimmedQuery) ||
-            b.description.toLowerCase().includes(trimmedQuery),
-        )
+            b.id.toLowerCase().includes(trimmedQuery) ||
+            b.description.toLowerCase().includes(trimmedQuery)
+          ) {
+            return true;
+          }
+          // Match buildCost material names/codes
+          for (const matId of Object.keys(b.buildCost) as ItemId[]) {
+            const item = ITEMS_BY_ID[matId];
+            if (
+              item &&
+              (item.name.toLowerCase().includes(trimmedQuery) ||
+                item.shortCode.toLowerCase().includes(trimmedQuery))
+            ) {
+              return true;
+            }
+          }
+          // Match producible recipes & output item names
+          const recipes = getRecipesForBuilding(b.id);
+          return recipes.some(
+            (r) =>
+              r.name.toLowerCase().includes(trimmedQuery) ||
+              r.outputs.some((o) => {
+                const outItem = ITEMS_BY_ID[o.itemId];
+                return (
+                  outItem?.name.toLowerCase().includes(trimmedQuery) ||
+                  outItem?.shortCode.toLowerCase().includes(trimmedQuery)
+                );
+              }),
+          );
+        })
       : placeableBuildings;
 
     return (['01', '02', '03', '04'] as const).map((groupKey) => ({

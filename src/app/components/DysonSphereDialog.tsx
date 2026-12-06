@@ -1,5 +1,5 @@
-import { Lock, Orbit, Sparkles, Sun } from 'lucide-react';
-import { useEffect, useMemo, useRef } from 'react';
+import { Flame, Lock, Orbit, Sparkles, Sun } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppButton,
   AppDialog,
@@ -11,16 +11,65 @@ import {
   SegmentedBar,
   StateTag,
 } from '@/components/ui';
-import { BLUE_GIANT_BOARD_ID } from '@/data/starterPlanet';
+import {
+  BLUE_GIANT_BOARD_ID,
+  LAVA_ACID_BOARD_ID,
+  getStarSystemForBoard,
+} from '@/data/starterPlanet';
 import { cn } from '@/lib/cn';
 import { updateDysonSphereConfig } from '@/services/factoryActions';
 import { useAuthStore, useGraphStore, useRuntimeStore } from '@/stores';
-import type { DysonShellLayerConfig } from '@/types';
+import type {
+  DysonShellLayerConfig,
+  SemanticTone,
+  StarSystemId,
+} from '@/types';
 
 export interface DysonSphereDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  initialStarSystem?: StarSystemId;
 }
+
+interface StarSystemDysonMeta {
+  id: StarSystemId;
+  code: string;
+  name: string;
+  starType: string;
+  luminosity: number;
+  tone: SemanticTone;
+  unlockHint: string;
+}
+
+const STAR_SYSTEM_DYSON_LIST: readonly StarSystemDysonMeta[] = [
+  {
+    id: 'home',
+    code: 'HOME',
+    name: '母恒星系',
+    starType: 'G型黄矮星',
+    luminosity: 1.0,
+    tone: 'teal',
+    unlockHint: '默认解锁',
+  },
+  {
+    id: 'volcanic',
+    code: 'VOLC',
+    name: '熔岩恒星系',
+    starType: '炽热恒星',
+    luminosity: 1.35,
+    tone: 'orange',
+    unlockHint: '需解锁 [T33] 空间翘曲与熔岩硫酸星系 ([05] 熔岩硫酸星)',
+  },
+  {
+    id: 'blue_giant',
+    code: 'BLUE',
+    name: 'O型蓝巨星系',
+    starType: '高光度蓝巨星',
+    luminosity: 2.4,
+    tone: 'blue',
+    unlockHint: '需解锁 [T36] 蓝巨星深空远征与单极磁学 ([06] 蓝巨星极磁伴星)',
+  },
+] as const;
 
 interface CssCanvasColors {
   teal: string;
@@ -89,7 +138,13 @@ function projectOrbitPoint(
   return { x: cx + x1, y: cy + y2, z: z2 };
 }
 
-function DysonPreviewCanvas({ size = 200 }: { size?: number }) {
+function DysonPreviewCanvas({
+  size = 200,
+  starSystem,
+}: {
+  size?: number;
+  starSystem: StarSystemId;
+}) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -118,10 +173,12 @@ function DysonPreviewCanvas({ size = 200 }: { size?: number }) {
       }
 
       const colors = readCssCanvasColors();
-      const layers = runtime.global.dysonLayers ?? [];
+      const sysState = runtime.global.dysonBySystem?.[starSystem];
+      const layers = sysState?.layers ?? runtime.global.dysonLayers ?? [];
       const enabledLayers = layers.filter((l) => l.enabled);
-      const isBlueGiant = (runtime.global.dysonLuminosityMultiplier ?? 1) > 1.01;
-      const sails = runtime.global.dysonSolarSails ?? 0;
+      const isBlueGiant = starSystem === 'blue_giant';
+      const isVolcanic = starSystem === 'volcanic';
+      const sails = sysState?.solarSails ?? 0;
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, size, size);
@@ -146,17 +203,31 @@ function DysonPreviewCanvas({ size = 200 }: { size?: number }) {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Central Star: Blue Giant O-type cross starflare vs G-type wireframe
-      const starColor = isBlueGiant ? colors.blue : colors.teal;
-      const starSoft = isBlueGiant ? colors.blueSoft : colors.tealSoft;
+      // Central Star: Blue Giant O-type cross starflare vs Volcanic hot star vs G-type wireframe
+      const starColor = isBlueGiant
+        ? colors.blue
+        : isVolcanic
+          ? colors.orange
+          : colors.teal;
+      const starSoft = isBlueGiant
+        ? colors.blueSoft
+        : isVolcanic
+          ? colors.orangeSoft
+          : colors.tealSoft;
 
       ctx.fillStyle = starSoft;
       ctx.beginPath();
-      ctx.arc(cx, cy, isBlueGiant ? starR * 1.45 : starR * 1.15, 0, Math.PI * 2);
+      ctx.arc(
+        cx,
+        cy,
+        isBlueGiant ? starR * 1.45 : isVolcanic ? starR * 1.3 : starR * 1.15,
+        0,
+        Math.PI * 2,
+      );
       ctx.fill();
 
       ctx.strokeStyle = starColor;
-      ctx.lineWidth = isBlueGiant ? 1.3 : 1;
+      ctx.lineWidth = isBlueGiant ? 1.3 : isVolcanic ? 1.15 : 1;
       ctx.beginPath();
       ctx.arc(cx, cy, starR, 0, Math.PI * 2);
       ctx.stroke();
@@ -168,11 +239,11 @@ function DysonPreviewCanvas({ size = 200 }: { size?: number }) {
         ctx.stroke();
       }
 
-      if (isBlueGiant) {
-        const flareLen = starR * 2.15;
-        const diagLen = starR * 1.15;
-        ctx.strokeStyle = colors.blue;
-        ctx.lineWidth = 1.6;
+      if (isBlueGiant || isVolcanic) {
+        const flareLen = isBlueGiant ? starR * 2.15 : starR * 1.65;
+        const diagLen = isBlueGiant ? starR * 1.15 : starR * 0.85;
+        ctx.strokeStyle = starColor;
+        ctx.lineWidth = isBlueGiant ? 1.6 : 1.25;
         ctx.beginPath();
         ctx.moveTo(cx - flareLen, cy);
         ctx.lineTo(cx + flareLen, cy);
@@ -314,7 +385,7 @@ function DysonPreviewCanvas({ size = 200 }: { size?: number }) {
 
     rafId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(rafId);
-  }, [size]);
+  }, [size, starSystem]);
 
   return (
     <canvas
@@ -329,15 +400,32 @@ function DysonPreviewCanvas({ size = 200 }: { size?: number }) {
 export function DysonSphereDialog({
   open,
   onOpenChange,
+  initialStarSystem,
 }: DysonSphereDialogProps) {
   const global = useRuntimeStore((s) => s.global);
   const boards = useGraphStore((s) => s.boards);
+  const activeBoardId = useGraphStore((s) => s.activeBoardId);
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
 
-  const layers = global.dysonLayers ?? [];
-  const enabledCount = useMemo(
-    () => layers.filter((l) => l.enabled).length,
-    [layers],
+  const activeBoardSystem = useMemo(
+    () => getStarSystemForBoard(activeBoardId, boards),
+    [activeBoardId, boards],
+  );
+  const [selectedStarSystem, setSelectedStarSystem] = useState<StarSystemId>(
+    initialStarSystem ?? activeBoardSystem,
+  );
+
+  useEffect(() => {
+    if (open) {
+      setSelectedStarSystem(initialStarSystem ?? activeBoardSystem);
+    }
+  }, [open, initialStarSystem, activeBoardSystem]);
+
+  const hasVolcanic = useMemo(
+    () =>
+      global.unlockedTechIds.includes('space_warper_systems') ||
+      boards.some((b) => b.id === LAVA_ACID_BOARD_ID),
+    [boards, global.unlockedTechIds],
   );
   const hasBlueGiant = useMemo(
     () =>
@@ -346,29 +434,51 @@ export function DysonSphereDialog({
     [boards, global.unlockedTechIds],
   );
 
-  const luminosity = global.dysonLuminosityMultiplier ?? 1;
-  const isBlueGiantAnchor = luminosity > 1.01;
-  const totalStructure = Math.floor(global.dysonStructurePoints ?? 0);
-  const totalCellSails = Math.floor(global.dysonCellSails ?? 0);
-  const freeSails = Math.floor(global.dysonSolarSails ?? 0);
-  const absorbRate = global.dysonAbsorbRatePerMin ?? 15;
+  const isSystemUnlocked = (sysId: StarSystemId): boolean => {
+    if (sysId === 'home') return true;
+    if (sysId === 'volcanic') return hasVolcanic;
+    return hasBlueGiant;
+  };
+
+  const selectedMeta =
+    STAR_SYSTEM_DYSON_LIST.find((s) => s.id === selectedStarSystem) ??
+    STAR_SYSTEM_DYSON_LIST[0];
+  const selectedUnlocked = isSystemUnlocked(selectedStarSystem);
+  const selectedDyson = global.dysonBySystem?.[selectedStarSystem];
+  const layers = selectedDyson?.layers ?? global.dysonLayers ?? [];
+  const enabledCount = useMemo(
+    () => layers.filter((l) => l.enabled).length,
+    [layers],
+  );
+
+  const luminosity = selectedDyson?.luminosityMultiplier ?? selectedMeta.luminosity;
+  const totalStructure = Math.floor(selectedDyson?.structurePoints ?? 0);
+  const totalCellSails = Math.floor(selectedDyson?.cellSails ?? 0);
+  const freeSails = Math.floor(selectedDyson?.solarSails ?? 0);
+  const absorbRate = selectedDyson?.absorbRatePerMin ?? 7.5;
+  const orbitPowerKw = selectedDyson?.orbitPowerKw ?? 0;
+  const allSystemsOrbitPowerKw = useMemo(() => {
+    const bySys = global.dysonBySystem;
+    if (!bySys) return global.dysonOrbitPowerKw;
+    return (
+      (bySys.home?.orbitPowerKw ?? 0) +
+      (bySys.volcanic?.orbitPowerKw ?? 0) +
+      (bySys.blue_giant?.orbitPowerKw ?? 0)
+    );
+  }, [global.dysonBySystem, global.dysonOrbitPowerKw]);
   const rayEffPct = ((global.rayTransmissionEfficiency ?? 0.8) * 100).toFixed(1);
+  const canEditSelected = !isVisitor && selectedUnlocked;
 
   const handleUpdateLayer = (
     layerIndex: DysonShellLayerConfig['layerIndex'],
     patch: Partial<DysonShellLayerConfig>,
   ) => {
-    if (isVisitor) return;
+    if (!canEditSelected) return;
     const nextLayers = layers.map((layer) =>
       layer.layerIndex === layerIndex ? { ...layer, ...patch } : layer,
     );
     if (!nextLayers.some((l) => l.enabled)) return;
-    updateDysonSphereConfig(nextLayers);
-  };
-
-  const handleSwitchAnchor = (nextLum: number) => {
-    if (isVisitor) return;
-    updateDysonSphereConfig(layers, nextLum);
+    updateDysonSphereConfig(nextLayers, luminosity, selectedStarSystem);
   };
 
   return (
@@ -376,20 +486,27 @@ export function DysonSphereDialog({
       open={open}
       onOpenChange={onOpenChange}
       title="DYSON SPHERE"
-      subtitle="多层戴森球壳轨道规划与遥测"
-      description="规划最多 4 层异倾角戴森球壳轨道。垂直发射井火箭将按启用层顺序依次构筑结构点；吸帆上限随全壳结构点线性扩容，切换至 O 型蓝巨星锚点可享 2.40× 恒星光度发电倍增。"
+      subtitle="三恒星系独立戴森球轨道规划与遥测"
+      description="母恒星系 (1.00×)、熔岩恒星系 (1.35×) 与 O型蓝巨星系 (2.40×) 各自拥有独立戴森球与 4 层异倾角壳面轨道。各星球上的弹射器、垂直发射井与射线接收站严格归属其所在恒星系。"
       size="xl"
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums">
           <span className="text-fg-muted">
-            已启用 <strong className="text-teal">{enabledCount}/4</strong> 层轨道 · 恒星光度{' '}
-            <strong className={isBlueGiantAnchor ? 'text-sky' : 'text-teal'}>
-              ×{luminosity.toFixed(2)}
+            当前星系{' '}
+            <strong
+              className={
+                selectedMeta.tone === 'blue'
+                  ? 'text-sky'
+                  : selectedMeta.tone === 'orange'
+                    ? 'text-amber'
+                    : 'text-teal'
+              }
+            >
+              [{selectedMeta.code}] {selectedMeta.name} (×{luminosity.toFixed(2)})
             </strong>{' '}
-            · 轨道总发电{' '}
-            <strong className="text-teal">
-              {formatMw(global.dysonOrbitPowerKw)}
-            </strong>
+            · 已启用 <strong className="text-teal">{enabledCount}/4</strong> 层 · 本系发电{' '}
+            <strong className="text-teal">{formatMw(orbitPowerKw)}</strong> · 三系总计{' '}
+            <strong className="text-quantum">{formatMw(allSystemsOrbitPowerKw)}</strong>
           </span>
           <AppButton size="sm" onClick={() => onOpenChange(false)}>
             关闭
@@ -398,87 +515,103 @@ export function DysonSphereDialog({
       }
     >
       <div className="space-y-3.5">
-        {/* Top Row: Star Gravity Anchor Selector */}
+        {/* Top Row: Three Independent Star Systems Switcher */}
         <ModuleBox
-          title="STAR ANCHOR // 恒星引力锚点切换"
+          title="STAR SYSTEMS // 三恒星系独立戴森球"
           status={
-            <StateTag tone={isBlueGiantAnchor ? 'blue' : 'teal'}>
-              {isBlueGiantAnchor ? 'O-TYPE 2.40×' : 'G-TYPE 1.00×'}
+            <StateTag tone={selectedMeta.tone}>
+              {selectedMeta.code} {luminosity.toFixed(2)}×
             </StateTag>
           }
         >
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <AppButton
-              size="md"
-              active={!isBlueGiantAnchor}
-              disabled={isVisitor}
-              onClick={() => handleSwitchAnchor(1.0)}
-              className="h-auto justify-between px-3 py-2 text-left"
-            >
-              <span className="flex items-center gap-2">
-                <Sun className="h-4 w-4 shrink-0 text-teal" />
-                <span>
-                  <span className="block text-[12px] font-bold text-fg-primary">
-                    母星 G型黄矮星 (1.00× 光度)
-                  </span>
-                  <span className="block text-[10.5px] text-fg-muted">
-                    默认恒星系稳定轨道 · 标准光度系数
-                  </span>
-                </span>
-              </span>
-              <StateTag tone={!isBlueGiantAnchor ? 'teal' : 'muted'}>
-                1.00×
-              </StateTag>
-            </AppButton>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            {STAR_SYSTEM_DYSON_LIST.map((sys) => {
+              const unlocked = isSystemUnlocked(sys.id);
+              const isSelected = selectedStarSystem === sys.id;
+              const isCurrentPlanetSys = activeBoardSystem === sys.id;
+              const sysState = global.dysonBySystem?.[sys.id];
+              const sysLum = sysState?.luminosityMultiplier ?? sys.luminosity;
+              const sysPowerKw = sysState?.orbitPowerKw ?? 0;
 
-            <AppTooltip
-              content={
-                hasBlueGiant
-                  ? '切换至深空 O 型蓝巨星轨道锚点，全部戴森壳与戴森云发电量直接享受 2.40× 光度倍增！'
-                  : '尚未解锁：需先研究 [T36] 蓝巨星深空远征与单极磁学，解锁 [06] 蓝巨星极磁伴星后开放。'
-              }
-              side="top"
-            >
-              <span className="block w-full">
-                <AppButton
-                  size="md"
-                  active={isBlueGiantAnchor}
-                  disabled={isVisitor || !hasBlueGiant}
-                  onClick={() => handleSwitchAnchor(2.4)}
-                  className="h-auto w-full justify-between px-3 py-2 text-left"
+              return (
+                <AppTooltip
+                  key={sys.id}
+                  content={
+                    unlocked
+                      ? `切换查看并规划 [${sys.code}] ${sys.name}（${sys.starType}，${sysLum.toFixed(2)}× 光度，当前轨道发电 ${formatMw(sysPowerKw)}）。`
+                      : `尚未解锁：${sys.unlockHint}。`
+                  }
+                  side="top"
                 >
-                  <span className="flex items-center gap-2">
-                    {hasBlueGiant ? (
-                      <Sparkles className="h-4 w-4 shrink-0 text-sky" />
-                    ) : (
-                      <Lock className="h-4 w-4 shrink-0 text-fg-muted" />
-                    )}
-                    <span>
-                      <span className="block text-[12px] font-bold text-fg-primary">
-                        深空 O型蓝巨星 (2.40× 光度)
+                  <span className="block w-full">
+                    <AppButton
+                      size="md"
+                      active={isSelected}
+                      onClick={() => setSelectedStarSystem(sys.id)}
+                      className={cn(
+                        'h-auto w-full justify-between px-2.5 py-2 text-left',
+                        !unlocked && 'opacity-75',
+                      )}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        {!unlocked ? (
+                          <Lock className="h-4 w-4 shrink-0 text-fg-muted" />
+                        ) : sys.id === 'blue_giant' ? (
+                          <Sparkles className="h-4 w-4 shrink-0 text-sky" />
+                        ) : sys.id === 'volcanic' ? (
+                          <Flame className="h-4 w-4 shrink-0 text-amber" />
+                        ) : (
+                          <Sun className="h-4 w-4 shrink-0 text-teal" />
+                        )}
+                        <span className="min-w-0">
+                          <span className="flex items-center gap-1 text-[11.5px] font-bold text-fg-primary">
+                            <span className="truncate">
+                              [{sys.code}] {sys.name}
+                            </span>
+                            {isCurrentPlanetSys ? (
+                              <span className="shrink-0 rounded-[2px] border border-teal/50 bg-teal-soft px-1 text-[9px] font-bold text-teal">
+                                当前
+                              </span>
+                            ) : null}
+                          </span>
+                          <span className="block truncate text-[10px] text-fg-muted tabular-nums">
+                            {unlocked
+                              ? `${sys.starType} · ${formatMw(sysPowerKw)}`
+                              : sys.id === 'volcanic'
+                                ? '需解锁 T33 ([05] 熔岩星)'
+                                : '需解锁 T36 ([06] 蓝巨星)'}
+                          </span>
+                        </span>
                       </span>
-                      <span className="block text-[10.5px] text-fg-muted">
-                        {hasBlueGiant
-                          ? '高能蓝巨星锚点 · 全部戴森发电 ×2.40'
-                          : '需解锁 [06] 蓝巨星极磁伴星 (T36)'}
-                      </span>
-                    </span>
+                      <StateTag
+                        tone={!unlocked ? 'muted' : isSelected ? sys.tone : 'muted'}
+                        bordered={isSelected}
+                      >
+                        {unlocked ? `${sysLum.toFixed(2)}×` : 'LOCK'}
+                      </StateTag>
+                    </AppButton>
                   </span>
-                  <StateTag tone={isBlueGiantAnchor ? 'blue' : hasBlueGiant ? 'orange' : 'muted'}>
-                    {hasBlueGiant ? '2.40×' : 'LOCKED'}
-                  </StateTag>
-                </AppButton>
-              </span>
-            </AppTooltip>
+                </AppTooltip>
+              );
+            })}
           </div>
+
+          {!selectedUnlocked ? (
+            <div className="mt-2 flex items-center gap-1.5 rounded-[3px] border border-amber/50 bg-amber-soft px-2.5 py-1.5 text-[11px] font-semibold text-amber">
+              <Lock className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                [{selectedMeta.code}] {selectedMeta.name}尚未解锁（{selectedMeta.unlockHint}），当前仅可预览，解锁后即可规划壳层轨道与部署发射设施。
+              </span>
+            </div>
+          ) : null}
         </ModuleBox>
 
         {/* Main Split Layout: Left Preview + Telemetry | Right 4 Shell Layers */}
         <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-[276px_minmax(0,1fr)]">
-          {/* Left Column: 200x200 CAD Canvas + Global Core Telemetry */}
+          {/* Left Column: 200x200 CAD Canvas + Star System Core Telemetry */}
           <div className="space-y-3">
             <ModuleBox
-              title="CAD PREVIEW // 多层壳轨道视图"
+              title={`CAD PREVIEW // ${selectedMeta.code} 轨道视图`}
               status={
                 <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-sky tabular-nums">
                   <Orbit className="h-3 w-3" />
@@ -487,28 +620,49 @@ export function DysonSphereDialog({
               }
             >
               <div className="rounded-[3px] border border-subtle bg-base p-2">
-                <DysonPreviewCanvas size={200} />
+                <DysonPreviewCanvas size={200} starSystem={selectedStarSystem} />
               </div>
               <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-fg-muted">
                 <span>多倾角实时旋转轨道</span>
-                <span className={isBlueGiantAnchor ? 'font-semibold text-sky' : 'text-teal'}>
-                  {isBlueGiantAnchor ? '✦ O型蓝巨星核心' : '● G型黄矮星核心'}
+                <span
+                  className={
+                    selectedMeta.tone === 'blue'
+                      ? 'font-semibold text-sky'
+                      : selectedMeta.tone === 'orange'
+                        ? 'font-semibold text-amber'
+                        : 'text-teal'
+                  }
+                >
+                  {selectedMeta.id === 'blue_giant'
+                    ? '✦ O型蓝巨星核心'
+                    : selectedMeta.id === 'volcanic'
+                      ? '✦ 熔岩炽热恒星核心'
+                      : '● G型黄矮星核心'}
                 </span>
               </div>
             </ModuleBox>
 
             <ModuleBox
-              title="ORBIT TELEMETRY // 核心遥测"
-              status={<StateTag tone="teal">LIVE</StateTag>}
+              title={`ORBIT TELEMETRY // ${selectedMeta.name}`}
+              status={
+                <StateTag tone={selectedUnlocked ? selectedMeta.tone : 'muted'}>
+                  {selectedUnlocked ? 'LIVE' : 'LOCKED'}
+                </StateTag>
+              }
             >
               <div className="space-y-1.5">
                 <KvRow
-                  label="轨道总发电"
-                  value={formatMw(global.dysonOrbitPowerKw)}
+                  label="本系轨道发电"
+                  value={formatMw(orbitPowerKw)}
                   tone="teal"
                 />
                 <KvRow
-                  label="射线接收功率"
+                  label="本系恒星光度"
+                  value={`×${luminosity.toFixed(2)} (${selectedMeta.starType})`}
+                  tone={selectedMeta.tone}
+                />
+                <KvRow
+                  label="全星系射线接收"
                   value={formatMw(global.rayReceivedKw)}
                   tone="blue"
                 />
@@ -518,7 +672,7 @@ export function DysonSphereDialog({
                   tone="purple"
                 />
                 <KvRow
-                  label="动态吸帆速率"
+                  label="本系动态吸帆速率"
                   value={`${absorbRate.toFixed(1)} /m`}
                   tone="orange"
                 />
@@ -551,7 +705,7 @@ export function DysonSphereDialog({
 
           {/* Right Column: 4-Layer Shell Configuration (SHELL 01 ~ SHELL 04) */}
           <ModuleBox
-            title="SHELL LAYERS // 4 层戴森壳轨道配置"
+            title={`SHELL LAYERS // ${selectedMeta.name} 4 层壳面`}
             status={
               <span className="text-[10.5px] text-fg-muted tabular-nums">
                 SHELL 01 ~ 04
@@ -575,7 +729,7 @@ export function DysonSphereDialog({
                     key={layer.layerIndex}
                     className={cn(
                       'space-y-2 rounded-[4px] border border-l-2 bg-panel p-2.5 transition-colors',
-                      layer.enabled
+                      layer.enabled && selectedUnlocked
                         ? 'border-subtle border-l-quantum'
                         : 'border-subtle border-l-strong opacity-75',
                     )}
@@ -592,18 +746,20 @@ export function DysonSphereDialog({
                       </div>
                       <AppTooltip
                         content={
-                          isLastEnabled
-                            ? '至少保留 1 层启用轨道，不可全部关闭'
-                            : layer.enabled
-                              ? '停用此壳层（已建结构保留，不再分配新火箭）'
-                              : '启用此壳层以接收发射井火箭与吸帆'
+                          !selectedUnlocked
+                            ? selectedMeta.unlockHint
+                            : isLastEnabled
+                              ? '至少保留 1 层启用轨道，不可全部关闭'
+                              : layer.enabled
+                                ? '停用此壳层（已建结构保留，不再分配新火箭）'
+                                : '启用此壳层以接收发射井火箭与吸帆'
                         }
                         side="top"
                       >
                         <span>
                           <AppSwitch
                             checked={layer.enabled}
-                            disabled={isVisitor || isLastEnabled}
+                            disabled={!canEditSelected || isLastEnabled}
                             onCheckedChange={(checked) =>
                               handleUpdateLayer(layer.layerIndex, {
                                 enabled: checked,
@@ -628,7 +784,7 @@ export function DysonSphereDialog({
                           step={0.1}
                           prefix=""
                           suffix="AU"
-                          disabled={isVisitor}
+                          disabled={!canEditSelected}
                           onChange={(next) =>
                             handleUpdateLayer(layer.layerIndex, {
                               orbitRadiusAu: Math.round(next * 100) / 100,
@@ -648,7 +804,7 @@ export function DysonSphereDialog({
                           step={5}
                           prefix=""
                           suffix="°"
-                          disabled={isVisitor}
+                          disabled={!canEditSelected}
                           onChange={(next) =>
                             handleUpdateLayer(layer.layerIndex, {
                               inclinationDeg: Math.round(next),
@@ -668,7 +824,7 @@ export function DysonSphereDialog({
                           step={200}
                           prefix=""
                           suffix=""
-                          disabled={isVisitor}
+                          disabled={!canEditSelected}
                           onChange={(next) =>
                             handleUpdateLayer(layer.layerIndex, {
                               targetStructurePoints: Math.round(next),
