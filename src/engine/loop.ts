@@ -17,6 +17,7 @@ import {
   getItemStackSize,
   getProliferatorTierForItem,
   getStorageSlotsPerStack,
+  isConstructionMaterial,
   isFluidItem,
   isMinableSolidVein,
   isPumpableFluidVein,
@@ -31,6 +32,7 @@ import {
   RECIPES_BY_ID,
   getFacilityForBuilding,
   getHandCraftDurationSec,
+  planRecursiveHandCraft,
   type RecipeId,
 } from '@/data/recipes';
 import {
@@ -49,12 +51,13 @@ import {
   getLogisticsBonusMultiplier,
   getLogisticsCarrierMultiplier,
   getMaxBeltStack,
-  getMaxUnlockedPlanetSlot,
   getRayTransmissionEfficiency,
   getRequiredTechMatrices,
   getResearchSpeedMultiplier,
   getTechCostForLevel,
+  getUnlockedPlanetSlots,
   getUnlockedRecipes,
+  getVeinConsumptionRatio,
   isReceiverPhotonUnlocked,
   normalizeResearchQueue,
   removeTechAndDependentsFromQueue,
@@ -64,9 +67,11 @@ import {
 import type {
   DysonShellLayerConfig,
   LogisticsSlotConfig,
+  StarDysonState,
   StarSystemId,
 } from '@/types';
 import type {
+  BoardAlertSummary,
   BoardPowerMetrics,
   EdgeRuntimeMetrics,
   EngineBoardDescriptor,
@@ -118,6 +123,7 @@ interface NodeSimState {
   storageSprayPoints: Partial<Record<ItemId, number>>;
   status: EngineNodeStatus;
   powerKw: number;
+  loadRatio: number;
   standby: boolean;
   activeSprayTier: ProliferatorTier;
   proliferatorCharges: number;
@@ -137,6 +143,11 @@ interface NodeSimState {
   activeDrones: number;
   activeVessels: number;
   missingMatrices: ItemId[];
+  monitorAlarm: boolean;
+  boxBotMovedTick: number;
+  veinRemaining?: number;
+  veinInitial?: number;
+  veinExtracted?: number;
 }
 
 interface EdgeSimState {
@@ -173,6 +184,7 @@ const RAY_RECEIVER_PHOTON_DRAW_KW = 60_000;
 const RAY_RECEIVER_PHOTON_RATE_PER_MIN = 3.0;
 const RAY_RECEIVER_LENS_BURN_PER_MIN = 0.05;
 const LANDING_POD_POWER_KW = 2000;
+const GEOTHERMAL_BASE_POWER_KW = 4800;
 const THERMAL_PLANT_POWER_KW = 2160;
 const MINI_FUSION_POWER_KW = 15000;
 const MINI_FUSION_BURN_PER_MIN = 1.0;
@@ -187,12 +199,18 @@ export const RESEARCH_BASE_RATE_PER_MIN = 5;
 const RESEARCH_RATE_PER_LAYER_PER_SEC = RESEARCH_BASE_RATE_PER_MIN / 60; // 5 matrices/min per layer
 const MINER_BASE_RATE_PER_MIN = 90; // 6 veins × 15/min (0.5x CAD pacing)
 const MINER_MK2_BASE_RATE_PER_MIN = 180;
+const MINER_MK2_DIRECT_POOL_CAP = 500;
 const WATER_PUMP_BASE_RATE_PER_MIN = 25;
 const OIL_EXTRACTOR_DEFAULT_RATE_PER_MIN = 75;
 const ORBITAL_COLLECTOR_H2_PER_MIN = 120;
 const ORBITAL_COLLECTOR_D2_PER_MIN = 20;
+const ORBITAL_ICE_FIRE_ICE_PER_MIN = 120;
+const ORBITAL_ICE_H2_PER_MIN = 60;
 const ORBITAL_COLLECTOR_POOL_CAP = 5000;
 const FRACTIONATOR_MAX_H2_PER_MIN = 900;
+const DEFAULT_SOLID_VEIN_RESERVE = 360_000;
+const OIL_HALF_LIFE_EXTRACTED = 25_000;
+const OIL_MIN_YIELD_PER_MIN = 6;
 const PLS_SLOT_LIMIT = 3;
 const ILS_SLOT_LIMIT = 5;
 const PLS_SLOT_MAX_QUOTA = 5000;
@@ -206,6 +224,7 @@ const MAX_STATION_VESSELS = 10;
 const MAX_STATION_WARPERS = 200;
 const WARPER_AUTO_FILL_CAP = 50;
 const WARPER_COST_PER_TRIP = 2;
+const BASE_DRONE_BATCH_SIZE = 25;
 const BASE_VESSEL_BATCH_SIZE = 200;
 const DRONE_RATE_PER_MIN = 12;
 const VESSEL_RATE_PER_MIN = 90;
@@ -215,6 +234,18 @@ const ILS_STANDBY_KW = 1000;
 const ILS_MAX_KW = 10000;
 const STANDBY_POWER_RATIO = 0.05;
 
+export const STAR_SYSTEM_IDS: readonly StarSystemId[] = [
+  'home',
+  'volcanic',
+  'blue_giant',
+];
+
+export const STAR_SYSTEM_BASE_LUMINOSITY: Record<StarSystemId, number> = {
+  home: 1.0,
+  volcanic: 1.35,
+  blue_giant: 2.4,
+};
+
 const DEFAULT_BOARD_SOLAR_MULTIPLIER: Record<string, number> = {
   'board-mediterranean': 1.0,
   'board-desert': 1.3,
@@ -222,7 +253,57 @@ const DEFAULT_BOARD_SOLAR_MULTIPLIER: Record<string, number> = {
   'board-gas-giant': 0.6,
   'planet-5': 1.45,
   'planet-6': 1.8,
+  'planet-7': 0.55,
 };
+
+export function createDefaultStarDysonState(
+  starSystem: StarSystemId,
+  overrides?: Partial<StarDysonState>,
+): StarDysonState {
+  const layers = normalizeDysonLayers(
+    overrides?.layers,
+    overrides?.structurePoints ?? 0,
+    overrides?.cellSails ?? 0,
+  );
+  const structurePoints = layers.reduce((s, l) => s + l.structurePoints, 0);
+  const cellSails = layers.reduce((s, l) => s + l.cellPoints, 0);
+  const solarSails =
+    typeof overrides?.solarSails === 'number' && Number.isFinite(overrides.solarSails)
+      ? Math.max(0, overrides.solarSails)
+      : 0;
+  const baseLum = STAR_SYSTEM_BASE_LUMINOSITY[starSystem];
+  const rawLum = overrides?.luminosityMultiplier;
+  const luminosityMultiplier =
+    typeof rawLum === 'number' && Number.isFinite(rawLum)
+      ? Math.max(1.0, Math.min(2.4, rawLum))
+      : baseLum;
+  const absorbRatePerMin =
+    DYSON_ABSORB_BASE_PER_MIN +
+    DYSON_ABSORB_PER_STRUCTURE_PER_MIN * structurePoints;
+  const orbitPowerKw =
+    (solarSails * DYSON_SAIL_POWER_KW +
+      structurePoints * DYSON_STRUCTURE_POWER_KW +
+      cellSails * DYSON_SAIL_POWER_KW) *
+    luminosityMultiplier;
+  return {
+    starSystem,
+    solarSails,
+    structurePoints,
+    cellSails,
+    layers,
+    luminosityMultiplier,
+    absorbRatePerMin,
+    orbitPowerKw,
+  };
+}
+
+export function createDefaultDysonBySystem(): Record<StarSystemId, StarDysonState> {
+  return {
+    home: createDefaultStarDysonState('home'),
+    volcanic: createDefaultStarDysonState('volcanic'),
+    blue_giant: createDefaultStarDysonState('blue_giant'),
+  };
+}
 
 export function createDefaultDysonLayers(
   initialStructurePoints = 0,
@@ -649,6 +730,12 @@ function buildInitialNodeState(
       break;
     }
 
+    case 'traffic_monitor': {
+      inputs['in-0'] = carrySlotBuffer(prev?.inputs['in-0'], null, 64);
+      outputs['out-0'] = carrySlotBuffer(prev?.outputs['out-0'], null, 64);
+      break;
+    }
+
     case 'belt_junction': {
       inputs['in-0'] = carrySlotBuffer(prev?.inputs['in-0'], null, 32);
       inputs['in-1'] = carrySlotBuffer(prev?.inputs['in-1'], null, 32);
@@ -787,6 +874,28 @@ function buildInitialNodeState(
       ? Math.max(0, Math.min(accCapKj, prev?.energyKj ?? 0))
       : 0;
 
+  const isSolidVein =
+    node.buildingId === 'ore_vein' &&
+    node.veinResource !== undefined &&
+    isMinableSolidVein(node.veinResource);
+  const isOilVein =
+    node.buildingId === 'ore_vein' && node.veinResource === 'crude_oil';
+  const veinInitial = isSolidVein
+    ? typeof node.veinReserve === 'number' &&
+      Number.isFinite(node.veinReserve) &&
+      node.veinReserve >= 0
+      ? node.veinReserve
+      : DEFAULT_SOLID_VEIN_RESERVE
+    : undefined;
+  const veinRemaining = isSolidVein
+    ? prev?.veinRemaining !== undefined
+      ? Math.max(0, prev.veinRemaining)
+      : veinInitial
+    : undefined;
+  const veinExtracted = isOilVein
+    ? Math.max(0, prev?.veinExtracted ?? 0)
+    : undefined;
+
   return {
     recipeKey: key,
     inputs,
@@ -795,6 +904,7 @@ function buildInitialNodeState(
     storageSprayPoints: prev?.storageSprayPoints ? { ...prev.storageSprayPoints } : {},
     status: node.enabled ? 'IDLE' : 'HALT',
     powerKw: 0,
+    loadRatio: prev?.loadRatio ?? 0,
     standby: false,
     activeSprayTier: prev?.activeSprayTier ?? 0,
     proliferatorCharges: prev?.proliferatorCharges ?? 0,
@@ -814,6 +924,11 @@ function buildInitialNodeState(
     activeDrones: prev?.activeDrones ?? 0,
     activeVessels: prev?.activeVessels ?? 0,
     missingMatrices: [],
+    monitorAlarm: prev?.monitorAlarm ?? false,
+    boxBotMovedTick: 0,
+    ...(veinInitial !== undefined ? { veinInitial } : {}),
+    ...(veinRemaining !== undefined ? { veinRemaining } : {}),
+    ...(veinExtracted !== undefined ? { veinExtracted } : {}),
   };
 }
 
@@ -870,6 +985,8 @@ export class FixedTimestepEngine {
   private researchQueue: TechId[] = ['thermal_power'];
   private activeTechId: TechId | null = 'thermal_power';
   private techProgress: Record<string, TechProgressEntry> = {};
+  private dysonBySystem: Record<StarSystemId, StarDysonState> =
+    createDefaultDysonBySystem();
   private solarSails = 0;
   private dysonStructurePoints = 0;
   private dysonCellSails = 0;
@@ -991,6 +1108,27 @@ export class FixedTimestepEngine {
                 maxCraftSeq = parsedSeq;
               }
             }
+            const cleanItemMap = (
+              raw: Partial<Record<ItemId, number>> | undefined,
+            ): Partial<Record<ItemId, number>> | undefined => {
+              if (!raw || typeof raw !== 'object') return undefined;
+              const out: Partial<Record<ItemId, number>> = {};
+              let hasAny = false;
+              for (const [k, v] of Object.entries(raw)) {
+                if (
+                  ITEMS_BY_ID[k as ItemId] &&
+                  typeof v === 'number' &&
+                  Number.isFinite(v) &&
+                  v > 0
+                ) {
+                  out[k as ItemId] = Math.floor(v);
+                  hasAny = true;
+                }
+              }
+              return hasAny ? out : undefined;
+            };
+            const reservedInputs = cleanItemMap(job.reservedInputs);
+            const reservedOutputs = cleanItemMap(job.reservedOutputs);
             this.craftQueue.push({
               id: job.id,
               recipeId: job.recipeId,
@@ -998,6 +1136,12 @@ export class FixedTimestepEngine {
               completedCount: completed,
               progressSec: Math.max(0, Math.min(dur, Number(job.progressSec) || 0)),
               durationSec: dur,
+              ...(typeof job.batchId === 'string' && job.batchId.length > 0
+                ? { batchId: job.batchId }
+                : {}),
+              ...(job.isPrerequisite === true ? { isPrerequisite: true } : {}),
+              ...(reservedInputs ? { reservedInputs } : {}),
+              ...(reservedOutputs ? { reservedOutputs } : {}),
             });
           }
         }
@@ -1062,43 +1206,60 @@ export class FixedTimestepEngine {
         }
       }
 
-      this.solarSails =
-        typeof engineState.solarSails === 'number' &&
-        Number.isFinite(engineState.solarSails)
-          ? Math.max(0, engineState.solarSails)
-          : 0;
-      const legacyStructure =
-        typeof engineState.dysonStructurePoints === 'number' &&
-        Number.isFinite(engineState.dysonStructurePoints)
-          ? Math.max(0, engineState.dysonStructurePoints)
-          : 0;
-      const legacyCells =
-        typeof engineState.dysonCellSails === 'number' &&
-        Number.isFinite(engineState.dysonCellSails)
-          ? Math.max(0, engineState.dysonCellSails)
-          : 0;
-      this.dysonLayers = normalizeDysonLayers(
-        engineState.dysonLayers,
-        legacyStructure,
-        legacyCells,
-      );
-      this.dysonStructurePoints = this.dysonLayers.reduce(
-        (sum, l) => sum + l.structurePoints,
-        0,
-      );
-      this.dysonCellSails = this.dysonLayers.reduce(
-        (sum, l) => sum + l.cellPoints,
-        0,
-      );
-      this.dysonAbsorbRatePerMin =
-        DYSON_ABSORB_BASE_PER_MIN +
-        DYSON_ABSORB_PER_STRUCTURE_PER_MIN * this.dysonStructurePoints;
-      const rawLum = Number(engineState.dysonLuminosityMultiplier);
-      const maxAllowedLum =
-        getMaxUnlockedPlanetSlot(this.unlockedTechIds) >= 6 ? 2.4 : 1.0;
-      this.dysonLuminosityMultiplier = Number.isFinite(rawLum)
-        ? Math.max(1.0, Math.min(maxAllowedLum, rawLum))
+      this.dysonBySystem = createDefaultDysonBySystem();
+      const maxAllowedHomeLum = getUnlockedPlanetSlots(this.unlockedTechIds).has(6)
+        ? 2.4
         : 1.0;
+
+      if (engineState.dysonBySystem && typeof engineState.dysonBySystem === 'object') {
+        for (const sysId of STAR_SYSTEM_IDS) {
+          const rawSys = engineState.dysonBySystem[sysId];
+          if (rawSys && typeof rawSys === 'object') {
+            const restored = createDefaultStarDysonState(sysId, rawSys);
+            const maxAllowedSysLum =
+              sysId === 'home'
+                ? maxAllowedHomeLum
+                : Math.max(STAR_SYSTEM_BASE_LUMINOSITY[sysId], maxAllowedHomeLum);
+            restored.luminosityMultiplier = Math.max(
+              1.0,
+              Math.min(maxAllowedSysLum, restored.luminosityMultiplier),
+            );
+            restored.orbitPowerKw =
+              (restored.solarSails * DYSON_SAIL_POWER_KW +
+                restored.structurePoints * DYSON_STRUCTURE_POWER_KW +
+                restored.cellSails * DYSON_SAIL_POWER_KW) *
+              restored.luminosityMultiplier;
+            this.dysonBySystem[sysId] = restored;
+          }
+        }
+      } else {
+        const legacySails =
+          typeof engineState.solarSails === 'number' &&
+          Number.isFinite(engineState.solarSails)
+            ? Math.max(0, engineState.solarSails)
+            : 0;
+        const legacyStructure =
+          typeof engineState.dysonStructurePoints === 'number' &&
+          Number.isFinite(engineState.dysonStructurePoints)
+            ? Math.max(0, engineState.dysonStructurePoints)
+            : 0;
+        const legacyCells =
+          typeof engineState.dysonCellSails === 'number' &&
+          Number.isFinite(engineState.dysonCellSails)
+            ? Math.max(0, engineState.dysonCellSails)
+            : 0;
+        const rawLum = Number(engineState.dysonLuminosityMultiplier);
+        const homeLum = Number.isFinite(rawLum)
+          ? Math.max(1.0, Math.min(maxAllowedHomeLum, rawLum))
+          : 1.0;
+        this.dysonBySystem.home = createDefaultStarDysonState('home', {
+          solarSails: legacySails,
+          structurePoints: legacyStructure,
+          cellSails: legacyCells,
+          layers: engineState.dysonLayers,
+          luminosityMultiplier: homeLum,
+        });
+      }
 
       this.infiniteTechLevels = {};
       if (
@@ -1153,12 +1314,8 @@ export class FixedTimestepEngine {
       this.researchQueue = ['thermal_power'];
       this.activeTechId = 'thermal_power';
       this.techProgress = {};
-      this.solarSails = 0;
-      this.dysonLayers = createDefaultDysonLayers();
-      this.dysonStructurePoints = 0;
-      this.dysonCellSails = 0;
-      this.dysonLuminosityMultiplier = 1.0;
-      this.dysonAbsorbRatePerMin = DYSON_ABSORB_BASE_PER_MIN;
+      this.dysonBySystem = createDefaultDysonBySystem();
+      this.syncLegacyDysonFields();
       if (speedOverride !== undefined) {
         this.speed = this.sanitizeSpeed(speedOverride);
       }
@@ -1303,6 +1460,20 @@ export class FixedTimestepEngine {
             state.proliferatorTier = saved.proliferatorTier;
           }
         }
+        if (node.buildingId === 'ore_vein') {
+          if (
+            typeof saved.veinRemaining === 'number' &&
+            Number.isFinite(saved.veinRemaining)
+          ) {
+            state.veinRemaining = Math.max(0, saved.veinRemaining);
+          }
+          if (
+            typeof saved.veinExtracted === 'number' &&
+            Number.isFinite(saved.veinExtracted)
+          ) {
+            state.veinExtracted = Math.max(0, saved.veinExtracted);
+          }
+        }
       }
     }
 
@@ -1409,17 +1580,28 @@ export class FixedTimestepEngine {
             veinResource: inner.data.veinResource,
             veinPorts: inner.data.veinPorts,
             veinYieldRate: inner.data.veinYieldRate,
+            veinReserve: inner.data.veinReserve,
+            geothermalStrength: inner.data.geothermalStrength,
+            minerOverclockRatio: inner.data.minerOverclockRatio,
+            minerDirectSupply: inner.data.minerDirectSupply,
             recipeId: inner.data.recipeId,
             proliferatorMode: inner.data.proliferatorMode,
             labMode: inner.data.labMode,
             splitterMode: inner.data.splitterMode,
             splitterInputPriority: inner.data.splitterInputPriority,
             splitterFilterItem: inner.data.splitterFilterItem,
+            monitorTargetRate: inner.data.monitorTargetRate,
+            monitorCondition: inner.data.monitorCondition,
             storageSyncMaterials: inner.data.storageSyncMaterials,
+            storageRecycleOverflow: inner.data.storageRecycleOverflow,
+            boxLogisticsMode: inner.data.boxLogisticsMode,
+            boxLogisticsItem: inner.data.boxLogisticsItem,
             storageLimitRatio: inner.data.storageLimitRatio,
             storageOutFilter: inner.data.storageOutFilter,
             portOutFilters: inner.data.portOutFilters,
             logisticsSlots: inner.data.logisticsSlots,
+            minLoadPercent: inner.data.minLoadPercent,
+            collectFromOrbital: inner.data.collectFromOrbital,
             botCount: inner.data.botCount,
             droneCount: inner.data.droneCount,
             vesselCount: inner.data.vesselCount,
@@ -1626,6 +1808,8 @@ export class FixedTimestepEngine {
         this.edgeStates.delete(id);
       }
     }
+
+    this.syncLegacyDysonFields();
   }
 
   setSpeed(speed: number): void {
@@ -1816,11 +2000,40 @@ export class FixedTimestepEngine {
     return { ...this.backpackQuotas };
   }
 
+  private getActiveStarSystem(): StarSystemId {
+    return this.getBoardStarSystem(this.activeBoardId);
+  }
+
+  private syncLegacyDysonFields(): void {
+    const activeSys = this.dysonBySystem[this.getActiveStarSystem()] ?? this.dysonBySystem.home;
+    this.solarSails = activeSys.solarSails;
+    this.dysonStructurePoints = activeSys.structurePoints;
+    this.dysonCellSails = activeSys.cellSails;
+    this.dysonLayers = activeSys.layers;
+    this.dysonLuminosityMultiplier = activeSys.luminosityMultiplier;
+    this.dysonAbsorbRatePerMin = activeSys.absorbRatePerMin;
+    this.dysonOrbitPowerKw = activeSys.orbitPowerKw;
+  }
+
+  private isOrbitalGiantBoard(boardId: string): boolean {
+    const kind = this.boardMeta.get(boardId)?.planetKind;
+    return (
+      kind === 'gas_giant' ||
+      kind === 'ice_giant' ||
+      boardId === 'board-gas-giant' ||
+      boardId === 'planet-7'
+    );
+  }
+
   updateDysonConfig(
     layers: readonly DysonShellLayerConfig[],
     luminosityMultiplier?: number,
+    starSystem?: StarSystemId,
   ): void {
-    const prevByIdx = new Map(this.dysonLayers.map((l) => [l.layerIndex, l]));
+    const targetSys = starSystem ?? this.getActiveStarSystem();
+    const sysState = this.dysonBySystem[targetSys];
+    if (!sysState) return;
+    const prevByIdx = new Map(sysState.layers.map((l) => [l.layerIndex, l]));
     const nextLayers = normalizeDysonLayers(layers).map((next) => {
       const prev = prevByIdx.get(next.layerIndex);
       return {
@@ -1833,26 +2046,53 @@ export class FixedTimestepEngine {
     if (!nextLayers.some((l) => l.enabled)) {
       nextLayers[0].enabled = true;
     }
-    this.dysonLayers = nextLayers;
+    sysState.layers = nextLayers;
     if (
       typeof luminosityMultiplier === 'number' &&
       Number.isFinite(luminosityMultiplier)
     ) {
-      const maxAllowed =
-        getMaxUnlockedPlanetSlot(this.unlockedTechIds) >= 6 ? 2.4 : 1.0;
-      this.dysonLuminosityMultiplier = Math.max(
+      const hasBlueGiant = getUnlockedPlanetSlots(this.unlockedTechIds).has(6);
+      const maxAllowed = hasBlueGiant
+        ? 2.4
+        : Math.max(1.0, STAR_SYSTEM_BASE_LUMINOSITY[targetSys]);
+      sysState.luminosityMultiplier = Math.max(
         1.0,
         Math.min(maxAllowed, luminosityMultiplier),
       );
     }
+    sysState.structurePoints = sysState.layers.reduce(
+      (s, l) => s + l.structurePoints,
+      0,
+    );
+    sysState.cellSails = sysState.layers.reduce((s, l) => s + l.cellPoints, 0);
+    sysState.orbitPowerKw =
+      (sysState.solarSails * DYSON_SAIL_POWER_KW +
+        sysState.structurePoints * DYSON_STRUCTURE_POWER_KW +
+        sysState.cellSails * DYSON_SAIL_POWER_KW) *
+      sysState.luminosityMultiplier;
+    this.syncLegacyDysonFields();
   }
 
-  getDysonLayers(): DysonShellLayerConfig[] {
-    return this.dysonLayers.map((l) => ({ ...l }));
+  getDysonBySystem(): Record<StarSystemId, StarDysonState> {
+    const out = {} as Record<StarSystemId, StarDysonState>;
+    for (const sysId of STAR_SYSTEM_IDS) {
+      const s = this.dysonBySystem[sysId];
+      out[sysId] = {
+        ...s,
+        layers: s.layers.map((l) => ({ ...l })),
+      };
+    }
+    return out;
   }
 
-  getDysonLuminosityMultiplier(): number {
-    return this.dysonLuminosityMultiplier;
+  getDysonLayers(starSystem?: StarSystemId): DysonShellLayerConfig[] {
+    const sys = this.dysonBySystem[starSystem ?? this.getActiveStarSystem()];
+    return (sys?.layers ?? this.dysonLayers).map((l) => ({ ...l }));
+  }
+
+  getDysonLuminosityMultiplier(starSystem?: StarSystemId): number {
+    const sys = this.dysonBySystem[starSystem ?? this.getActiveStarSystem()];
+    return sys?.luminosityMultiplier ?? this.dysonLuminosityMultiplier;
   }
 
   getInfiniteTechLevels(): Partial<Record<TechId, number>> {
@@ -1995,28 +2235,19 @@ export class FixedTimestepEngine {
 
   enqueueCraft(recipeId: RecipeId, rawCount: number): boolean {
     if (!Number.isFinite(rawCount) || Math.floor(rawCount) <= 0) return false;
-    const recipe = RECIPES_BY_ID[recipeId];
-    if (!recipe || recipe.handCraftable !== true) return false;
-
     const unlocked = getUnlockedRecipes(this.unlockedTechIds);
-    if (!unlocked.has(recipeId)) return false;
+    const plan = planRecursiveHandCraft(recipeId, rawCount, this.warehouse, unlocked);
+    if (!plan.ok || plan.steps.length === 0) return false;
 
-    const count = Math.min(100, Math.floor(rawCount));
     const slotLimit = this.getBackpackSlotLimit();
 
-    // Verify all inputs are available in the Backpack
-    for (const slot of recipe.inputs) {
-      const need = slot.amount * count;
-      if ((this.warehouse[slot.itemId] ?? 0) + 0.00001 < need) {
-        return false;
-      }
-    }
-
-    // Verify resulting output (including all pending craftQueue outputs) will fit in Backpack slots
+    // Verify resulting net output (including remaining net outputs of pending craftQueue) fits in Backpack slots
     const simulated: Partial<Record<ItemId, number>> = { ...this.warehouse };
-    for (const slot of recipe.inputs) {
-      const left = Math.max(0, (simulated[slot.itemId] ?? 0) - slot.amount * count);
-      simulated[slot.itemId] = left <= 0.00001 ? 0 : left;
+    for (const [rawId, need] of Object.entries(plan.leafInputs)) {
+      if (typeof need !== 'number' || need <= 0) continue;
+      const itemId = rawId as ItemId;
+      const left = Math.max(0, (simulated[itemId] ?? 0) - need);
+      simulated[itemId] = left <= 0.00001 ? 0 : left;
     }
     for (const queued of this.craftQueue) {
       const qRecipe = RECIPES_BY_ID[queued.recipeId];
@@ -2024,41 +2255,77 @@ export class FixedTimestepEngine {
       const remaining = Math.max(0, queued.totalCount - queued.completedCount);
       if (remaining <= 0) continue;
       for (const outSlot of qRecipe.outputs) {
-        simulated[outSlot.itemId] =
-          (simulated[outSlot.itemId] ?? 0) + outSlot.amount * remaining;
+        const reserved = queued.reservedOutputs?.[outSlot.itemId] ?? 0;
+        const net = Math.max(0, outSlot.amount * remaining - reserved);
+        if (net > 0) {
+          simulated[outSlot.itemId] = (simulated[outSlot.itemId] ?? 0) + net;
+        }
       }
     }
-    for (const outSlot of recipe.outputs) {
-      const headroom = calcSlotHeadroom(simulated, outSlot.itemId, slotLimit);
-      if (headroom + 0.00001 < outSlot.amount * count) {
+    for (const [rawId, netAmt] of Object.entries(plan.netOutputs)) {
+      if (typeof netAmt !== 'number' || netAmt <= 0) continue;
+      const itemId = rawId as ItemId;
+      const headroom = calcSlotHeadroom(simulated, itemId, slotLimit);
+      if (headroom + 0.00001 < netAmt) {
         return false;
       }
-      simulated[outSlot.itemId] =
-        (simulated[outSlot.itemId] ?? 0) + outSlot.amount * count;
+      simulated[itemId] = (simulated[itemId] ?? 0) + netAmt;
     }
     if (calcInventoryUsedSlots(simulated) > slotLimit) {
       return false;
     }
 
-    // Reserve inputs immediately from Backpack
-    for (const slot of recipe.inputs) {
-      const left = Math.max(0, (this.warehouse[slot.itemId] ?? 0) - slot.amount * count);
-      this.warehouse[slot.itemId] = left <= 0.00001 ? 0 : left;
+    // Reserve leaf inputs immediately from Backpack
+    for (const [rawId, need] of Object.entries(plan.leafInputs)) {
+      if (typeof need !== 'number' || need <= 0) continue;
+      const itemId = rawId as ItemId;
+      const left = Math.max(0, (this.warehouse[itemId] ?? 0) - need);
+      this.warehouse[itemId] = left <= 0.00001 ? 0 : left;
     }
 
-    const durationSec = getHandCraftDurationSec(recipe);
-    const tail = this.craftQueue[this.craftQueue.length - 1];
-    if (tail && tail.recipeId === recipeId) {
-      tail.totalCount += count;
-    } else {
+    // Single-step direct craft: preserve legacy merge with identical non-batch tail
+    if (plan.steps.length === 1) {
+      const step = plan.steps[0];
+      const recipe = RECIPES_BY_ID[step.recipeId];
+      const durationSec = getHandCraftDurationSec(recipe);
+      const tail = this.craftQueue[this.craftQueue.length - 1];
+      if (tail && !tail.batchId && tail.recipeId === step.recipeId) {
+        tail.totalCount += step.count;
+      } else {
+        this.craftJobSeq += 1;
+        this.craftQueue.push({
+          id: `craft-${this.craftJobSeq}`,
+          recipeId: step.recipeId,
+          totalCount: step.count,
+          completedCount: 0,
+          progressSec: 0,
+          durationSec,
+        });
+      }
+      return true;
+    }
+
+    // Multi-step recursive craft batch in topological order
+    this.craftJobSeq += 1;
+    const batchId = `batch-${this.craftJobSeq}`;
+    for (let i = 0; i < plan.steps.length; i++) {
+      const step = plan.steps[i];
+      const stepRecipe = RECIPES_BY_ID[step.recipeId];
+      const durationSec = getHandCraftDurationSec(stepRecipe);
+      const hasResIn = Object.keys(step.stockInputs).length > 0;
+      const hasResOut = Object.keys(step.reservedOutputs).length > 0;
       this.craftJobSeq += 1;
       this.craftQueue.push({
         id: `craft-${this.craftJobSeq}`,
-        recipeId,
-        totalCount: count,
+        recipeId: step.recipeId,
+        totalCount: step.count,
         completedCount: 0,
         progressSec: 0,
         durationSec,
+        batchId,
+        ...(i < plan.steps.length - 1 ? { isPrerequisite: true } : {}),
+        ...(hasResIn ? { reservedInputs: { ...step.stockInputs } } : {}),
+        ...(hasResOut ? { reservedOutputs: { ...step.reservedOutputs } } : {}),
       });
     }
     return true;
@@ -2067,6 +2334,29 @@ export class FixedTimestepEngine {
   cancelCraft(jobId: string): boolean {
     const idx = this.craftQueue.findIndex((j) => j.id === jobId);
     if (idx === -1) return false;
+    const target = this.craftQueue[idx];
+
+    if (target.batchId) {
+      const batchId = target.batchId;
+      const remainingQueue: ManualCraftJob[] = [];
+      for (const job of this.craftQueue) {
+        if (job.batchId === batchId) {
+          if (job.reservedInputs) {
+            for (const [rawId, qty] of Object.entries(job.reservedInputs)) {
+              if (typeof qty === 'number' && qty > 0) {
+                const itemId = rawId as ItemId;
+                this.warehouse[itemId] = (this.warehouse[itemId] ?? 0) + qty;
+              }
+            }
+          }
+        } else {
+          remainingQueue.push(job);
+        }
+      }
+      this.craftQueue = remainingQueue;
+      return true;
+    }
+
     const [removed] = this.craftQueue.splice(idx, 1);
     const recipe = RECIPES_BY_ID[removed.recipeId];
     const remaining = Math.max(0, removed.totalCount - removed.completedCount);
@@ -2094,7 +2384,8 @@ export class FixedTimestepEngine {
       node.buildingId === 'fluid_tank' ||
       node.buildingId === 'planetary_logistics_station' ||
       node.buildingId === 'interstellar_logistics_station' ||
-      node.buildingId === 'orbital_collector';
+      node.buildingId === 'orbital_collector' ||
+      node.buildingId === 'miner_mk2';
     if (!isTransferable) return 0;
 
     const stored = Math.floor(state.storage[itemId] ?? 0);
@@ -2163,9 +2454,60 @@ export class FixedTimestepEngine {
         head.completedCount += 1;
         head.progressSec = 0;
 
+        // Consume this cycle's inputs from head's reservedInputs escrow if tracked
+        if (head.reservedInputs) {
+          for (const inSlot of recipe.inputs) {
+            const avail = head.reservedInputs[inSlot.itemId] ?? 0;
+            const left = Math.max(0, avail - inSlot.amount);
+            if (left <= 0) {
+              delete head.reservedInputs[inSlot.itemId];
+            } else {
+              head.reservedInputs[inSlot.itemId] = left;
+            }
+          }
+        }
+
         for (const outSlot of recipe.outputs) {
-          this.warehouse[outSlot.itemId] =
-            (this.warehouse[outSlot.itemId] ?? 0) + outSlot.amount;
+          let toWarehouse = outSlot.amount;
+          const earmarked = head.reservedOutputs?.[outSlot.itemId] ?? 0;
+          if (earmarked > 0 && head.reservedOutputs && head.batchId) {
+            const toTransfer = Math.min(outSlot.amount, earmarked);
+            const leftEar = earmarked - toTransfer;
+            if (leftEar <= 0) {
+              delete head.reservedOutputs[outSlot.itemId];
+            } else {
+              head.reservedOutputs[outSlot.itemId] = leftEar;
+            }
+            toWarehouse -= toTransfer;
+
+            // Route earmarked intermediate directly into downstream batch job's reservedInputs
+            let remTransfer = toTransfer;
+            for (let j = 1; j < this.craftQueue.length && remTransfer > 0; j++) {
+              const down = this.craftQueue[j];
+              if (down.batchId !== head.batchId) continue;
+              const downRecipe = RECIPES_BY_ID[down.recipeId];
+              const downIn = downRecipe?.inputs.find((s) => s.itemId === outSlot.itemId);
+              if (!downIn) continue;
+              const downRemCycles = Math.max(0, down.totalCount - down.completedCount);
+              const downTotalNeed = downIn.amount * downRemCycles;
+              const downAlready = down.reservedInputs?.[outSlot.itemId] ?? 0;
+              const downRoom = Math.max(0, downTotalNeed - downAlready);
+              if (downRoom <= 0) continue;
+              const give = Math.min(remTransfer, downRoom);
+              if (!down.reservedInputs) down.reservedInputs = {};
+              down.reservedInputs[outSlot.itemId] = downAlready + give;
+              remTransfer -= give;
+            }
+            if (remTransfer > 0) {
+              // Fallback: deposit any unallocated remainder to warehouse so nothing is ever lost
+              toWarehouse += remTransfer;
+            }
+          }
+
+          if (toWarehouse > 0) {
+            this.warehouse[outSlot.itemId] =
+              (this.warehouse[outSlot.itemId] ?? 0) + toWarehouse;
+          }
         }
 
         if (head.completedCount >= head.totalCount) {
@@ -2179,7 +2521,11 @@ export class FixedTimestepEngine {
   }
 
   getCraftQueue(): ManualCraftJob[] {
-    return this.craftQueue.map((j) => ({ ...j }));
+    return this.craftQueue.map((j) => ({
+      ...j,
+      ...(j.reservedInputs ? { reservedInputs: { ...j.reservedInputs } } : {}),
+      ...(j.reservedOutputs ? { reservedOutputs: { ...j.reservedOutputs } } : {}),
+    }));
   }
 
   getBackpackTotals(): Partial<Record<ItemId, number>> {
@@ -2349,99 +2695,131 @@ export class FixedTimestepEngine {
     };
 
     // ---------------------------------------------------------
-    // Stage 1: Dyson Swarm/Shell (Multi-Layer + Dynamic Absorption) & Per-Planet Power Grid
+    // Stage 1: Per-Star-System Dyson Swarm/Shell & 4-Tier Per-Planet Power Grid
     // ---------------------------------------------------------
-    if (this.solarSails > 0) {
-      this.solarSails *= Math.exp((-dtSec * Math.LN2) / DYSON_SAIL_HALF_LIFE_SEC);
-      if (this.solarSails < 0.0001) this.solarSails = 0;
-    }
-
-    const totalStructPoints = this.dysonLayers.reduce(
-      (sum, l) => sum + l.structurePoints,
-      0,
-    );
-    const totalCellPoints = this.dysonLayers.reduce(
-      (sum, l) => sum + l.cellPoints,
-      0,
-    );
-    this.dysonStructurePoints = totalStructPoints;
-    this.dysonCellSails = totalCellPoints;
-
-    const shellCapacity = totalStructPoints * DYSON_SAILS_PER_STRUCTURE;
-    const absorbCapPerMin =
-      DYSON_ABSORB_BASE_PER_MIN +
-      DYSON_ABSORB_PER_STRUCTURE_PER_MIN * totalStructPoints;
-    this.dysonAbsorbRatePerMin = absorbCapPerMin;
-
-    if (this.solarSails > 0 && totalCellPoints < shellCapacity) {
-      const maxAbsorb = (absorbCapPerMin / 60) * dtSec;
-      const absorbed = Math.min(
-        this.solarSails,
-        shellCapacity - totalCellPoints,
-        maxAbsorb,
-      );
-      if (absorbed > 0) {
-        this.solarSails = Math.max(0, this.solarSails - absorbed);
-        // Distribute absorbed sails across enabled layers (fallback to any layer with room) weighted by structurePoints
-        const eligibleEnabled = this.dysonLayers.filter(
-          (l) =>
-            l.enabled &&
-            l.structurePoints > 0 &&
-            l.structurePoints * DYSON_SAILS_PER_STRUCTURE - l.cellPoints > 1e-5,
+    for (const sysId of STAR_SYSTEM_IDS) {
+      const sysDyson = this.dysonBySystem[sysId];
+      if (sysDyson.solarSails > 0) {
+        sysDyson.solarSails *= Math.exp(
+          (-dtSec * Math.LN2) / DYSON_SAIL_HALF_LIFE_SEC,
         );
-        const eligible =
-          eligibleEnabled.length > 0
-            ? eligibleEnabled
-            : this.dysonLayers.filter(
-                (l) =>
-                  l.structurePoints > 0 &&
-                  l.structurePoints * DYSON_SAILS_PER_STRUCTURE - l.cellPoints > 1e-5,
-              );
-        let remainingAbsorb = absorbed;
-        const totalWeight = eligible.reduce((s, l) => s + l.structurePoints, 0);
-        if (totalWeight > 0) {
-          for (const layer of eligible) {
-            const room = Math.max(
-              0,
-              layer.structurePoints * DYSON_SAILS_PER_STRUCTURE - layer.cellPoints,
-            );
-            const share = Math.min(
-              room,
-              remainingAbsorb,
-              absorbed * (layer.structurePoints / totalWeight),
-            );
-            layer.cellPoints += share;
-            remainingAbsorb = Math.max(0, remainingAbsorb - share);
-          }
-          if (remainingAbsorb > 1e-6) {
+        if (sysDyson.solarSails < 0.0001) sysDyson.solarSails = 0;
+      }
+
+      const totalStructPoints = sysDyson.layers.reduce(
+        (sum, l) => sum + l.structurePoints,
+        0,
+      );
+      const totalCellPoints = sysDyson.layers.reduce(
+        (sum, l) => sum + l.cellPoints,
+        0,
+      );
+      sysDyson.structurePoints = totalStructPoints;
+      sysDyson.cellSails = totalCellPoints;
+
+      const shellCapacity = totalStructPoints * DYSON_SAILS_PER_STRUCTURE;
+      const absorbCapPerMin =
+        DYSON_ABSORB_BASE_PER_MIN +
+        DYSON_ABSORB_PER_STRUCTURE_PER_MIN * totalStructPoints;
+      sysDyson.absorbRatePerMin = absorbCapPerMin;
+
+      if (sysDyson.solarSails > 0 && totalCellPoints < shellCapacity) {
+        const maxAbsorb = (absorbCapPerMin / 60) * dtSec;
+        const absorbed = Math.min(
+          sysDyson.solarSails,
+          shellCapacity - totalCellPoints,
+          maxAbsorb,
+        );
+        if (absorbed > 0) {
+          sysDyson.solarSails = Math.max(0, sysDyson.solarSails - absorbed);
+          const eligibleEnabled = sysDyson.layers.filter(
+            (l) =>
+              l.enabled &&
+              l.structurePoints > 0 &&
+              l.structurePoints * DYSON_SAILS_PER_STRUCTURE - l.cellPoints > 1e-5,
+          );
+          const eligible =
+            eligibleEnabled.length > 0
+              ? eligibleEnabled
+              : sysDyson.layers.filter(
+                  (l) =>
+                    l.structurePoints > 0 &&
+                    l.structurePoints * DYSON_SAILS_PER_STRUCTURE - l.cellPoints > 1e-5,
+                );
+          let remainingAbsorb = absorbed;
+          const totalWeight = eligible.reduce((s, l) => s + l.structurePoints, 0);
+          if (totalWeight > 0) {
             for (const layer of eligible) {
               const room = Math.max(
                 0,
                 layer.structurePoints * DYSON_SAILS_PER_STRUCTURE - layer.cellPoints,
               );
-              const extra = Math.min(room, remainingAbsorb);
-              layer.cellPoints += extra;
-              remainingAbsorb = Math.max(0, remainingAbsorb - extra);
-              if (remainingAbsorb <= 1e-6) break;
+              const share = Math.min(
+                room,
+                remainingAbsorb,
+                absorbed * (layer.structurePoints / totalWeight),
+              );
+              layer.cellPoints += share;
+              remainingAbsorb = Math.max(0, remainingAbsorb - share);
+            }
+            if (remainingAbsorb > 1e-6) {
+              for (const layer of eligible) {
+                const room = Math.max(
+                  0,
+                  layer.structurePoints * DYSON_SAILS_PER_STRUCTURE - layer.cellPoints,
+                );
+                const extra = Math.min(room, remainingAbsorb);
+                layer.cellPoints += extra;
+                remainingAbsorb = Math.max(0, remainingAbsorb - extra);
+                if (remainingAbsorb <= 1e-6) break;
+              }
             }
           }
+          sysDyson.cellSails = sysDyson.layers.reduce(
+            (sum, l) => sum + l.cellPoints,
+            0,
+          );
         }
-        this.dysonCellSails = this.dysonLayers.reduce(
-          (sum, l) => sum + l.cellPoints,
-          0,
-        );
       }
+
+      sysDyson.orbitPowerKw =
+        (sysDyson.solarSails * DYSON_SAIL_POWER_KW +
+          sysDyson.structurePoints * DYSON_STRUCTURE_POWER_KW +
+          sysDyson.cellSails * DYSON_SAIL_POWER_KW) *
+        sysDyson.luminosityMultiplier;
+    }
+    this.syncLegacyDysonFields();
+
+    interface DischargeExchangerCandidate {
+      node: InternalSimNode;
+      state: NodeSimState;
+      inSlot: SlotBuffer;
+      outSlot: SlotBuffer;
+      sprayTier: ProliferatorTier;
+      maxUnits: number;
+      capKw: number;
     }
 
-    this.dysonOrbitPowerKw =
-      (this.solarSails * DYSON_SAIL_POWER_KW +
-        this.dysonStructurePoints * DYSON_STRUCTURE_POWER_KW +
-        this.dysonCellSails * DYSON_SAIL_POWER_KW) *
-      this.dysonLuminosityMultiplier;
+    interface FuelPlantCandidate {
+      node: InternalSimNode;
+      state: NodeSimState;
+      buf: SlotBuffer;
+      fuelItem: ItemId;
+      clearWhenEmpty: boolean;
+      sprayTier: ProliferatorTier;
+      maxBurnUnits: number;
+      availFrac: number;
+      capKw: number;
+    }
 
     interface BoardPowerAcc {
+      cleanGenKw: number;
       genKw: number;
       reqKw: number;
+      dischargeExchangers: DischargeExchangerCandidate[];
+      totalExcDisCapKw: number;
+      fuelPlants: FuelPlantCandidate[];
+      totalFuelCapKw: number;
       accNodes: InternalSimNode[];
       accStoredKj: number;
       accCapacityKj: number;
@@ -2453,8 +2831,13 @@ export class FixedTimestepEngine {
       let entry = boardAccum.get(boardId);
       if (!entry) {
         entry = {
+          cleanGenKw: 0,
           genKw: 0,
           reqKw: 0,
+          dischargeExchangers: [],
+          totalExcDisCapKw: 0,
+          fuelPlants: [],
+          totalFuelCapKw: 0,
           accNodes: [],
           accStoredKj: 0,
           accCapacityKj: 0,
@@ -2473,15 +2856,22 @@ export class FixedTimestepEngine {
     }
 
     const enabledReceivers: InternalSimNode[] = [];
-    const activeChargingExchangers: InternalSimNode[] = [];
+    const activeChargingExchangers: Array<{
+      node: InternalSimNode;
+      maxRatedKw: number;
+    }> = [];
 
     for (const node of this.simNodes.values()) {
       const bAcc = ensureBoardAcc(node.boardId);
       const state = this.nodeStates.get(node.id);
       if (!state) continue;
+      state.boxBotMovedTick = 0;
+
       if (!node.enabled) {
         state.powerKw = 0;
+        state.loadRatio = 0;
         state.status = 'HALT';
+        state.monitorAlarm = false;
         state.smoothedOutputPerMin = 0;
         state.missingMatrices = [];
         continue;
@@ -2493,22 +2883,63 @@ export class FixedTimestepEngine {
       switch (node.buildingId) {
         case 'landing_pod': {
           state.powerKw = LANDING_POD_POWER_KW;
+          state.loadRatio = 1;
           state.status = 'RUN';
-          bAcc.genKw += LANDING_POD_POWER_KW;
+          bAcc.cleanGenKw += LANDING_POD_POWER_KW;
           break;
         }
         case 'wind_turbine': {
           state.powerKw = def.powerKw;
+          state.loadRatio = 1;
           state.status = 'RUN';
-          bAcc.genKw += def.powerKw;
+          bAcc.cleanGenKw += def.powerKw;
           break;
         }
         case 'solar_panel': {
           const solarMult = this.getBoardSolarMultiplier(node.boardId);
           const gen = def.powerKw * node.stackCount * solarMult;
           state.powerKw = gen;
+          state.loadRatio = 1;
           state.status = 'RUN';
-          bAcc.genKw += gen;
+          bAcc.cleanGenKw += gen;
+          break;
+        }
+        case 'magma_fissure': {
+          state.powerKw = 0;
+          state.loadRatio = 1;
+          state.status = 'RUN';
+          break;
+        }
+        case 'geothermal_power_plant': {
+          const stack = Math.max(1, node.stackCount);
+          const incoming = this.incomingEdgesByTarget.get(node.id) ?? [];
+          const fissureEdge = incoming.find((e) => {
+            const src = this.simNodes.get(e.source);
+            return Boolean(src && src.buildingId === 'magma_fissure' && src.enabled);
+          });
+          if (fissureEdge) {
+            const fissure = this.simNodes.get(fissureEdge.source);
+            const strength = Math.max(0.1, fissure?.geothermalStrength ?? 1.0);
+            const gen = GEOTHERMAL_BASE_POWER_KW * strength * stack;
+            state.powerKw = gen;
+            state.loadRatio = 1;
+            state.standby = false;
+            state.status = 'RUN';
+            bAcc.cleanGenKw += gen;
+            const eState = this.edgeStates.get(fissureEdge.id);
+            if (eState) {
+              eState.active = true;
+              eState.blocked = false;
+              eState.sorterCount = 0;
+              eState.sorterCapPerMin = null;
+              eState.sorterBottlenecked = false;
+            }
+          } else {
+            state.powerKw = 0;
+            state.loadRatio = 0;
+            state.standby = false;
+            state.status = 'STARVED';
+          }
           break;
         }
         case 'thermal_power_plant': {
@@ -2522,26 +2953,30 @@ export class FixedTimestepEngine {
           ) {
             const burnedItem = fuelBuf.itemId;
             const sprayTier = getSlotSprayTier(fuelBuf);
-            const fuelEffBonus =
+            const extraBonus =
               sprayTier !== 0 ? PROLIFERATOR_SPECS[sprayTier].extraBonus : 0;
-            const burnPerMin =
-              (ITEMS_BY_ID[burnedItem].fuelBurnRatePerMin ?? 5) /
-              (1 + fuelEffBonus);
-            const need = ((burnPerMin * stack) / 60) * dtSec;
-            const { taken } = takeFromSlot(fuelBuf, need, true);
-            recordCons(node.boardId, burnedItem, taken);
-            const frac = need > 0 ? taken / need : 0;
-            const gen = THERMAL_PLANT_POWER_KW * stack * frac;
-            state.powerKw = gen;
-            state.standby = false;
-            state.activeSprayTier = sprayTier;
-            state.status = 'RUN';
-            state.activeItemId = burnedItem;
-            state.smoothedOutputPerMin +=
-              ((taken / dtSec) * 60 - state.smoothedOutputPerMin) * emaAlpha;
-            bAcc.genKw += gen;
+            const maxGenKw = THERMAL_PLANT_POWER_KW * (1 + extraBonus) * stack;
+            const baseBurnPerMin =
+              (ITEMS_BY_ID[burnedItem].fuelBurnRatePerMin ?? 5) * stack;
+            const maxBurnUnits = (baseBurnPerMin / 60) * dtSec;
+            const availFrac =
+              maxBurnUnits > 0 ? Math.min(1, fuelBuf.amount / maxBurnUnits) : 0;
+            const capKw = maxGenKw * availFrac;
+            bAcc.fuelPlants.push({
+              node,
+              state,
+              buf: fuelBuf,
+              fuelItem: burnedItem,
+              clearWhenEmpty: true,
+              sprayTier,
+              maxBurnUnits,
+              availFrac,
+              capKw,
+            });
+            bAcc.totalFuelCapKw += capKw;
           } else {
             state.powerKw = 0;
+            state.loadRatio = 0;
             state.standby = false;
             state.activeSprayTier = 0;
             state.status = 'STARVED';
@@ -2558,24 +2993,28 @@ export class FixedTimestepEngine {
             rodBuf.amount > 0.00001
           ) {
             const sprayTier = getSlotSprayTier(rodBuf);
-            const fuelEffBonus =
+            const extraBonus =
               sprayTier !== 0 ? PROLIFERATOR_SPECS[sprayTier].extraBonus : 0;
-            const need =
-              ((MINI_FUSION_BURN_PER_MIN * stack) / (1 + fuelEffBonus) / 60) * dtSec;
-            const { taken } = takeFromSlot(rodBuf, need, false);
-            recordCons(node.boardId, 'deuteron_fuel_rod', taken);
-            const frac = need > 0 ? taken / need : 0;
-            const gen = MINI_FUSION_POWER_KW * stack * frac;
-            state.powerKw = gen;
-            state.standby = false;
-            state.activeSprayTier = sprayTier;
-            state.status = 'RUN';
-            state.activeItemId = 'deuteron_fuel_rod';
-            state.smoothedOutputPerMin +=
-              ((taken / dtSec) * 60 - state.smoothedOutputPerMin) * emaAlpha;
-            bAcc.genKw += gen;
+            const maxGenKw = MINI_FUSION_POWER_KW * (1 + extraBonus) * stack;
+            const maxBurnUnits = ((MINI_FUSION_BURN_PER_MIN * stack) / 60) * dtSec;
+            const availFrac =
+              maxBurnUnits > 0 ? Math.min(1, rodBuf.amount / maxBurnUnits) : 0;
+            const capKw = maxGenKw * availFrac;
+            bAcc.fuelPlants.push({
+              node,
+              state,
+              buf: rodBuf,
+              fuelItem: 'deuteron_fuel_rod',
+              clearWhenEmpty: false,
+              sprayTier,
+              maxBurnUnits,
+              availFrac,
+              capKw,
+            });
+            bAcc.totalFuelCapKw += capKw;
           } else {
             state.powerKw = 0;
+            state.loadRatio = 0;
             state.standby = false;
             state.activeSprayTier = 0;
             state.status = 'STARVED';
@@ -2592,25 +3031,30 @@ export class FixedTimestepEngine {
             rodBuf.amount > 0.00001
           ) {
             const sprayTier = getSlotSprayTier(rodBuf);
-            const fuelEffBonus =
-              sprayTier !== 0 ? PROLIFERATOR_SPECS[sprayTier].extraBonus : 0;
-            const need =
-              ((ARTIFICIAL_STAR_BURN_PER_MIN * stack) / (1 + fuelEffBonus) / 60) *
+            const speedBonus =
+              sprayTier !== 0 ? PROLIFERATOR_SPECS[sprayTier].speedBonus : 0;
+            const maxGenKw = ARTIFICIAL_STAR_POWER_KW * (1 + speedBonus) * stack;
+            const maxBurnUnits =
+              ((ARTIFICIAL_STAR_BURN_PER_MIN * (1 + speedBonus) * stack) / 60) *
               dtSec;
-            const { taken } = takeFromSlot(rodBuf, need, false);
-            recordCons(node.boardId, 'antimatter_fuel_rod', taken);
-            const frac = need > 0 ? taken / need : 0;
-            const gen = ARTIFICIAL_STAR_POWER_KW * stack * frac;
-            state.powerKw = gen;
-            state.standby = false;
-            state.activeSprayTier = sprayTier;
-            state.status = 'RUN';
-            state.activeItemId = 'antimatter_fuel_rod';
-            state.smoothedOutputPerMin +=
-              ((taken / dtSec) * 60 - state.smoothedOutputPerMin) * emaAlpha;
-            bAcc.genKw += gen;
+            const availFrac =
+              maxBurnUnits > 0 ? Math.min(1, rodBuf.amount / maxBurnUnits) : 0;
+            const capKw = maxGenKw * availFrac;
+            bAcc.fuelPlants.push({
+              node,
+              state,
+              buf: rodBuf,
+              fuelItem: 'antimatter_fuel_rod',
+              clearWhenEmpty: false,
+              sprayTier,
+              maxBurnUnits,
+              availFrac,
+              capKw,
+            });
+            bAcc.totalFuelCapKw += capKw;
           } else {
             state.powerKw = 0;
+            state.loadRatio = 0;
             state.standby = false;
             state.activeSprayTier = 0;
             state.status = 'STARVED';
@@ -2635,54 +3079,73 @@ export class FixedTimestepEngine {
           if (mode === 'discharge') {
             if (!outSlot || outSlot.capacity - outSlot.amount <= 0.001) {
               state.powerKw = 0;
+              state.loadRatio = 0;
+              state.activeSprayTier = 0;
               state.status = 'BLOCKED';
               state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
             } else if (!inSlot || inSlot.itemId !== 'accumulator_full' || inSlot.amount <= 0.00001) {
               state.powerKw = 0;
+              state.loadRatio = 0;
+              state.activeSprayTier = 0;
               state.status = 'STARVED';
               state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
             } else {
-              const maxUnits =
-                ((ENERGY_EXCHANGER_POWER_KW * stack) / ACCUMULATOR_CAPACITY_KJ) * dtSec;
-              const processed = Math.min(
+              const sprayTier = getSlotSprayTier(inSlot);
+              const speedBonus =
+                sprayTier !== 0 ? PROLIFERATOR_SPECS[sprayTier].speedBonus : 0;
+              const ratedPowerKw =
+                ENERGY_EXCHANGER_POWER_KW * (1 + speedBonus) * stack;
+              const maxUnits = Math.min(
                 inSlot.amount,
                 outSlot.capacity - outSlot.amount,
-                maxUnits,
+                (ratedPowerKw / ACCUMULATOR_CAPACITY_KJ) * dtSec,
               );
-              takeFromSlot(inSlot, processed, false);
-              addToSlot(outSlot, 'accumulator', processed, 0);
-              recordCons(node.boardId, 'accumulator_full', processed);
-              recordProd(node.boardId, 'accumulator', processed);
-              const gen = (processed * ACCUMULATOR_CAPACITY_KJ) / dtSec;
-              state.powerKw = gen;
-              state.status = 'RUN';
-              state.activeItemId = 'accumulator_full';
-              state.smoothedOutputPerMin +=
-                ((processed / dtSec) * 60 - state.smoothedOutputPerMin) * emaAlpha;
-              bAcc.genKw += gen;
+              const capKw = (maxUnits * ACCUMULATOR_CAPACITY_KJ) / dtSec;
+              bAcc.dischargeExchangers.push({
+                node,
+                state,
+                inSlot,
+                outSlot,
+                sprayTier,
+                maxUnits,
+                capKw,
+              });
+              bAcc.totalExcDisCapKw += capKw;
             }
           } else if (mode === 'charge') {
             if (!outSlot || outSlot.capacity - outSlot.amount <= 0.001) {
               state.powerKw = 0;
+              state.loadRatio = 0;
+              state.activeSprayTier = 0;
               state.status = 'BLOCKED';
               state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
             } else if (!inSlot || inSlot.itemId !== 'accumulator' || inSlot.amount <= 0.00001) {
               state.powerKw = 0;
+              state.loadRatio = 0;
+              state.activeSprayTier = 0;
               state.status = 'STARVED';
               state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
             } else {
+              const sprayTier = getSlotSprayTier(inSlot);
+              const speedBonus =
+                sprayTier !== 0 ? PROLIFERATOR_SPECS[sprayTier].speedBonus : 0;
+              const maxRatedKw =
+                ENERGY_EXCHANGER_POWER_KW * (1 + speedBonus) * stack;
               const maxPotential = Math.min(
                 inSlot.amount,
                 outSlot.capacity - outSlot.amount,
-                ((ENERGY_EXCHANGER_POWER_KW * stack) / ACCUMULATOR_CAPACITY_KJ) * dtSec,
+                (maxRatedKw / ACCUMULATOR_CAPACITY_KJ) * dtSec,
               );
               const reqKw = (maxPotential * ACCUMULATOR_CAPACITY_KJ) / dtSec;
               state.powerKw = -reqKw;
+              state.activeSprayTier = sprayTier;
               bAcc.reqKw += reqKw;
-              activeChargingExchangers.push(node);
+              activeChargingExchangers.push({ node, maxRatedKw });
             }
           } else {
             state.powerKw = 0;
+            state.loadRatio = 0;
+            state.activeSprayTier = 0;
             state.status = 'IDLE';
             state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
           }
@@ -2690,20 +3153,58 @@ export class FixedTimestepEngine {
         }
         case 'storage_mk1':
         case 'storage_mk2': {
-          if (node.storageSyncMaterials === true && state.botCount > 0) {
-            let hasDeliverable = false;
-            for (const [rawId, rawAmt] of Object.entries(state.storage)) {
-              if (typeof rawAmt !== 'number' || rawAmt <= 1e-5) continue;
-              if (this.getAutoSyncBackpackHeadroom(rawId as ItemId) > 1e-5) {
-                hasDeliverable = true;
-                break;
+          const hasBotFeature =
+            node.storageSyncMaterials === true ||
+            node.storageRecycleOverflow === true ||
+            (node.boxLogisticsMode !== undefined &&
+              node.boxLogisticsMode !== 'none' &&
+              Boolean(node.boxLogisticsItem));
+          if (hasBotFeature && state.botCount > 0) {
+            let hasWork = false;
+            if (node.storageSyncMaterials === true) {
+              for (const [rawId, rawAmt] of Object.entries(state.storage)) {
+                if (typeof rawAmt !== 'number' || rawAmt <= 1e-5) continue;
+                if (this.getAutoSyncBackpackHeadroom(rawId as ItemId) > 1e-5) {
+                  hasWork = true;
+                  break;
+                }
               }
             }
-            const req = hasDeliverable
-              ? STORAGE_BOT_ACTIVE_KW
-              : STORAGE_BOT_STANDBY_KW;
+            if (!hasWork && node.storageRecycleOverflow === true) {
+              for (const [rawId, rawQuota] of Object.entries(this.backpackQuotas)) {
+                const itemId = rawId as ItemId;
+                if (typeof rawQuota !== 'number' || !Number.isFinite(rawQuota)) continue;
+                if (
+                  (this.warehouse[itemId] ?? 0) > rawQuota + 1e-5 &&
+                  this.canStorageRecycleItem(node, state, itemId) &&
+                  this.getStorageHeadroom(node, state, itemId, false) > 1e-5
+                ) {
+                  hasWork = true;
+                  break;
+                }
+              }
+            }
+            if (
+              !hasWork &&
+              node.boxLogisticsMode &&
+              node.boxLogisticsMode !== 'none' &&
+              node.boxLogisticsItem
+            ) {
+              if (
+                node.boxLogisticsMode === 'supply' &&
+                (state.storage[node.boxLogisticsItem] ?? 0) > 1e-5
+              ) {
+                hasWork = true;
+              } else if (
+                node.boxLogisticsMode === 'demand' &&
+                this.getStorageHeadroom(node, state, node.boxLogisticsItem, false) > 1e-5
+              ) {
+                hasWork = true;
+              }
+            }
+            const req = hasWork ? STORAGE_BOT_ACTIVE_KW : STORAGE_BOT_STANDBY_KW;
             state.powerKw = -req;
-            state.standby = !hasDeliverable;
+            state.standby = !hasWork;
             bAcc.reqKw += req;
           } else {
             state.powerKw = 0;
@@ -2735,8 +3236,15 @@ export class FixedTimestepEngine {
               unlockedRecipes,
             );
             const baseReq = Math.abs(def.powerKw) * Math.max(1, node.stackCount);
+            const overclockPowerMult =
+              node.buildingId === 'miner_mk2'
+                ? Math.pow(
+                    Math.max(1, Math.min(3, node.minerOverclockRatio ?? 1)),
+                    2,
+                  )
+                : 1;
             const req = readiness.active
-              ? baseReq * readiness.prolifPowerMult
+              ? baseReq * overclockPowerMult * readiness.prolifPowerMult
               : baseReq * STANDBY_POWER_RATIO;
             state.powerKw = -req;
             state.standby = !readiness.active;
@@ -2750,173 +3258,268 @@ export class FixedTimestepEngine {
       }
     }
 
-    // Allocate Dyson Swarm/Shell power to enabled Ray Receivers (power + photon generation + graviton lens catalytic boost + infinite transmission efficiency)
+    // Allocate per-star-system Dyson Swarm/Shell power to enabled Ray Receivers
+    // (power mode adds to Tier-1 cleanGenKw; graviton lens Mk.III boost calibrated to vanilla 4.0x)
     let rayReceivedKw = 0;
     if (enabledReceivers.length > 0) {
       const photonUnlocked = isReceiverPhotonUnlocked(this.unlockedTechIds);
-      const hasDysonPower = this.dysonOrbitPowerKw > 0.1;
-      const receiverMaxDrawKw = RAY_RECEIVER_MAX_OUT_KW / Math.max(0.1, rayTransmissionEff);
-      interface ActiveReceiverEntry {
-        node: InternalSimNode;
-        state: NodeSimState;
-        stack: number;
-        isPhoton: boolean;
-        hasLens: boolean;
-        lensBoost: number;
-      }
-      const activeEntries: ActiveReceiverEntry[] = [];
-      let totalMaxDraw = 0;
+      const receiverMaxDrawKw =
+        RAY_RECEIVER_MAX_OUT_KW / Math.max(0.1, rayTransmissionEff);
 
+      const receiversBySystem = new Map<StarSystemId, InternalSimNode[]>();
       for (const rec of enabledReceivers) {
-        const state = this.nodeStates.get(rec.id);
-        if (!state) continue;
-        const stack = Math.max(1, rec.stackCount);
-        const isPhoton = rec.receiverMode === 'photon' && photonUnlocked;
-
-        if (isPhoton) {
-          const outSlot = state.outputs['out-0'];
-          if (!outSlot || outSlot.capacity - outSlot.amount <= 0.001) {
-            state.powerKw = 0;
-            state.status = 'BLOCKED';
-            state.activeItemId = 'critical_photon';
-            state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
-            continue;
-          }
-          const lensSlot = state.inputs['in-0'];
-          const hasLens = Boolean(
-            hasDysonPower &&
-              lensSlot &&
-              lensSlot.itemId === 'graviton_lens' &&
-              lensSlot.amount > 1e-5,
-          );
-          const lensSprayTier = hasLens ? getSlotSprayTier(lensSlot) : 0;
-          state.activeSprayTier = lensSprayTier;
-          const lensBoost = hasLens
-            ? lensSprayTier !== 0
-              ? 2 + 4 * PROLIFERATOR_SPECS[lensSprayTier].extraBonus
-              : 2
-            : 1;
-          totalMaxDraw += RAY_RECEIVER_PHOTON_DRAW_KW * lensBoost * stack;
-          activeEntries.push({ node: rec, state, stack, isPhoton: true, hasLens, lensBoost });
-        } else {
-          const lensSlot = state.inputs['in-0'];
-          const hasLens = Boolean(
-            hasDysonPower &&
-              lensSlot &&
-              lensSlot.itemId === 'graviton_lens' &&
-              lensSlot.amount > 1e-5,
-          );
-          const lensSprayTier = hasLens ? getSlotSprayTier(lensSlot) : 0;
-          state.activeSprayTier = lensSprayTier;
-          const lensBoost = hasLens
-            ? lensSprayTier !== 0
-              ? 2 + 4 * PROLIFERATOR_SPECS[lensSprayTier].extraBonus
-              : 2
-            : 1;
-          totalMaxDraw += receiverMaxDrawKw * lensBoost * stack;
-          activeEntries.push({ node: rec, state, stack, isPhoton: false, hasLens, lensBoost });
-        }
+        const sysId = this.getBoardStarSystem(rec.boardId);
+        const list = receiversBySystem.get(sysId) ?? [];
+        list.push(rec);
+        receiversBySystem.set(sysId, list);
       }
 
-      const ratio =
-        hasDysonPower && totalMaxDraw > 0
-          ? Math.min(1, this.dysonOrbitPowerKw / totalMaxDraw)
-          : 0;
+      for (const [sysId, sysReceivers] of receiversBySystem.entries()) {
+        const sysOrbitPowerKw = this.dysonBySystem[sysId]?.orbitPowerKw ?? 0;
+        const hasDysonPower = sysOrbitPowerKw > 0.1;
 
-      for (const entry of activeEntries) {
-        const { node: rec, state, stack, isPhoton, hasLens, lensBoost } = entry;
-        if (hasDysonPower && hasLens) {
-          const lensSlot = state.inputs['in-0'];
-          if (lensSlot && lensSlot.amount > 1e-5) {
-            const { taken: lensTake } = takeFromSlot(
-              lensSlot,
-              ((RAY_RECEIVER_LENS_BURN_PER_MIN * stack) / 60) * dtSec,
-              false,
+        interface ActiveReceiverEntry {
+          node: InternalSimNode;
+          state: NodeSimState;
+          stack: number;
+          isPhoton: boolean;
+          hasLens: boolean;
+          lensBoost: number;
+        }
+        const activeEntries: ActiveReceiverEntry[] = [];
+        let totalMaxDraw = 0;
+
+        for (const rec of sysReceivers) {
+          const state = this.nodeStates.get(rec.id);
+          if (!state) continue;
+          const stack = Math.max(1, rec.stackCount);
+          const isPhoton = rec.receiverMode === 'photon' && photonUnlocked;
+
+          if (isPhoton) {
+            const outSlot = state.outputs['out-0'];
+            if (!outSlot || outSlot.capacity - outSlot.amount <= 0.001) {
+              state.powerKw = 0;
+              state.status = 'BLOCKED';
+              state.activeItemId = 'critical_photon';
+              state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
+              continue;
+            }
+            const lensSlot = state.inputs['in-0'];
+            const hasLens = Boolean(
+              hasDysonPower &&
+                lensSlot &&
+                lensSlot.itemId === 'graviton_lens' &&
+                lensSlot.amount > 1e-5,
             );
-            recordCons(rec.boardId, 'graviton_lens', lensTake);
+            const lensSprayTier = hasLens ? getSlotSprayTier(lensSlot) : 0;
+            state.activeSprayTier = lensSprayTier;
+            const lensBoost = hasLens
+              ? lensSprayTier !== 0
+                ? 2 * (1 + PROLIFERATOR_SPECS[lensSprayTier].speedBonus)
+                : 2
+              : 1;
+            totalMaxDraw += RAY_RECEIVER_PHOTON_DRAW_KW * lensBoost * stack;
+            activeEntries.push({
+              node: rec,
+              state,
+              stack,
+              isPhoton: true,
+              hasLens,
+              lensBoost,
+            });
+          } else {
+            const lensSlot = state.inputs['in-0'];
+            const hasLens = Boolean(
+              hasDysonPower &&
+                lensSlot &&
+                lensSlot.itemId === 'graviton_lens' &&
+                lensSlot.amount > 1e-5,
+            );
+            const lensSprayTier = hasLens ? getSlotSprayTier(lensSlot) : 0;
+            state.activeSprayTier = lensSprayTier;
+            const lensBoost = hasLens
+              ? lensSprayTier !== 0
+                ? 2 * (1 + PROLIFERATOR_SPECS[lensSprayTier].speedBonus)
+                : 2
+              : 1;
+            totalMaxDraw += receiverMaxDrawKw * lensBoost * stack;
+            activeEntries.push({
+              node: rec,
+              state,
+              stack,
+              isPhoton: false,
+              hasLens,
+              lensBoost,
+            });
           }
         }
 
-        if (isPhoton) {
-          state.powerKw = 0;
-          state.activeItemId = 'critical_photon';
-          const outSlot = state.outputs['out-0'];
-          if (!hasDysonPower || !outSlot) {
-            state.status = 'IDLE';
-            state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
-          } else {
-            const rawProd =
-              ((RAY_RECEIVER_PHOTON_RATE_PER_MIN * lensBoost * stack * ratio) / 60) * dtSec;
-            const produced = addToSlot(outSlot, 'critical_photon', rawProd, 0);
-            if (produced > 0) {
-              recordProd(rec.boardId, 'critical_photon', produced);
+        const ratio =
+          hasDysonPower && totalMaxDraw > 0
+            ? Math.min(1, sysOrbitPowerKw / totalMaxDraw)
+            : 0;
+
+        for (const entry of activeEntries) {
+          const { node: rec, state, stack, isPhoton, hasLens, lensBoost } = entry;
+          if (hasDysonPower && hasLens) {
+            const lensSlot = state.inputs['in-0'];
+            if (lensSlot && lensSlot.amount > 1e-5) {
+              const { taken: lensTake } = takeFromSlot(
+                lensSlot,
+                ((RAY_RECEIVER_LENS_BURN_PER_MIN * stack) / 60) * dtSec,
+                false,
+              );
+              recordCons(rec.boardId, 'graviton_lens', lensTake);
             }
-            state.status = produced > 0 ? 'RUN' : 'IDLE';
-            state.smoothedOutputPerMin +=
-              ((produced / dtSec) * 60 - state.smoothedOutputPerMin) * emaAlpha;
           }
-        } else {
-          const genKw = RAY_RECEIVER_MAX_OUT_KW * lensBoost * stack * ratio;
-          state.powerKw = genKw;
-          state.status = hasDysonPower && genKw > 1 ? 'RUN' : 'IDLE';
-          state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
-          rayReceivedKw += genKw;
-          ensureBoardAcc(rec.boardId).genKw += genKw;
+
+          if (isPhoton) {
+            state.powerKw = 0;
+            state.activeItemId = 'critical_photon';
+            const outSlot = state.outputs['out-0'];
+            if (!hasDysonPower || !outSlot) {
+              state.status = 'IDLE';
+              state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
+            } else {
+              const rawProd =
+                ((RAY_RECEIVER_PHOTON_RATE_PER_MIN * lensBoost * stack * ratio) /
+                  60) *
+                dtSec;
+              const produced = addToSlot(outSlot, 'critical_photon', rawProd, 0);
+              if (produced > 0) {
+                recordProd(rec.boardId, 'critical_photon', produced);
+              }
+              state.status = produced > 0 ? 'RUN' : 'IDLE';
+              state.smoothedOutputPerMin +=
+                ((produced / dtSec) * 60 - state.smoothedOutputPerMin) * emaAlpha;
+            }
+          } else {
+            const genKw = RAY_RECEIVER_MAX_OUT_KW * lensBoost * stack * ratio;
+            state.powerKw = genKw;
+            state.status = hasDysonPower && genKw > 1 ? 'RUN' : 'IDLE';
+            state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
+            rayReceivedKw += genKw;
+            ensureBoardAcc(rec.boardId).cleanGenKw += genKw;
+          }
         }
       }
     }
     this.rayReceivedKw = rayReceivedKw;
 
-    // Resolve per-planet accumulator peak shaving / surplus absorption and final eta(b)
+    // Resolve 4-tier per-planet power settlement:
+    // Tier 1: cleanGenKw -> Tier 2: energy_exchanger discharge -> Tier 3: throttled fuel plants -> Tier 4: accumulator_node
     this.boardsPower = {};
     this.boardEta.clear();
 
     for (const [boardId, bAcc] of boardAccum.entries()) {
-      if (bAcc.accNodes.length > 0) {
-        const surplus = bAcc.genKw - bAcc.reqKw;
+      // Tier 2: Discharging energy exchangers cover deficit D1 before fuel plants burn
+      const d1 = Math.max(0, bAcc.reqKw - bAcc.cleanGenKw);
+      const uExc =
+        bAcc.totalExcDisCapKw > 0.001
+          ? Math.min(1, d1 / bAcc.totalExcDisCapKw)
+          : 0;
+      const actualExcDisKw = bAcc.totalExcDisCapKw * uExc;
 
-        if (surplus > 0.001) {
-          // Absorb surplus power into non-full accumulators
-          let totalCapKw = 0;
-          const capPerNode: Array<{ node: InternalSimNode; state: NodeSimState; capKw: number }> = [];
-          for (const accNode of bAcc.accNodes) {
-            const st = this.nodeStates.get(accNode.id);
-            if (!st) continue;
-            const maxCapKj = ACCUMULATOR_CAPACITY_KJ * Math.max(1, accNode.stackCount);
-            const maxPowKw = ACCUMULATOR_MAX_POWER_KW * Math.max(1, accNode.stackCount);
-            const roomKj = Math.max(0, maxCapKj - st.energyKj);
-            const capKw = roomKj > 0.001 ? Math.min(maxPowKw, roomKj / dtSec) : 0;
-            if (capKw > 0) {
-              totalCapKw += capKw;
-              capPerNode.push({ node: accNode, state: st, capKw });
-            } else {
-              st.powerKw = 0;
-              st.status = 'IDLE';
-            }
-          }
-          if (totalCapKw > 0) {
-            const actualChargeKw = Math.min(surplus, totalCapKw);
-            const share = actualChargeKw / totalCapKw;
-            for (const entry of capPerNode) {
-              const kw = entry.capKw * share;
-              const maxCapKj = ACCUMULATOR_CAPACITY_KJ * Math.max(1, entry.node.stackCount);
-              entry.state.energyKj = Math.min(maxCapKj, entry.state.energyKj + kw * dtSec);
-              entry.state.powerKw = -kw;
-              entry.state.status = 'SYNC';
-            }
-            bAcc.reqKw += actualChargeKw;
-            bAcc.accNetKw = -actualChargeKw;
-          }
-        } else if (surplus < -0.001) {
+      for (const entry of bAcc.dischargeExchangers) {
+        const processed = entry.maxUnits * uExc;
+        if (processed > 1e-12) {
+          const { taken, avgSprayPoints } = takeFromSlot(
+            entry.inSlot,
+            processed,
+            false,
+          );
+          addToSlot(entry.outSlot, 'accumulator', taken, avgSprayPoints);
+          recordCons(boardId, 'accumulator_full', taken);
+          recordProd(boardId, 'accumulator', taken);
+          entry.state.smoothedOutputPerMin +=
+            ((taken / dtSec) * 60 - entry.state.smoothedOutputPerMin) * emaAlpha;
+        } else {
+          entry.state.smoothedOutputPerMin +=
+            (0 - entry.state.smoothedOutputPerMin) * emaAlpha;
+        }
+        entry.state.powerKw = entry.capKw;
+        entry.state.loadRatio = uExc;
+        entry.state.activeSprayTier = entry.sprayTier;
+        entry.state.activeItemId = 'accumulator_full';
+        entry.state.status = uExc > 1e-5 ? 'RUN' : 'IDLE';
+      }
+
+      // Compute non-full accumulator_node charge headroom for Tier 3 & Tier 4
+      let accChargeRoomKw = 0;
+      const accChargeCandidates: Array<{
+        node: InternalSimNode;
+        state: NodeSimState;
+        capKw: number;
+      }> = [];
+      for (const accNode of bAcc.accNodes) {
+        const st = this.nodeStates.get(accNode.id);
+        if (!st) continue;
+        const maxCapKj = ACCUMULATOR_CAPACITY_KJ * Math.max(1, accNode.stackCount);
+        const maxPowKw = ACCUMULATOR_MAX_POWER_KW * Math.max(1, accNode.stackCount);
+        const roomKj = Math.max(0, maxCapKj - st.energyKj);
+        const capKw = roomKj > 0.001 ? Math.min(maxPowKw, roomKj / dtSec) : 0;
+        if (capKw > 0) {
+          accChargeRoomKw += capKw;
+          accChargeCandidates.push({ node: accNode, state: st, capKw });
+        }
+      }
+
+      // Tier 3: Fuel power plants throttle proportionally to remaining deficit D2 (strictly 0 burn when D2 === 0)
+      const cleanSurplus = Math.max(0, bAcc.cleanGenKw - bAcc.reqKw);
+      const accChargeNeedFromFuel = Math.max(0, accChargeRoomKw - cleanSurplus);
+      const d2 = Math.max(0, d1 - actualExcDisKw) + accChargeNeedFromFuel;
+      const uFuel =
+        bAcc.totalFuelCapKw > 0.001
+          ? Math.min(1, d2 / bAcc.totalFuelCapKw)
+          : 0;
+
+      for (const entry of bAcc.fuelPlants) {
+        const burnUnits = entry.maxBurnUnits * entry.availFrac * uFuel;
+        if (burnUnits > 1e-12) {
+          const { taken } = takeFromSlot(
+            entry.buf,
+            burnUnits,
+            entry.clearWhenEmpty,
+          );
+          recordCons(boardId, entry.fuelItem, taken);
+          entry.state.smoothedOutputPerMin +=
+            ((taken / dtSec) * 60 - entry.state.smoothedOutputPerMin) * emaAlpha;
+        } else {
+          entry.state.smoothedOutputPerMin +=
+            (0 - entry.state.smoothedOutputPerMin) * emaAlpha;
+        }
+        entry.state.powerKw = entry.capKw;
+        entry.state.loadRatio = uFuel;
+        entry.state.standby = false;
+        entry.state.activeSprayTier = entry.sprayTier;
+        entry.state.activeItemId = entry.fuelItem;
+        entry.state.status = 'RUN';
+      }
+
+      // Total available generation capacity on this board before accumulator peak shaving
+      bAcc.genKw = bAcc.cleanGenKw + bAcc.totalExcDisCapKw + bAcc.totalFuelCapKw;
+
+      // Tier 4: Accumulator_node peak shaving (discharge on deficit, charge on real non-idle surplus)
+      if (bAcc.accNodes.length > 0) {
+        const gridDeficit = bAcc.reqKw - bAcc.genKw;
+        const chargeSurplus =
+          bAcc.cleanGenKw + actualExcDisKw + bAcc.totalFuelCapKw - bAcc.reqKw;
+
+        if (gridDeficit > 0.001) {
           // Discharge stored energy to cover power deficit
-          const deficit = -surplus;
           let totalAvailKw = 0;
-          const availPerNode: Array<{ node: InternalSimNode; state: NodeSimState; availKw: number }> = [];
+          const availPerNode: Array<{
+            node: InternalSimNode;
+            state: NodeSimState;
+            availKw: number;
+          }> = [];
           for (const accNode of bAcc.accNodes) {
             const st = this.nodeStates.get(accNode.id);
             if (!st) continue;
-            const maxPowKw = ACCUMULATOR_MAX_POWER_KW * Math.max(1, accNode.stackCount);
-            const availKw = st.energyKj > 0.001 ? Math.min(maxPowKw, st.energyKj / dtSec) : 0;
+            const maxPowKw =
+              ACCUMULATOR_MAX_POWER_KW * Math.max(1, accNode.stackCount);
+            const availKw =
+              st.energyKj > 0.001 ? Math.min(maxPowKw, st.energyKj / dtSec) : 0;
             if (availKw > 0) {
               totalAvailKw += availKw;
               availPerNode.push({ node: accNode, state: st, availKw });
@@ -2926,7 +3529,7 @@ export class FixedTimestepEngine {
             }
           }
           if (totalAvailKw > 0) {
-            const actualDischargeKw = Math.min(deficit, totalAvailKw);
+            const actualDischargeKw = Math.min(gridDeficit, totalAvailKw);
             const share = actualDischargeKw / totalAvailKw;
             for (const entry of availPerNode) {
               const kw = entry.availKw * share;
@@ -2937,6 +3540,34 @@ export class FixedTimestepEngine {
             bAcc.genKw += actualDischargeKw;
             bAcc.accNetKw = actualDischargeKw;
           }
+        } else if (chargeSurplus > 0.001 && accChargeRoomKw > 0) {
+          // Absorb clean/fuel surplus into non-full accumulators
+          const actualChargeKw = Math.min(chargeSurplus, accChargeRoomKw);
+          const share = actualChargeKw / accChargeRoomKw;
+          const chargingSet = new Set<string>();
+          for (const entry of accChargeCandidates) {
+            const kw = entry.capKw * share;
+            const maxCapKj =
+              ACCUMULATOR_CAPACITY_KJ * Math.max(1, entry.node.stackCount);
+            entry.state.energyKj = Math.min(
+              maxCapKj,
+              entry.state.energyKj + kw * dtSec,
+            );
+            entry.state.powerKw = -kw;
+            entry.state.status = 'SYNC';
+            chargingSet.add(entry.node.id);
+          }
+          for (const accNode of bAcc.accNodes) {
+            if (!chargingSet.has(accNode.id)) {
+              const st = this.nodeStates.get(accNode.id);
+              if (st) {
+                st.powerKw = 0;
+                st.status = 'IDLE';
+              }
+            }
+          }
+          bAcc.reqKw += actualChargeKw;
+          bAcc.accNetKw = -actualChargeKw;
         } else {
           for (const accNode of bAcc.accNodes) {
             const st = this.nodeStates.get(accNode.id);
@@ -2952,7 +3583,8 @@ export class FixedTimestepEngine {
           const st = this.nodeStates.get(accNode.id);
           if (!st) continue;
           bAcc.accStoredKj += st.energyKj;
-          bAcc.accCapacityKj += ACCUMULATOR_CAPACITY_KJ * Math.max(1, accNode.stackCount);
+          bAcc.accCapacityKj +=
+            ACCUMULATOR_CAPACITY_KJ * Math.max(1, accNode.stackCount);
         }
       }
 
@@ -2982,19 +3614,15 @@ export class FixedTimestepEngine {
       this.powerSatisfaction = 1;
     }
 
-    // Complete energy_exchanger charge mode scaled by board eta
-    for (const excNode of activeChargingExchangers) {
+    // Complete energy_exchanger charge mode scaled by board eta (preserving accumulator sprayPoints!)
+    for (const { node: excNode, maxRatedKw } of activeChargingExchangers) {
       const state = this.nodeStates.get(excNode.id);
       if (!state) continue;
-      const stack = Math.max(1, excNode.stackCount);
       const eta = this.boardEta.get(excNode.boardId) ?? 1;
       const inSlot = state.inputs['in-0'];
       const outSlot = state.outputs['out-0'];
       if (!inSlot || !outSlot) continue;
-      const allocatedPowerKw = Math.min(
-        ENERGY_EXCHANGER_POWER_KW * stack,
-        Math.abs(state.powerKw),
-      );
+      const allocatedPowerKw = Math.min(maxRatedKw, Math.abs(state.powerKw));
       const maxUnits =
         (allocatedPowerKw / ACCUMULATOR_CAPACITY_KJ) * eta * dtSec;
       const processed = Math.min(
@@ -3002,18 +3630,19 @@ export class FixedTimestepEngine {
         outSlot.capacity - outSlot.amount,
         maxUnits,
       );
-      takeFromSlot(inSlot, processed, false);
-      addToSlot(outSlot, 'accumulator_full', processed, 0);
-      recordCons(excNode.boardId, 'accumulator', processed);
-      recordProd(excNode.boardId, 'accumulator_full', processed);
+      const { taken, avgSprayPoints } = takeFromSlot(inSlot, processed, false);
+      addToSlot(outSlot, 'accumulator_full', taken, avgSprayPoints);
+      recordCons(excNode.boardId, 'accumulator', taken);
+      recordProd(excNode.boardId, 'accumulator_full', taken);
       state.activeItemId = 'accumulator_full';
+      state.loadRatio = eta;
       state.status = eta < 0.99 ? 'LOW_PWR' : 'RUN';
       state.smoothedOutputPerMin +=
-        ((processed / dtSec) * 60 - state.smoothedOutputPerMin) * emaAlpha;
+        ((taken / dtSec) * 60 - state.smoothedOutputPerMin) * emaAlpha;
     }
 
     // ---------------------------------------------------------
-    // Stage 2: Splitter, Spray Coater, Automatic Piler, Logistics & Manual Craft Queue
+    // Stage 2: Splitter, Spray Coater, Automatic Piler, Traffic Monitor, Logistics & Craft Queue
     // ---------------------------------------------------------
     this.stepCraftQueue(dtSec);
 
@@ -3033,6 +3662,8 @@ export class FixedTimestepEngine {
         this.stepSprayCoater(node, state, dtSec, eta, emaAlpha, recordCons);
       } else if (node.buildingId === 'automatic_piler') {
         this.stepAutomaticPiler(node, state, dtSec, eta, maxBeltStack, emaAlpha);
+      } else if (node.buildingId === 'traffic_monitor') {
+        this.stepTrafficMonitor(node, state, dtSec, emaAlpha);
       }
     }
 
@@ -3057,8 +3688,8 @@ export class FixedTimestepEngine {
         continue;
       }
 
-      // Vein -> Extractor coupling handled in Stage 4
-      if (src.buildingId === 'ore_vein') {
+      // Vein / Magma Fissure coupling handled in Stage 1 / Stage 4
+      if (src.buildingId === 'ore_vein' || src.buildingId === 'magma_fissure') {
         eState.sorterCount = 0;
         eState.sorterCapPerMin = null;
         eState.sorterBottlenecked = false;
@@ -3267,8 +3898,14 @@ export class FixedTimestepEngine {
         }
       } else if (src.buildingId === 'orbital_collector') {
         sourceUsesStorage = true;
-        const fixedOutItem: ItemId | null =
-          srcHandle === 'out-0'
+        const isIceGiantOrbital = this.isIceGiantOrbitalCollector(src);
+        const fixedOutItem: ItemId | null = isIceGiantOrbital
+          ? srcHandle === 'out-0'
+            ? 'fire_ice'
+            : srcHandle === 'out-1'
+              ? 'hydrogen'
+              : null
+          : srcHandle === 'out-0'
             ? 'hydrogen'
             : srcHandle === 'out-1'
               ? 'deuterium'
@@ -3282,6 +3919,19 @@ export class FixedTimestepEngine {
         }
       } else {
         const outSlot = srcState.outputs[srcHandle];
+        // For miner_mk2, seamlessly top up out-0 from its local direct-supply storage pool so belts never starve
+        if (src.buildingId === 'miner_mk2' && outSlot && outSlot.itemId) {
+          const room = Math.max(0, outSlot.capacity - outSlot.amount);
+          const pooled = srcState.storage[outSlot.itemId] ?? 0;
+          if (room > 1e-5 && pooled > 1e-5) {
+            const { taken, avgSprayPoints } = takeFromStorage(
+              srcState,
+              outSlot.itemId,
+              Math.min(room, pooled),
+            );
+            addToSlot(outSlot, outSlot.itemId, taken, avgSprayPoints);
+          }
+        }
         if (
           outSlot &&
           outSlot.itemId &&
@@ -3307,7 +3957,8 @@ export class FixedTimestepEngine {
           src.buildingId === 'belt_junction' ||
           src.buildingId === 'underground_tunnel' ||
           src.buildingId === 'spray_coater' ||
-          src.buildingId === 'automatic_piler';
+          src.buildingId === 'automatic_piler' ||
+          src.buildingId === 'traffic_monitor';
         return takeFromSlot(outSlot, qty, clearEmpty);
       };
 
@@ -3530,8 +4181,19 @@ export class FixedTimestepEngine {
 
       switch (node.buildingId) {
         case 'ore_vein': {
-          state.status = 'RUN';
-          state.activeItemId = node.veinResource ?? 'iron_ore';
+          const res = node.veinResource ?? 'iron_ore';
+          state.activeItemId = res;
+          if (
+            !this.isOrbitalGiantBoard(node.boardId) &&
+            isMinableSolidVein(res) &&
+            state.veinRemaining !== undefined &&
+            state.veinRemaining <= 1e-4
+          ) {
+            state.veinRemaining = 0;
+            state.status = 'HALT';
+          } else {
+            state.status = 'RUN';
+          }
           break;
         }
 
@@ -3639,7 +4301,11 @@ export class FixedTimestepEngine {
             const maxFire =
               ((EJECTOR_MAX_PER_MIN * stack * (1 + speedBonus)) / 60) * eta * dtSec;
             const { taken: fired } = takeFromSlot(inSlot, maxFire, false);
-            this.solarSails += fired;
+            const sysDyson = this.dysonBySystem[this.getBoardStarSystem(node.boardId)];
+            if (sysDyson) {
+              sysDyson.solarSails += fired;
+            }
+            this.syncLegacyDysonFields();
             recordCons(node.boardId, 'solar_sail', fired);
             state.activeItemId = 'solar_sail';
             state.status = eta < 0.99 ? 'LOW_PWR' : 'FIRING';
@@ -3666,19 +4332,23 @@ export class FixedTimestepEngine {
             const { taken: fired } = takeFromSlot(inSlot, maxFire, false);
             const addedStructure = fired * DYSON_STRUCTURE_PER_ROCKET;
             if (addedStructure > 0) {
-              const targetLayer =
-                this.dysonLayers.find(
-                  (l) => l.enabled && l.structurePoints < l.targetStructurePoints,
-                ) ??
-                [...this.dysonLayers].reverse().find((l) => l.enabled) ??
-                this.dysonLayers[0];
-              if (targetLayer) {
-                targetLayer.structurePoints += addedStructure;
+              const sysDyson = this.dysonBySystem[this.getBoardStarSystem(node.boardId)];
+              if (sysDyson) {
+                const targetLayer =
+                  sysDyson.layers.find(
+                    (l) => l.enabled && l.structurePoints < l.targetStructurePoints,
+                  ) ??
+                  [...sysDyson.layers].reverse().find((l) => l.enabled) ??
+                  sysDyson.layers[0];
+                if (targetLayer) {
+                  targetLayer.structurePoints += addedStructure;
+                }
+                sysDyson.structurePoints = sysDyson.layers.reduce(
+                  (sum, l) => sum + l.structurePoints,
+                  0,
+                );
               }
-              this.dysonStructurePoints = this.dysonLayers.reduce(
-                (sum, l) => sum + l.structurePoints,
-                0,
-              );
+              this.syncLegacyDysonFields();
             }
             recordCons(node.boardId, 'small_carrier_rocket', fired);
             state.activeItemId = 'small_carrier_rocket';
@@ -3692,18 +4362,14 @@ export class FixedTimestepEngine {
         case 'storage_mk1':
         case 'storage_mk2':
         case 'fluid_tank': {
-          let deliveredTick = 0;
-          if (
-            node.buildingId !== 'fluid_tank' &&
-            node.storageSyncMaterials === true &&
-            state.botCount > 0
-          ) {
-            let remainingBudget =
-              state.botCount *
-              BOT_DELIVERY_RATE_PER_MIN *
-              eta *
-              (dtSec / 60);
-            if (remainingBudget > 1e-5) {
+          let deliveredTick = state.boxBotMovedTick;
+          if (node.buildingId !== 'fluid_tank' && state.botCount > 0) {
+            let remainingBudget = Math.max(
+              0,
+              state.botCount * BOT_DELIVERY_RATE_PER_MIN * eta * (dtSec / 60) -
+                state.boxBotMovedTick,
+            );
+            if (node.storageSyncMaterials === true && remainingBudget > 1e-5) {
               for (const [rawId, rawAmt] of Object.entries(state.storage)) {
                 if (remainingBudget <= 1e-5) break;
                 const itemId = rawId as ItemId;
@@ -3739,6 +4405,31 @@ export class FixedTimestepEngine {
                 deliveredTick += toSync;
               }
             }
+            if (node.storageRecycleOverflow === true && remainingBudget > 1e-5) {
+              for (const [rawId, rawQuota] of Object.entries(this.backpackQuotas)) {
+                if (remainingBudget <= 1e-5) break;
+                const itemId = rawId as ItemId;
+                if (typeof rawQuota !== 'number' || !Number.isFinite(rawQuota)) {
+                  continue;
+                }
+                const whQty = this.warehouse[itemId] ?? 0;
+                const excess = whQty - rawQuota;
+                if (excess <= 1e-5) continue;
+                if (!this.canStorageRecycleItem(node, state, itemId)) continue;
+                const storageRoom = this.getStorageHeadroom(node, state, itemId, false);
+                if (storageRoom <= 1e-9) continue;
+                const toRecycle = Math.min(excess, storageRoom, remainingBudget);
+                if (toRecycle <= 1e-9) continue;
+                let nextWh = Math.max(0, whQty - toRecycle);
+                if (Math.abs(nextWh - rawQuota) <= 1e-5) {
+                  nextWh = rawQuota;
+                }
+                this.warehouse[itemId] = nextWh <= 1e-5 ? 0 : nextWh;
+                addToStorage(state, itemId, toRecycle, 0);
+                remainingBudget -= toRecycle;
+                deliveredTick += toRecycle;
+              }
+            }
           }
           const total = getStorageTotal(state.storage);
           if (deliveredTick > 1e-5) {
@@ -3749,13 +4440,14 @@ export class FixedTimestepEngine {
           } else {
             state.smoothedOutputPerMin +=
               (0 - state.smoothedOutputPerMin) * emaAlpha;
-            if (
+            const hasBotTask =
               node.buildingId !== 'fluid_tank' &&
-              node.storageSyncMaterials === true &&
               state.botCount > 0 &&
-              eta < 0.05 &&
-              total > 0
-            ) {
+              (node.storageSyncMaterials === true ||
+                node.storageRecycleOverflow === true ||
+                (node.boxLogisticsMode !== undefined &&
+                  node.boxLogisticsMode !== 'none'));
+            if (hasBotTask && eta < 0.05 && total > 0) {
               state.status = 'LOW_PWR';
             } else {
               state.status = total > 0 ? 'RUN' : 'IDLE';
@@ -3855,21 +4547,33 @@ export class FixedTimestepEngine {
       case 'water_pump':
       case 'oil_extractor': {
         const incoming = this.incomingEdgesByTarget.get(node.id) ?? [];
-        const hasValidVein = incoming.some((e) => {
+        const matchedVeinEdge = incoming.find((e) => {
           const src = this.simNodes.get(e.source);
           if (!src || src.buildingId !== 'ore_vein') return false;
           const res = src.veinResource;
           if (!res) return false;
           if (node.buildingId === 'miner_mk1' || node.buildingId === 'miner_mk2') {
-            return isMinableSolidVein(res);
+            if (!isMinableSolidVein(res)) return false;
+            const veinSt = this.nodeStates.get(src.id);
+            if (veinSt?.veinRemaining !== undefined && veinSt.veinRemaining <= 1e-4) {
+              return false;
+            }
+            return true;
           }
           if (node.buildingId === 'water_pump') return isPumpableFluidVein(res);
           if (node.buildingId === 'oil_extractor') return res === 'crude_oil';
           return false;
         });
         const outSlot = state.outputs['out-0'];
-        const hasRoom = Boolean(outSlot && outSlot.capacity - outSlot.amount > 0.001);
-        return { active: hasValidVein && hasRoom, prolifPowerMult: 1 };
+        let hasRoom = Boolean(outSlot && outSlot.capacity - outSlot.amount > 0.001);
+        if (!hasRoom && node.buildingId === 'miner_mk2' && node.minerDirectSupply !== false && matchedVeinEdge) {
+          const veinNode = this.simNodes.get(matchedVeinEdge.source);
+          const res = veinNode?.veinResource;
+          if (res && (state.storage[res] ?? 0) < MINER_MK2_DIRECT_POOL_CAP - 0.001) {
+            hasRoom = true;
+          }
+        }
+        return { active: Boolean(matchedVeinEdge) && hasRoom, prolifPowerMult: 1 };
       }
 
       case 'arc_smelter':
@@ -4036,7 +4740,8 @@ export class FixedTimestepEngine {
       src.buildingId === 'splitter' ||
       src.buildingId === 'belt_junction' ||
       src.buildingId === 'underground_tunnel' ||
-      src.buildingId === 'spray_coater'
+      src.buildingId === 'spray_coater' ||
+      src.buildingId === 'traffic_monitor'
     ) {
       if (visited.has(src.id)) return 1;
       visited.add(src.id);
@@ -4053,6 +4758,37 @@ export class FixedTimestepEngine {
     }
 
     return 1;
+  }
+
+  private canStorageRecycleItem(
+    node: InternalSimNode,
+    state: NodeSimState,
+    itemId: ItemId,
+  ): boolean {
+    if ((state.storage[itemId] ?? 0) > 1e-5) return true;
+    if (node.storageOutFilter === itemId) return true;
+    if (node.portOutFilters) {
+      for (const f of Object.values(node.portOutFilters)) {
+        if (f === itemId) return true;
+      }
+    }
+    if (node.storageSyncMaterials === true && isConstructionMaterial(itemId)) {
+      return true;
+    }
+    return false;
+  }
+
+  private isIceGiantOrbitalCollector(node: InternalSimNode): boolean {
+    if (node.veinResource === 'fire_ice') return true;
+    const incoming = this.incomingEdgesByTarget.get(node.id) ?? [];
+    for (const e of incoming) {
+      const src = this.simNodes.get(e.source);
+      if (src?.buildingId === 'ore_vein' && src.veinResource === 'fire_ice') {
+        return true;
+      }
+    }
+    return this.boardMeta.get(node.boardId)?.planetKind === 'ice_giant' ||
+      node.boardId === 'planet-7';
   }
 
   private stepLogisticsNetwork(
@@ -4080,9 +4816,24 @@ export class FixedTimestepEngine {
       state: NodeSimState;
       starSystem: StarSystemId;
     }> = [];
+    const directSupplyMinersByBoard = new Map<
+      string,
+      Array<{ node: InternalSimNode; state: NodeSimState; starSystem: StarSystemId }>
+    >();
+    interface BoxLogisticsEntry {
+      node: InternalSimNode;
+      state: NodeSimState;
+      mode: 'supply' | 'demand';
+      itemId: ItemId;
+      maxBotCap: number;
+      remBotCap: number;
+    }
+    const boxLogisticsByBoard = new Map<string, BoxLogisticsEntry[]>();
+
     const carrierMult = getLogisticsCarrierMultiplier(this.infiniteTechLevels);
     const logisticsBonus =
       getLogisticsBonusMultiplier(this.unlockedTechIds) * carrierMult;
+    const droneBatchSize = BASE_DRONE_BATCH_SIZE * carrierMult;
     const vesselBatchSize = BASE_VESSEL_BATCH_SIZE * carrierMult;
 
     for (const node of this.simNodes.values()) {
@@ -4140,13 +4891,44 @@ export class FixedTimestepEngine {
           state,
           starSystem: this.getBoardStarSystem(node.boardId),
         });
+      } else if (
+        node.buildingId === 'miner_mk2' &&
+        node.minerDirectSupply !== false &&
+        getStorageTotal(state.storage) > 1e-5
+      ) {
+        const list = directSupplyMinersByBoard.get(node.boardId) ?? [];
+        list.push({
+          node,
+          state,
+          starSystem: this.getBoardStarSystem(node.boardId),
+        });
+        directSupplyMinersByBoard.set(node.boardId, list);
+      } else if (
+        (node.buildingId === 'storage_mk1' || node.buildingId === 'storage_mk2') &&
+        (node.boxLogisticsMode === 'supply' || node.boxLogisticsMode === 'demand') &&
+        node.boxLogisticsItem &&
+        ITEMS_BY_ID[node.boxLogisticsItem]
+      ) {
+        const eta = this.boardEta.get(node.boardId) ?? 1;
+        const maxBotCap =
+          state.botCount * (BOT_DELIVERY_RATE_PER_MIN / 60) * dtSec * eta;
+        const list = boxLogisticsByBoard.get(node.boardId) ?? [];
+        list.push({
+          node,
+          state,
+          mode: node.boxLogisticsMode,
+          itemId: node.boxLogisticsItem,
+          maxBotCap,
+          remBotCap: maxBotCap,
+        });
+        boxLogisticsByBoard.set(node.boardId, list);
       }
     }
 
     const tickFlights = new Map<string, LogisticsFlightTelemetry>();
 
     const recordFlight = (
-      kind: 'drone' | 'vessel',
+      kind: 'drone' | 'vessel' | 'bot',
       sourceNodeId: string,
       targetNodeId: string,
       sourceBoardId: string,
@@ -4190,32 +4972,63 @@ export class FixedTimestepEngine {
     const vesselRoutes: RouteCandidate[] = [];
 
     // 1. Collect eligible Planetary (local) routes within each board (PLS & ILS)
-    for (const [, boardStations] of stationsByBoard.entries()) {
-      if (boardStations.length < 2) continue;
-      for (const sup of boardStations) {
-        for (const supSlot of sup.slots) {
-          if (!supSlot.itemId || supSlot.localMode !== 'supply') continue;
-          const itemId = supSlot.itemId;
-          if ((sup.state.storage[itemId] ?? 0) <= 0.00001) continue;
-          for (const dem of boardStations) {
-            if (dem.node.id === sup.node.id) continue;
-            const demSlot = dem.slots.find(
-              (s) => s.itemId === itemId && s.localMode === 'demand',
-            );
-            if (!demSlot) continue;
-            if ((dem.state.storage[itemId] ?? 0) >= demSlot.maxQuota - 0.00001) continue;
-            if (sup.maxDroneCap + dem.maxDroneCap <= 0.00001) continue;
-            droneRoutes.push({
-              kind: 'drone',
-              supStation: sup,
-              supState: sup.state,
-              supNodeId: sup.node.id,
-              supBoardId: sup.node.boardId,
-              supStarSystem: sup.starSystem,
-              demStation: dem,
-              itemId,
-              demMaxQuota: demSlot.maxQuota,
-            });
+    for (const [boardId, boardStations] of stationsByBoard.entries()) {
+      if (boardStations.length >= 2) {
+        for (const sup of boardStations) {
+          for (const supSlot of sup.slots) {
+            if (!supSlot.itemId || supSlot.localMode !== 'supply') continue;
+            const itemId = supSlot.itemId;
+            if ((sup.state.storage[itemId] ?? 0) <= 0.00001) continue;
+            for (const dem of boardStations) {
+              if (dem.node.id === sup.node.id) continue;
+              const demSlot = dem.slots.find(
+                (s) => s.itemId === itemId && s.localMode === 'demand',
+              );
+              if (!demSlot) continue;
+              if ((dem.state.storage[itemId] ?? 0) >= demSlot.maxQuota - 0.00001) continue;
+              if (sup.maxDroneCap + dem.maxDroneCap <= 0.00001) continue;
+              droneRoutes.push({
+                kind: 'drone',
+                supStation: sup,
+                supState: sup.state,
+                supNodeId: sup.node.id,
+                supBoardId: sup.node.boardId,
+                supStarSystem: sup.starSystem,
+                demStation: dem,
+                itemId,
+                demMaxQuota: demSlot.maxQuota,
+              });
+            }
+          }
+        }
+      }
+
+      // 1b. miner_mk2 local drone direct supply -> same-board PLS/ILS local demand
+      const boardMiners = directSupplyMinersByBoard.get(boardId);
+      if (boardMiners && boardMiners.length > 0) {
+        for (const miner of boardMiners) {
+          for (const [rawItemId, qty] of Object.entries(miner.state.storage)) {
+            if (typeof qty !== 'number' || qty <= 0.00001) continue;
+            const itemId = rawItemId as ItemId;
+            for (const dem of boardStations) {
+              const demSlot = dem.slots.find(
+                (s) => s.itemId === itemId && s.localMode === 'demand',
+              );
+              if (!demSlot) continue;
+              if ((dem.state.storage[itemId] ?? 0) >= demSlot.maxQuota - 0.00001) continue;
+              if (dem.maxDroneCap <= 0.00001) continue;
+              droneRoutes.push({
+                kind: 'drone',
+                supStation: null,
+                supState: miner.state,
+                supNodeId: miner.node.id,
+                supBoardId: boardId,
+                supStarSystem: miner.starSystem,
+                demStation: dem,
+                itemId,
+                demMaxQuota: demSlot.maxQuota,
+              });
+            }
           }
         }
       }
@@ -4255,10 +5068,11 @@ export class FixedTimestepEngine {
     }
 
     for (const orb of orbitalCollectors) {
-      for (const itemId of ['hydrogen', 'deuterium'] as const) {
+      for (const itemId of ['hydrogen', 'deuterium', 'fire_ice'] as const) {
         if ((orb.state.storage[itemId] ?? 0) <= 0.00001) continue;
         for (const dem of ilsStations) {
           if (dem.node.boardId === orb.node.boardId) continue;
+          if (dem.node.collectFromOrbital === false) continue;
           const demSlot = dem.slots.find(
             (s) => s.itemId === itemId && s.remoteMode === 'demand',
           );
@@ -4321,6 +5135,18 @@ export class FixedTimestepEngine {
           const currentDem = r.demStation.state.storage[r.itemId] ?? 0;
           const need = Math.max(0, r.demMaxQuota - currentDem);
           if (need <= 0.00001) continue;
+
+          // Enforce PLS/ILS minLoadPercent threshold when either station sets > 10%
+          const supMinPct = r.supStation?.node.minLoadPercent ?? 10;
+          const demMinPct = r.demStation.node.minLoadPercent ?? 10;
+          const maxMinPct = Math.max(supMinPct, demMinPct);
+          if (maxMinPct > 10) {
+            const singleLoad = isVessel ? vesselBatchSize : droneBatchSize;
+            const batchThreshold = singleLoad * (maxMinPct / 100);
+            if (avail < batchThreshold - 1e-5 || need < batchThreshold - 1e-5) {
+              continue;
+            }
+          }
 
           const supRem = r.supStation
             ? isVessel
@@ -4445,6 +5271,103 @@ export class FixedTimestepEngine {
 
     executeFairRoutes(droneRoutes, false);
     executeFairRoutes(vesselRoutes, true);
+
+    // 3. Same-planet Box-to-Box Logistics Bot delivery (storage_mk1 / storage_mk2)
+    for (const [boardId, entries] of boxLogisticsByBoard.entries()) {
+      const suppliers = entries.filter((e) => e.mode === 'supply');
+      const demanders = entries.filter((e) => e.mode === 'demand');
+      if (suppliers.length === 0 || demanders.length === 0) continue;
+
+      interface BoxRoute {
+        sup: BoxLogisticsEntry;
+        dem: BoxLogisticsEntry;
+        itemId: ItemId;
+      }
+      const boxRoutes: BoxRoute[] = [];
+      for (const sup of suppliers) {
+        if ((sup.state.storage[sup.itemId] ?? 0) <= 1e-5) continue;
+        for (const dem of demanders) {
+          if (dem.node.id === sup.node.id || dem.itemId !== sup.itemId) continue;
+          if (sup.maxBotCap + dem.maxBotCap <= 1e-5) continue;
+          if (this.getStorageHeadroom(dem.node, dem.state, sup.itemId, false) <= 1e-5) {
+            continue;
+          }
+          boxRoutes.push({ sup, dem, itemId: sup.itemId });
+        }
+      }
+      if (boxRoutes.length === 0) continue;
+
+      const routeCountByBox = new Map<string, number>();
+      for (const br of boxRoutes) {
+        routeCountByBox.set(
+          br.sup.node.id,
+          (routeCountByBox.get(br.sup.node.id) ?? 0) + 1,
+        );
+        routeCountByBox.set(
+          br.dem.node.id,
+          (routeCountByBox.get(br.dem.node.id) ?? 0) + 1,
+        );
+      }
+
+      for (const fairSplit of [true, false]) {
+        for (const br of boxRoutes) {
+          const avail = br.sup.state.storage[br.itemId] ?? 0;
+          if (avail <= 1e-5) continue;
+          const headroom = this.getStorageHeadroom(
+            br.dem.node,
+            br.dem.state,
+            br.itemId,
+            false,
+          );
+          if (headroom <= 1e-5) continue;
+
+          const supShare = fairSplit
+            ? Math.min(
+                br.sup.remBotCap,
+                br.sup.maxBotCap /
+                  Math.max(1, routeCountByBox.get(br.sup.node.id) ?? 1),
+              )
+            : br.sup.remBotCap;
+          const demShare = fairSplit
+            ? Math.min(
+                br.dem.remBotCap,
+                br.dem.maxBotCap /
+                  Math.max(1, routeCountByBox.get(br.dem.node.id) ?? 1),
+              )
+            : br.dem.remBotCap;
+          const budget = supShare + demShare;
+          if (budget <= 1e-5) continue;
+
+          const moved = Math.min(avail, headroom, budget);
+          if (moved <= 1e-5) continue;
+
+          const { taken, avgSprayPoints } = takeFromStorage(
+            br.sup.state,
+            br.itemId,
+            moved,
+          );
+          if (taken <= 1e-5) continue;
+          addToStorage(br.dem.state, br.itemId, taken, avgSprayPoints);
+
+          const fromSup = Math.min(supShare, taken);
+          const fromDem = Math.min(demShare, taken - fromSup);
+          br.sup.remBotCap = Math.max(0, br.sup.remBotCap - fromSup);
+          br.dem.remBotCap = Math.max(0, br.dem.remBotCap - fromDem);
+          br.sup.state.boxBotMovedTick += taken;
+          br.dem.state.boxBotMovedTick += taken;
+
+          recordFlight(
+            'bot',
+            br.sup.node.id,
+            br.dem.node.id,
+            boardId,
+            boardId,
+            br.itemId,
+            taken,
+          );
+        }
+      }
+    }
 
     // Smooth flight list for canvas overlays
     const allFlightKeys = new Set<string>([
@@ -4895,6 +5818,58 @@ export class FixedTimestepEngine {
     }
   }
 
+  private stepTrafficMonitor(
+    node: InternalSimNode,
+    state: NodeSimState,
+    dtSec: number,
+    emaAlpha: number,
+  ): void {
+    const inSlot = state.inputs['in-0'];
+    const outSlot = state.outputs['out-0'];
+    if (!inSlot || !outSlot) return;
+
+    let moved = 0;
+    let blocked = false;
+    if (inSlot.itemId && inSlot.amount > 0.00001) {
+      const item = inSlot.itemId;
+      state.activeItemId = item;
+      const compatible = !outSlot.itemId || outSlot.itemId === item;
+      const headroom = compatible ? Math.max(0, outSlot.capacity - outSlot.amount) : 0;
+      if (headroom > 0.00001) {
+        const { taken, avgSprayPoints } = takeFromSlot(inSlot, headroom, true);
+        addToSlot(outSlot, item, taken, avgSprayPoints);
+        moved = taken;
+        state.activeSprayTier = sprayPointsToTier(avgSprayPoints);
+      } else {
+        blocked = true;
+      }
+    }
+
+    const exitFull = outSlot.capacity - outSlot.amount <= 0.001;
+    const isBlocked = blocked || exitFull;
+
+    const instRate = (moved / dtSec) * 60;
+    state.smoothedOutputPerMin += (instRate - state.smoothedOutputPerMin) * emaAlpha;
+
+    const targetRate = Math.max(0, node.monitorTargetRate ?? 60);
+    const cond = node.monitorCondition ?? 'below';
+    if (cond === 'above') {
+      state.monitorAlarm = state.smoothedOutputPerMin > targetRate + 0.1;
+    } else if (cond === 'blocked') {
+      state.monitorAlarm = isBlocked;
+    } else {
+      state.monitorAlarm = state.smoothedOutputPerMin < targetRate - 0.1;
+    }
+
+    if (isBlocked) {
+      state.status = 'BLOCKED';
+    } else if (state.smoothedOutputPerMin > 0.2) {
+      state.status = 'SYNC';
+    } else {
+      state.status = 'IDLE';
+    }
+  }
+
   private stepExtractor(
     node: InternalSimNode,
     state: NodeSimState,
@@ -4925,6 +5900,7 @@ export class FixedTimestepEngine {
     }
 
     const vein = this.simNodes.get(veinEdge.source);
+    const veinState = vein ? this.nodeStates.get(vein.id) : undefined;
     const resource = vein?.veinResource;
     if (!vein || !resource) {
       state.status = 'STARVED';
@@ -4939,20 +5915,61 @@ export class FixedTimestepEngine {
     outSlot.itemId = resource;
     state.activeItemId = resource;
 
-    const baseRatePerMin =
-      node.buildingId === 'miner_mk2'
-        ? MINER_MK2_BASE_RATE_PER_MIN
-        : node.buildingId === 'miner_mk1'
-          ? MINER_BASE_RATE_PER_MIN
-          : node.buildingId === 'water_pump'
-            ? WATER_PUMP_BASE_RATE_PER_MIN
-            : (vein.veinYieldRate ?? OIL_EXTRACTOR_DEFAULT_RATE_PER_MIN);
+    const veinEdgeState = this.edgeStates.get(veinEdge.id);
+    const isSolidMiner =
+      node.buildingId === 'miner_mk1' || node.buildingId === 'miner_mk2';
+    const consumptionRatio = isSolidMiner
+      ? getVeinConsumptionRatio(this.infiniteTechLevels)
+      : 1;
+
+    // Check finite solid vein depletion
+    let remainingReserve = Number.POSITIVE_INFINITY;
+    if (isSolidMiner && veinState) {
+      remainingReserve =
+        veinState.veinRemaining ?? (vein.veinReserve ?? DEFAULT_SOLID_VEIN_RESERVE);
+      if (remainingReserve <= 1e-4) {
+        veinState.veinRemaining = 0;
+        veinState.status = 'HALT';
+        state.status = 'STARVED';
+        state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
+        if (veinEdgeState) {
+          veinEdgeState.active = false;
+          veinEdgeState.blocked = false;
+          veinEdgeState.lastItemId = resource;
+          veinEdgeState.smoothedFlowPerMin +=
+            (0 - veinEdgeState.smoothedFlowPerMin) * emaAlpha;
+        }
+        return;
+      }
+    }
+
+    let baseRatePerMin: number;
+    if (node.buildingId === 'miner_mk2') {
+      const overclock = Math.max(1, Math.min(3, node.minerOverclockRatio ?? 1));
+      baseRatePerMin = MINER_MK2_BASE_RATE_PER_MIN * overclock;
+    } else if (node.buildingId === 'miner_mk1') {
+      baseRatePerMin = MINER_BASE_RATE_PER_MIN;
+    } else if (node.buildingId === 'water_pump') {
+      baseRatePerMin = WATER_PUMP_BASE_RATE_PER_MIN;
+    } else {
+      const extracted = veinState?.veinExtracted ?? 0;
+      const initialYield = vein.veinYieldRate ?? OIL_EXTRACTOR_DEFAULT_RATE_PER_MIN;
+      baseRatePerMin = Math.max(
+        OIL_MIN_YIELD_PER_MIN,
+        initialYield * Math.pow(0.5, extracted / OIL_HALF_LIFE_EXTRACTED),
+      );
+    }
 
     const effectiveRatePerMin = baseRatePerMin * miningBonus * eta;
-    const headroom = outSlot.capacity - outSlot.amount;
-    const veinEdgeState = this.edgeStates.get(veinEdge.id);
+    const out0Room = Math.max(0, outSlot.capacity - outSlot.amount);
+    const directSupplyEnabled =
+      node.buildingId === 'miner_mk2' && node.minerDirectSupply !== false;
+    const poolRoom = directSupplyEnabled
+      ? Math.max(0, MINER_MK2_DIRECT_POOL_CAP - (state.storage[resource] ?? 0))
+      : 0;
+    const totalRoom = out0Room + poolRoom;
 
-    if (headroom <= 0.001) {
+    if (totalRoom <= 0.001) {
       state.status = 'BLOCKED';
       state.smoothedOutputPerMin += (0 - state.smoothedOutputPerMin) * emaAlpha;
       if (veinEdgeState) {
@@ -4965,9 +5982,40 @@ export class FixedTimestepEngine {
       return;
     }
 
-    const produced = Math.min((effectiveRatePerMin / 60) * dtSec, headroom);
-    outSlot.amount += produced;
+    const maxByReserve =
+      isSolidMiner && Number.isFinite(remainingReserve)
+        ? consumptionRatio > 1e-9
+          ? remainingReserve / consumptionRatio
+          : Number.POSITIVE_INFINITY
+        : Number.POSITIVE_INFINITY;
+    const produced = Math.min(
+      (effectiveRatePerMin / 60) * dtSec,
+      totalRoom,
+      maxByReserve,
+    );
+
+    const toOut0 = Math.min(produced, out0Room);
+    const toPool = Math.max(0, produced - toOut0);
+    if (toOut0 > 0) {
+      outSlot.amount += toOut0;
+    }
+    if (toPool > 0 && directSupplyEnabled) {
+      addToStorage(state, resource, toPool, 0);
+    }
     recordProd(node.boardId, resource, produced);
+
+    if (isSolidMiner && veinState && produced > 0) {
+      const nextRemaining = Math.max(
+        0,
+        remainingReserve - produced * consumptionRatio,
+      );
+      veinState.veinRemaining = nextRemaining <= 1e-4 ? 0 : nextRemaining;
+      if (veinState.veinRemaining === 0) {
+        veinState.status = 'HALT';
+      }
+    } else if (node.buildingId === 'oil_extractor' && veinState && produced > 0) {
+      veinState.veinExtracted = (veinState.veinExtracted ?? 0) + produced;
+    }
 
     const instPerMin = (produced / dtSec) * 60;
     state.smoothedOutputPerMin += (instPerMin - state.smoothedOutputPerMin) * emaAlpha;
@@ -4993,7 +6041,11 @@ export class FixedTimestepEngine {
     const incoming = this.incomingEdgesByTarget.get(node.id) ?? [];
     const veinEdge = incoming.find((e) => {
       const src = this.simNodes.get(e.source);
-      return Boolean(src && src.buildingId === 'ore_vein' && src.veinResource === 'deuterium');
+      return Boolean(
+        src &&
+          src.buildingId === 'ore_vein' &&
+          (src.veinResource === 'deuterium' || src.veinResource === 'fire_ice'),
+      );
     });
 
     if (!veinEdge) {
@@ -5002,40 +6054,70 @@ export class FixedTimestepEngine {
       return;
     }
 
-    const h2Current = state.storage.hydrogen ?? 0;
-    const d2Current = state.storage.deuterium ?? 0;
-    const h2Room = Math.max(0, ORBITAL_COLLECTOR_POOL_CAP - h2Current);
-    const d2Room = Math.max(0, ORBITAL_COLLECTOR_POOL_CAP - d2Current);
+    const vein = this.simNodes.get(veinEdge.source);
+    const isIceGiant = vein?.veinResource === 'fire_ice';
 
-    const h2Prod = Math.min(
-      (ORBITAL_COLLECTOR_H2_PER_MIN * miningBonus / 60) * dtSec,
-      h2Room,
-    );
-    const d2Prod = Math.min(
-      (ORBITAL_COLLECTOR_D2_PER_MIN * miningBonus / 60) * dtSec,
-      d2Room,
-    );
+    let totalProd = 0;
+    if (isIceGiant) {
+      const iceCurrent = state.storage.fire_ice ?? 0;
+      const h2Current = state.storage.hydrogen ?? 0;
+      const iceRoom = Math.max(0, ORBITAL_COLLECTOR_POOL_CAP - iceCurrent);
+      const h2Room = Math.max(0, ORBITAL_COLLECTOR_POOL_CAP - h2Current);
 
-    if (h2Prod > 0) {
-      state.storage.hydrogen = h2Current + h2Prod;
-      recordProd(node.boardId, 'hydrogen', h2Prod);
+      const iceProd = Math.min(
+        ((ORBITAL_ICE_FIRE_ICE_PER_MIN * miningBonus) / 60) * dtSec,
+        iceRoom,
+      );
+      const h2Prod = Math.min(
+        ((ORBITAL_ICE_H2_PER_MIN * miningBonus) / 60) * dtSec,
+        h2Room,
+      );
+      if (iceProd > 0) {
+        state.storage.fire_ice = iceCurrent + iceProd;
+        recordProd(node.boardId, 'fire_ice', iceProd);
+      }
+      if (h2Prod > 0) {
+        state.storage.hydrogen = h2Current + h2Prod;
+        recordProd(node.boardId, 'hydrogen', h2Prod);
+      }
+      totalProd = iceProd + h2Prod;
+      state.activeItemId = 'fire_ice';
+    } else {
+      const h2Current = state.storage.hydrogen ?? 0;
+      const d2Current = state.storage.deuterium ?? 0;
+      const h2Room = Math.max(0, ORBITAL_COLLECTOR_POOL_CAP - h2Current);
+      const d2Room = Math.max(0, ORBITAL_COLLECTOR_POOL_CAP - d2Current);
+
+      const h2Prod = Math.min(
+        ((ORBITAL_COLLECTOR_H2_PER_MIN * miningBonus) / 60) * dtSec,
+        h2Room,
+      );
+      const d2Prod = Math.min(
+        ((ORBITAL_COLLECTOR_D2_PER_MIN * miningBonus) / 60) * dtSec,
+        d2Room,
+      );
+
+      if (h2Prod > 0) {
+        state.storage.hydrogen = h2Current + h2Prod;
+        recordProd(node.boardId, 'hydrogen', h2Prod);
+      }
+      if (d2Prod > 0) {
+        state.storage.deuterium = d2Current + d2Prod;
+        recordProd(node.boardId, 'deuterium', d2Prod);
+      }
+      totalProd = h2Prod + d2Prod;
+      state.activeItemId = 'deuterium';
     }
-    if (d2Prod > 0) {
-      state.storage.deuterium = d2Current + d2Prod;
-      recordProd(node.boardId, 'deuterium', d2Prod);
-    }
 
-    const totalProd = h2Prod + d2Prod;
     const instPerMin = (totalProd / dtSec) * 60;
     state.smoothedOutputPerMin += (instPerMin - state.smoothedOutputPerMin) * emaAlpha;
-    state.activeItemId = 'deuterium';
     state.status = totalProd > 0.00001 ? 'RUN' : 'BLOCKED';
 
     const veinEdgeState = this.edgeStates.get(veinEdge.id);
     if (veinEdgeState) {
       veinEdgeState.active = totalProd > 0.00001;
       veinEdgeState.blocked = totalProd <= 0.00001;
-      veinEdgeState.lastItemId = 'deuterium';
+      veinEdgeState.lastItemId = isIceGiant ? 'fire_ice' : 'deuterium';
       veinEdgeState.smoothedFlowPerMin +=
         (instPerMin - veinEdgeState.smoothedFlowPerMin) * emaAlpha;
     }
@@ -5598,6 +6680,7 @@ export class FixedTimestepEngine {
         return !slot.itemId || slot.itemId === itemId;
       }
       case 'automatic_piler':
+      case 'traffic_monitor':
       case 'splitter':
       case 'belt_junction':
       case 'underground_tunnel': {
@@ -5683,6 +6766,7 @@ export class FixedTimestepEngine {
         return (!slot.itemId || slot.itemId === itemId) && slot.amount < slot.capacity - 0.001;
       }
       case 'automatic_piler':
+      case 'traffic_monitor':
       case 'splitter':
       case 'belt_junction':
       case 'underground_tunnel': {
@@ -5781,6 +6865,7 @@ export class FixedTimestepEngine {
         return Math.max(0, slot.capacity - slot.amount);
       }
       case 'automatic_piler':
+      case 'traffic_monitor':
       case 'splitter':
       case 'belt_junction':
       case 'underground_tunnel': {
@@ -5921,14 +7006,44 @@ export class FixedTimestepEngine {
       return totalCap > 0 ? Math.min(1, totalStored / totalCap) : 0;
     }
     if (node.buildingId === 'orbital_collector') {
-      const stored = (state.storage.hydrogen ?? 0) + (state.storage.deuterium ?? 0);
+      const stored =
+        (state.storage.hydrogen ?? 0) +
+        (state.storage.deuterium ?? 0) +
+        (state.storage.fire_ice ?? 0);
       return Math.min(1, stored / (ORBITAL_COLLECTOR_POOL_CAP * 2));
     }
     if (node.buildingId === 'accumulator_node') {
       const cap = ACCUMULATOR_CAPACITY_KJ * Math.max(1, node.stackCount);
       return Math.min(1, Math.max(0, state.energyKj / Math.max(1, cap)));
     }
-    if (node.buildingId === 'ore_vein') return 1;
+    if (node.buildingId === 'ore_vein') {
+      if (
+        !this.isOrbitalGiantBoard(node.boardId) &&
+        node.veinResource &&
+        isMinableSolidVein(node.veinResource) &&
+        state.veinInitial !== undefined &&
+        state.veinInitial > 0
+      ) {
+        return Math.min(
+          1,
+          Math.max(0, (state.veinRemaining ?? state.veinInitial) / state.veinInitial),
+        );
+      }
+      if (node.veinResource === 'crude_oil') {
+        const baseYield = node.veinYieldRate ?? OIL_EXTRACTOR_DEFAULT_RATE_PER_MIN;
+        const extracted = state.veinExtracted ?? 0;
+        const effYield = Math.max(
+          OIL_MIN_YIELD_PER_MIN,
+          baseYield * Math.pow(0.5, extracted / OIL_HALF_LIFE_EXTRACTED),
+        );
+        return Math.min(1, Math.max(0, effYield / Math.max(1, baseYield)));
+      }
+      return 1;
+    }
+    if (node.buildingId === 'magma_fissure') return 1;
+    if (node.buildingId === 'geothermal_power_plant') {
+      return node.enabled && state.status === 'RUN' ? 1 : 0;
+    }
     if (
       node.buildingId === 'landing_pod' ||
       node.buildingId === 'wind_turbine' ||
@@ -5951,7 +7066,7 @@ export class FixedTimestepEngine {
       const lensSprayTier = hasLens ? getSlotSprayTier(lensSlot) : 0;
       const lensBoost = hasLens
         ? lensSprayTier !== 0
-          ? 2 + 4 * PROLIFERATOR_SPECS[lensSprayTier].extraBonus
+          ? 2 * (1 + PROLIFERATOR_SPECS[lensSprayTier].speedBonus)
           : 2
         : 1;
       return Math.min(
@@ -6128,7 +7243,8 @@ export class FixedTimestepEngine {
         node.buildingId === 'fluid_tank' ||
         node.buildingId === 'planetary_logistics_station' ||
         node.buildingId === 'interstellar_logistics_station' ||
-        node.buildingId === 'orbital_collector';
+        node.buildingId === 'orbital_collector' ||
+        (node.buildingId === 'miner_mk2' && getStorageTotal(state.storage) > 0.05);
 
       const storageSummary = hasStorage
         ? (Object.entries(state.storage)
@@ -6157,7 +7273,9 @@ export class FixedTimestepEngine {
         node.buildingId === 'planetary_logistics_station' ||
         node.buildingId === 'interstellar_logistics_station';
       const logisticsStorage: Partial<Record<ItemId, number>> | undefined =
-        isStation || node.buildingId === 'orbital_collector'
+        isStation ||
+        node.buildingId === 'orbital_collector' ||
+        (node.buildingId === 'miner_mk2' && getStorageTotal(state.storage) > 0.05)
           ? Object.fromEntries(
               Object.entries(state.storage)
                 .filter(([, amt]) => typeof amt === 'number' && amt > 0.05)
@@ -6170,11 +7288,42 @@ export class FixedTimestepEngine {
         ? ACCUMULATOR_CAPACITY_KJ * Math.max(1, simNode.stackCount)
         : undefined;
 
+      const usesGeneratorLoadRatio =
+        node.buildingId === 'thermal_power_plant' ||
+        node.buildingId === 'mini_fusion_plant' ||
+        node.buildingId === 'artificial_star' ||
+        node.buildingId === 'geothermal_power_plant' ||
+        (node.buildingId === 'energy_exchanger' &&
+          (node.exchangerMode === 'discharge' || node.exchangerMode === 'standby'));
+
+      const effectiveLoadRatio = !node.enabled
+        ? 0
+        : usesGeneratorLoadRatio
+          ? Number(state.loadRatio.toFixed(3))
+          : boardEta;
+
+      const isFiniteSolidVein =
+        node.buildingId === 'ore_vein' &&
+        !this.isOrbitalGiantBoard(node.boardId) &&
+        node.veinResource !== undefined &&
+        isMinableSolidVein(node.veinResource);
+      const isOilVein =
+        node.buildingId === 'ore_vein' && node.veinResource === 'crude_oil';
+      const veinEffectiveYield = isOilVein
+        ? Number(
+            Math.max(
+              OIL_MIN_YIELD_PER_MIN,
+              (node.veinYieldRate ?? OIL_EXTRACTOR_DEFAULT_RATE_PER_MIN) *
+                Math.pow(0.5, (state.veinExtracted ?? 0) / OIL_HALF_LIFE_EXTRACTED),
+            ).toFixed(2),
+          )
+        : undefined;
+
       nodeMetrics[node.id] = {
         nodeId: node.id,
         status: this.speed === 0 && node.enabled ? 'IDLE' : state.status,
         bufferRatio: Number(bufferRatio.toFixed(3)),
-        loadRatio: node.enabled ? boardEta : 0,
+        loadRatio: effectiveLoadRatio,
         throughputPerMin: Number(state.smoothedOutputPerMin.toFixed(1)),
         powerKw: Number(state.powerKw.toFixed(1)),
         ...(state.standby ? { standby: true } : {}),
@@ -6188,6 +7337,16 @@ export class FixedTimestepEngine {
         ...(node.buildingId === 'automatic_piler'
           ? { piledLayers: state.piledLayers }
           : {}),
+        ...(node.buildingId === 'traffic_monitor'
+          ? { monitorAlarm: state.monitorAlarm }
+          : {}),
+        ...(isFiniteSolidVein
+          ? {
+              veinRemaining: Math.round(state.veinRemaining ?? state.veinInitial ?? DEFAULT_SOLID_VEIN_RESERVE),
+              veinInitial: Math.round(state.veinInitial ?? node.veinReserve ?? DEFAULT_SOLID_VEIN_RESERVE),
+            }
+          : {}),
+        ...(veinEffectiveYield !== undefined ? { veinEffectiveYield } : {}),
         activeItemId: state.activeItemId,
         inputBuffers: this.toPortBufferList(state.inputs),
         outputBuffers: this.toPortBufferList(state.outputs),
@@ -6331,6 +7490,61 @@ export class FixedTimestepEngine {
       ratePerMin: Number(f.ratePerMin.toFixed(1)),
     }));
 
+    // Build per-board anomaly alerts (lowPower, monitorAlarmCount, depletedVeinCount)
+    const boardAlerts: Record<string, BoardAlertSummary> = {};
+    const ensureAlert = (bId: string): BoardAlertSummary => {
+      if (!boardAlerts[bId]) {
+        const bp = this.boardsPower[bId];
+        boardAlerts[bId] = {
+          lowPower: Boolean(bp && bp.powerReqKw > 0.1 && bp.powerSatisfaction < 0.99),
+          monitorAlarmCount: 0,
+          depletedVeinCount: 0,
+        };
+      }
+      return boardAlerts[bId];
+    };
+    if (this.activeBoardId) ensureAlert(this.activeBoardId);
+    for (const bId of this.boardMeta.keys()) ensureAlert(bId);
+    for (const bId of Object.keys(this.boardsPower)) ensureAlert(bId);
+    for (const simNode of this.simNodes.values()) {
+      const alert = ensureAlert(simNode.boardId);
+      const st = this.nodeStates.get(simNode.id);
+      if (!st) continue;
+      if (simNode.buildingId === 'traffic_monitor' && simNode.enabled && st.monitorAlarm) {
+        alert.monitorAlarmCount += 1;
+      } else if (
+        simNode.buildingId === 'ore_vein' &&
+        !this.isOrbitalGiantBoard(simNode.boardId) &&
+        simNode.veinResource &&
+        isMinableSolidVein(simNode.veinResource) &&
+        st.veinRemaining !== undefined &&
+        st.veinRemaining <= 1e-4
+      ) {
+        alert.depletedVeinCount += 1;
+      }
+    }
+
+    const dysonBySystemSnapshot = {} as Record<StarSystemId, StarDysonState>;
+    for (const sysId of STAR_SYSTEM_IDS) {
+      const sys = this.dysonBySystem[sysId];
+      dysonBySystemSnapshot[sysId] = {
+        starSystem: sysId,
+        solarSails: Math.floor(sys.solarSails),
+        structurePoints: Math.floor(sys.structurePoints),
+        cellSails: Math.floor(sys.cellSails),
+        layers: sys.layers.map((l) => ({
+          ...l,
+          structurePoints: Number(l.structurePoints.toFixed(1)),
+          cellPoints: Number(l.cellPoints.toFixed(1)),
+        })),
+        luminosityMultiplier: sys.luminosityMultiplier,
+        absorbRatePerMin: Number(sys.absorbRatePerMin.toFixed(1)),
+        orbitPowerKw: Number(sys.orbitPowerKw.toFixed(1)),
+      };
+    }
+
+    this.syncLegacyDysonFields();
+
     return {
       tickCount: this.tickCount,
       simTimeSec: Number(this.simTimeSec.toFixed(2)),
@@ -6348,6 +7562,8 @@ export class FixedTimestepEngine {
         powerReqKw: Number(this.powerReqKw.toFixed(1)),
         powerSatisfaction: Number(this.powerSatisfaction.toFixed(3)),
         boardsPower: { ...this.boardsPower },
+        boardAlerts,
+        dysonBySystem: dysonBySystemSnapshot,
         dysonSolarSails: Math.floor(this.solarSails),
         dysonStructurePoints: Math.floor(this.dysonStructurePoints),
         dysonCellSails: Math.floor(this.dysonCellSails),
@@ -6454,6 +7670,15 @@ export class FixedTimestepEngine {
         node?.buildingId === 'spray_coater' &&
         st.proliferatorCharges > 0.001 &&
         st.proliferatorTier > 0;
+      const hasVeinDepletion =
+        node?.buildingId === 'ore_vein' &&
+        st.veinRemaining !== undefined &&
+        st.veinInitial !== undefined &&
+        st.veinRemaining < st.veinInitial - 1e-4;
+      const hasOilExtracted =
+        node?.buildingId === 'ore_vein' &&
+        st.veinExtracted !== undefined &&
+        st.veinExtracted > 0.001;
 
       if (
         Object.keys(inputs).length > 0 ||
@@ -6462,7 +7687,9 @@ export class FixedTimestepEngine {
         hasEnergy ||
         hasBots ||
         hasVehicles ||
-        hasSprayPool
+        hasSprayPool ||
+        hasVeinDepletion ||
+        hasOilExtracted
       ) {
         serializedNodes[id] = {
           inputs,
@@ -6489,6 +7716,12 @@ export class FixedTimestepEngine {
                 proliferatorCharges: Number(st.proliferatorCharges.toFixed(3)),
                 proliferatorTier: st.proliferatorTier,
               }
+            : {}),
+          ...(hasVeinDepletion
+            ? { veinRemaining: Number((st.veinRemaining ?? 0).toFixed(3)) }
+            : {}),
+          ...(hasOilExtracted
+            ? { veinExtracted: Number((st.veinExtracted ?? 0).toFixed(3)) }
             : {}),
         };
       }
@@ -6543,6 +7776,25 @@ export class FixedTimestepEngine {
       }
     }
 
+    const serializedDysonBySystem: Partial<Record<StarSystemId, Partial<StarDysonState>>> = {};
+    for (const sysId of STAR_SYSTEM_IDS) {
+      const sys = this.dysonBySystem[sysId];
+      serializedDysonBySystem[sysId] = {
+        starSystem: sysId,
+        solarSails: Number(sys.solarSails.toFixed(3)),
+        structurePoints: Number(sys.structurePoints.toFixed(3)),
+        cellSails: Number(sys.cellSails.toFixed(3)),
+        layers: sys.layers.map((l) => ({
+          ...l,
+          structurePoints: Number(l.structurePoints.toFixed(3)),
+          cellPoints: Number(l.cellPoints.toFixed(3)),
+        })),
+        luminosityMultiplier: sys.luminosityMultiplier,
+      };
+    }
+
+    this.syncLegacyDysonFields();
+
     return {
       tickCount: this.tickCount,
       simTimeSec: Number(this.simTimeSec.toFixed(4)),
@@ -6556,6 +7808,8 @@ export class FixedTimestepEngine {
       craftQueue: this.craftQueue.map((j) => ({
         ...j,
         progressSec: Number(j.progressSec.toFixed(3)),
+        ...(j.reservedInputs ? { reservedInputs: { ...j.reservedInputs } } : {}),
+        ...(j.reservedOutputs ? { reservedOutputs: { ...j.reservedOutputs } } : {}),
       })),
       unlockedTechIds: [...this.unlockedTechIds],
       ...(Object.keys(this.infiniteTechLevels).length > 0
@@ -6580,6 +7834,7 @@ export class FixedTimestepEngine {
         cellPoints: Number(l.cellPoints.toFixed(3)),
       })),
       dysonLuminosityMultiplier: this.dysonLuminosityMultiplier,
+      dysonBySystem: serializedDysonBySystem,
       nodeStates: serializedNodes,
       ...(Object.keys(serializedEdges).length > 0
         ? { edgeStates: serializedEdges }

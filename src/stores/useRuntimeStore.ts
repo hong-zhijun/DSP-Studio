@@ -13,7 +13,7 @@ import type {
   GlobalTelemetryMetrics,
   NodeRuntimeMetrics,
 } from '@/engine/protocol';
-import type { DysonShellLayerConfig } from '@/types';
+import type { DysonShellLayerConfig, StarDysonState, StarSystemId } from '@/types';
 
 const MAX_WAVEFORM_POINTS = 48;
 
@@ -49,6 +49,7 @@ export interface RuntimeState {
   applyOptimisticDysonConfig: (
     layers: DysonShellLayerConfig[],
     luminosityMultiplier?: number,
+    starSystem?: StarSystemId,
   ) => void;
   applyOptimisticNodeBotCount: (nodeId: string, botCount: number) => void;
   applyOptimisticNodeWarperCount: (nodeId: string, warperCount: number) => void;
@@ -104,6 +105,41 @@ function createInitialDysonLayers(): DysonShellLayerConfig[] {
   ];
 }
 
+function createInitialDysonBySystem(): Record<StarSystemId, StarDysonState> {
+  return {
+    home: {
+      starSystem: 'home',
+      solarSails: 0,
+      structurePoints: 0,
+      cellSails: 0,
+      layers: createInitialDysonLayers(),
+      luminosityMultiplier: 1,
+      absorbRatePerMin: 7.5,
+      orbitPowerKw: 0,
+    },
+    volcanic: {
+      starSystem: 'volcanic',
+      solarSails: 0,
+      structurePoints: 0,
+      cellSails: 0,
+      layers: createInitialDysonLayers(),
+      luminosityMultiplier: 1.35,
+      absorbRatePerMin: 7.5,
+      orbitPowerKw: 0,
+    },
+    blue_giant: {
+      starSystem: 'blue_giant',
+      solarSails: 0,
+      structurePoints: 0,
+      cellSails: 0,
+      layers: createInitialDysonLayers(),
+      luminosityMultiplier: 2.4,
+      absorbRatePerMin: 7.5,
+      orbitPowerKw: 0,
+    },
+  };
+}
+
 function createInitialGlobal(): GlobalTelemetryMetrics {
   return {
     nodeCount: 0,
@@ -113,6 +149,8 @@ function createInitialGlobal(): GlobalTelemetryMetrics {
     powerReqKw: 0,
     powerSatisfaction: 1,
     boardsPower: {},
+    boardAlerts: {},
+    dysonBySystem: createInitialDysonBySystem(),
     dysonSolarSails: 0,
     dysonStructurePoints: 0,
     dysonCellSails: 0,
@@ -305,22 +343,56 @@ export const useRuntimeStore = create<RuntimeState>((set) => ({
       };
     }),
 
-  applyOptimisticDysonConfig: (layers, luminosityMultiplier) =>
-    set((state) => ({
-      global: {
-        ...state.global,
-        dysonLayers: layers.map((l) => ({ ...l })),
-        ...(typeof luminosityMultiplier === 'number' &&
+  applyOptimisticDysonConfig: (layers, luminosityMultiplier, starSystem) =>
+    set((state) => {
+      const clonedLayers = layers.map((l) => ({ ...l }));
+      const clampedLum =
+        typeof luminosityMultiplier === 'number' &&
         Number.isFinite(luminosityMultiplier)
-          ? {
-              dysonLuminosityMultiplier: Math.max(
-                1,
-                Math.min(2.4, luminosityMultiplier),
-              ),
-            }
-          : {}),
-      },
-    })),
+          ? Math.max(1, Math.min(2.4, luminosityMultiplier))
+          : undefined;
+      const targetSys: StarSystemId =
+        starSystem ??
+        (state.activeBoardId === 'planet-5'
+          ? 'volcanic'
+          : state.activeBoardId === 'planet-6'
+            ? 'blue_giant'
+            : 'home');
+      const existingSys =
+        state.global.dysonBySystem?.[targetSys] ??
+        createInitialDysonBySystem()[targetSys];
+      const nextBySystem: Record<StarSystemId, StarDysonState> = {
+        ...(state.global.dysonBySystem ?? createInitialDysonBySystem()),
+        [targetSys]: {
+          ...existingSys,
+          layers: clonedLayers,
+          ...(clampedLum !== undefined
+            ? { luminosityMultiplier: clampedLum }
+            : {}),
+        },
+      };
+      const isActiveSys =
+        !starSystem ||
+        (state.activeBoardId === 'planet-5'
+          ? starSystem === 'volcanic'
+          : state.activeBoardId === 'planet-6'
+            ? starSystem === 'blue_giant'
+            : starSystem === 'home');
+      return {
+        global: {
+          ...state.global,
+          dysonBySystem: nextBySystem,
+          ...(isActiveSys
+            ? {
+                dysonLayers: clonedLayers,
+                ...(clampedLum !== undefined
+                  ? { dysonLuminosityMultiplier: clampedLum }
+                  : {}),
+              }
+            : {}),
+        },
+      };
+    }),
 
   applyOptimisticNodeBotCount: (nodeId, botCount) =>
     set((state) => {

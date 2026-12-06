@@ -454,6 +454,45 @@ function normalizeV5WorkspacePayload(
           changed = true;
         }
 
+        if (data.buildingId === 'miner_mk2' && data.minerOverclockRatio !== undefined) {
+          const clamped = Math.max(
+            1,
+            Math.min(3, Number(data.minerOverclockRatio) || 1),
+          );
+          if (clamped !== data.minerOverclockRatio) {
+            nextData = { ...nextData, minerOverclockRatio: clamped };
+            changed = true;
+          }
+        }
+        if (
+          data.minLoadPercent !== undefined &&
+          data.minLoadPercent !== 10 &&
+          data.minLoadPercent !== 25 &&
+          data.minLoadPercent !== 50 &&
+          data.minLoadPercent !== 100
+        ) {
+          nextData = { ...nextData, minLoadPercent: 10 };
+          changed = true;
+        }
+        if (
+          data.monitorCondition !== undefined &&
+          data.monitorCondition !== 'below' &&
+          data.monitorCondition !== 'above' &&
+          data.monitorCondition !== 'blocked'
+        ) {
+          nextData = { ...nextData, monitorCondition: 'below' };
+          changed = true;
+        }
+        if (
+          data.boxLogisticsMode !== undefined &&
+          data.boxLogisticsMode !== 'none' &&
+          data.boxLogisticsMode !== 'supply' &&
+          data.boxLogisticsMode !== 'demand'
+        ) {
+          nextData = { ...nextData, boxLogisticsMode: 'none' };
+          changed = true;
+        }
+
         return changed ? { ...node, data: nextData } : node;
       }),
       edges: graph.edges.map((edge) => {

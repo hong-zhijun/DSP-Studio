@@ -26,9 +26,24 @@ export type PlanetKind =
   | 'desert'
   | 'ice_giant_moon'
   | 'gas_giant'
+  | 'ice_giant'
   | 'lava_acid'
   | 'blue_giant_moon';
 export type StarSystemId = 'home' | 'volcanic' | 'blue_giant';
+export type MonitorCondition = 'below' | 'above' | 'blocked';
+export type BoxLogisticsMode = 'none' | 'supply' | 'demand';
+export type LogisticsMinLoadPercent = 10 | 25 | 50 | 100;
+
+export interface StarDysonState {
+  starSystem: StarSystemId;
+  solarSails: number;
+  structurePoints: number;
+  cellSails: number;
+  layers: DysonShellLayerConfig[];
+  luminosityMultiplier: number;
+  absorbRatePerMin: number;
+  orbitPowerKw: number;
+}
 
 export interface DysonShellLayerConfig {
   layerIndex: 1 | 2 | 3 | 4;
@@ -46,6 +61,7 @@ export type PortKind =
   | 'vein_water'
   | 'vein_oil'
   | 'vein_orbital'
+  | 'vein_geothermal'
   | 'underground'
   | 'item'
   | 'fluid'
@@ -120,6 +136,14 @@ export interface FactoryNodeData extends Record<string, unknown> {
   veinResource?: ItemId;
   veinPorts?: number;
   veinYieldRate?: number;
+  /** Initial finite reserve for solid ore_vein (default 360,000 on starter planet) */
+  veinReserve?: number;
+  /** For magma_fissure geothermal power output multiplier (e.g. 1.0 ~ 1.4) */
+  geothermalStrength?: number;
+  /** For miner_mk2 overclock multiplier (1.0 ~ 3.0; rate * ratio, power * ratio^2) */
+  minerOverclockRatio?: number;
+  /** For miner_mk2 local drone direct supply pool (default true) */
+  minerDirectSupply?: boolean;
   /** For processors & matrix_lab (craft mode) */
   recipeId?: RecipeId;
   /** Proliferator operating mode ('extra' = extra products, 'speedup' = production speedup) */
@@ -130,8 +154,17 @@ export interface FactoryNodeData extends Record<string, unknown> {
   splitterMode?: SplitterMode;
   splitterInputPriority?: SplitterInputPriority;
   splitterFilterItem?: ItemId | null;
+  /** For traffic_monitor */
+  monitorTargetRate?: number;
+  monitorCondition?: MonitorCondition;
   /** For storage_mk1 / storage_mk2 */
   storageSyncMaterials?: boolean;
+  /** Recycle backpack items exceeding finite backpackQuotas back into this storage */
+  storageRecycleOverflow?: boolean;
+  /** Same-planet box-to-box bot delivery role */
+  boxLogisticsMode?: BoxLogisticsMode;
+  /** Item id paired for same-planet box-to-box bot delivery */
+  boxLogisticsItem?: ItemId | null;
   /** Automated intake slot cap ratio for storage_mk1 / storage_mk2 (0.25 | 0.5 | 0.75 | 1) */
   storageLimitRatio?: number;
   /** Explicit output item filter for storage_mk1 (null/undefined = auto match) */
@@ -140,6 +173,10 @@ export interface FactoryNodeData extends Record<string, unknown> {
   portOutFilters?: Record<string, ItemId | null>;
   /** Configured logistics slots for PLS (3 slots) and ILS (5 slots) */
   logisticsSlots?: LogisticsSlotConfig[];
+  /** Minimum load percent for PLS/ILS carrier dispatch (10 | 25 | 50 | 100, default 10) */
+  minLoadPercent?: LogisticsMinLoadPercent;
+  /** For ILS: allow collecting from gas/ice giant orbital collectors (default true) */
+  collectFromOrbital?: boolean;
   /** Loaded warehouse logistics bots (storage_mk1 / storage_mk2, max 10) */
   botCount?: number;
   /** Loaded planetary logistics drones (PLS/ILS, max 50) */
@@ -189,7 +226,7 @@ export interface CanvasBoard {
   code: string;
   name: string;
   createdAt: number;
-  planetSlot?: 1 | 2 | 3 | 4 | 5 | 6;
+  planetSlot?: 1 | 2 | 3 | 4 | 5 | 6 | 7;
   planetKind?: PlanetKind;
   solarMultiplier?: number;
   starSystem?: StarSystemId;

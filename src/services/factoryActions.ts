@@ -48,7 +48,7 @@ import {
   isVeinCouplingBuildingPair,
   validateConnection,
 } from '@/data/ports';
-import { RECIPES_BY_ID, type RecipeId } from '@/data/recipes';
+import { RECIPES_BY_ID, planRecursiveHandCraft, type RecipeId } from '@/data/recipes';
 import {
   SORTER_SPECS,
   computeSorterBuildCost,
@@ -56,7 +56,11 @@ import {
   countEdgeSorters,
   type SorterTier,
 } from '@/data/sorters';
-import { BLUE_GIANT_BOARD_ID, GAS_GIANT_BOARD_ID } from '@/data/starterPlanet';
+import {
+  BLUE_GIANT_BOARD_ID,
+  GAS_GIANT_BOARD_ID,
+  ICE_GIANT_BOARD_ID,
+} from '@/data/starterPlanet';
 import {
   MAX_RESEARCH_QUEUE,
   TECH_BY_ID,
@@ -113,6 +117,7 @@ import type {
   NodeRotation,
   ProliferatorMode,
   SplitterInputPriority,
+  StarSystemId,
 } from '@/types';
 
 const COPIED_BLUEPRINTS_STORAGE_KEY = 'dsp-studio:copied-blueprints';
@@ -130,22 +135,24 @@ function isActiveBoardGasGiant(): boolean {
   const board = state.boards.find((b) => b.id === state.activeBoardId);
   return (
     board?.planetKind === 'gas_giant' ||
-    state.activeBoardId === GAS_GIANT_BOARD_ID
+    board?.planetKind === 'ice_giant' ||
+    state.activeBoardId === GAS_GIANT_BOARD_ID ||
+    state.activeBoardId === ICE_GIANT_BOARD_ID
   );
 }
 
 function checkPlanetPlacementRule(buildingId: BuildingId): boolean {
   if (isActiveBoardGasGiant()) {
     if (buildingId !== 'orbital_collector') {
-      toast.warning('环带气态巨星无固态陆地，仅可部署 [ORB] 轨道采集器');
+      toast.warning('气态/冰巨星无固态陆地，仅可部署 [ORB] 轨道采集器');
       return false;
     }
     return true;
   }
 
   if (buildingId === 'orbital_collector') {
-    toast.warning('轨道采集器仅可部署于气态巨星', {
-      description: '请先切换至 [04] 环带气态巨星画布后再部署 [ORB] 轨道采集器。',
+    toast.warning('轨道采集器仅可部署于气态巨星或冰巨星', {
+      description: '请先切换至 [04] 环带气态巨星或 [07] 环带冰巨星画布后再部署 [ORB] 轨道采集器。',
     });
     return false;
   }
@@ -2303,24 +2310,29 @@ export function enqueueManualCraft(recipeId: RecipeId, count = 1): boolean {
     return false;
   }
 
-  const missing: string[] = [];
-  const deltas: Partial<Record<ItemId, number>> = {};
-  const simulated: Partial<Record<ItemId, number>> = { ...runtimeGlobal.warehouse };
-  for (const slot of recipe.inputs) {
-    const need = slot.amount * count;
-    const have = Math.floor(runtimeGlobal.warehouse[slot.itemId] ?? 0);
-    if (have < need) {
-      missing.push(`${ITEMS_BY_ID[slot.itemId].name}×${need - have}`);
-    }
-    deltas[slot.itemId] = (deltas[slot.itemId] ?? 0) - need;
-    simulated[slot.itemId] = Math.max(0, have - need);
-  }
-
-  if (missing.length > 0) {
+  const plan = planRecursiveHandCraft(
+    recipeId,
+    count,
+    runtimeGlobal.warehouse,
+    unlockedRecipes,
+  );
+  if (!plan.ok) {
+    const missingSummary = formatMaterialSummary(plan.missing);
     toast.warning('背包原料不足，无法手搓', {
-      description: `缺少：${missing.join('、')}（可右键储物仓取出到背包）`,
+      description: missingSummary
+        ? `缺少：${missingSummary}（可右键储物仓取出到背包）`
+        : '缺少前置原料或配方未解锁。',
     });
     return false;
+  }
+
+  const deltas: Partial<Record<ItemId, number>> = {};
+  const simulated: Partial<Record<ItemId, number>> = { ...runtimeGlobal.warehouse };
+  for (const [rawId, need] of Object.entries(plan.leafInputs)) {
+    if (typeof need !== 'number' || need <= 0) continue;
+    const itemId = rawId as ItemId;
+    deltas[itemId] = (deltas[itemId] ?? 0) - need;
+    simulated[itemId] = Math.max(0, (simulated[itemId] ?? 0) - need);
   }
 
   const craftSlotLimit = runtimeGlobal.backpackSlotLimit || BACKPACK_SLOT_LIMIT;
@@ -2330,24 +2342,38 @@ export function enqueueManualCraft(recipeId: RecipeId, count = 1): boolean {
     const rem = Math.max(0, queued.totalCount - queued.completedCount);
     if (rem <= 0) continue;
     for (const qOut of qRecipe.outputs) {
-      simulated[qOut.itemId] =
-        (simulated[qOut.itemId] ?? 0) + qOut.amount * rem;
+      const reserved = queued.reservedOutputs?.[qOut.itemId] ?? 0;
+      const net = Math.max(0, qOut.amount * rem - reserved);
+      if (net > 0) {
+        simulated[qOut.itemId] = (simulated[qOut.itemId] ?? 0) + net;
+      }
     }
   }
-  for (const outSlot of recipe.outputs) {
-    const headroom = calcSlotHeadroom(simulated, outSlot.itemId, craftSlotLimit);
-    if (headroom < outSlot.amount * count) {
+  for (const [rawId, netAmt] of Object.entries(plan.netOutputs)) {
+    if (typeof netAmt !== 'number' || netAmt <= 0) continue;
+    const itemId = rawId as ItemId;
+    const headroom = calcSlotHeadroom(simulated, itemId, craftSlotLimit);
+    if (headroom < netAmt) {
       toast.warning('背包格位空间不足，无法容纳合成产物', {
         description: `请先清理背包格位或存入储物仓后再手搓。`,
       });
       return false;
     }
-    simulated[outSlot.itemId] =
-      (simulated[outSlot.itemId] ?? 0) + outSlot.amount * count;
+    simulated[itemId] = (simulated[itemId] ?? 0) + netAmt;
   }
 
   useRuntimeStore.getState().applyOptimisticWarehouseDelta(deltas);
   engineClient.send({ type: 'ENQUEUE_CRAFT', recipeId, count });
+
+  if (plan.expandedSubRecipes) {
+    const preNames = plan.steps
+      .slice(0, -1)
+      .map((s) => `${RECIPES_BY_ID[s.recipeId]?.name ?? s.recipeId}×${s.count}`)
+      .join('、');
+    toast.info(`已自动展开前置零件并排入队列`, {
+      description: `连带手搓：${preNames}`,
+    });
+  }
   return true;
 }
 
@@ -3918,6 +3944,7 @@ registerBeforeLogoutHandler(flushCloudSaveBeforeLogout);
 
 const FORBIDDEN_BLUEPRINT_BUILDINGS = new Set<BuildingId>([
   'ore_vein',
+  'magma_fissure',
   'landing_pod',
   'blueprint_module',
   'orbital_collector',
@@ -4468,6 +4495,7 @@ export function setBackpackItemQuota(
 export function updateDysonSphereConfig(
   layers: DysonShellLayerConfig[],
   luminosityMultiplier?: number,
+  starSystem?: StarSystemId,
 ): void {
   if (useAuthStore.getState().visitorMode.active) {
     toast.warning('只读观摩模式禁止修改戴森球规划配置');
@@ -4494,10 +4522,11 @@ export function updateDysonSphereConfig(
     }
   }
 
-  runtime.applyOptimisticDysonConfig(layers, clampedLum);
+  runtime.applyOptimisticDysonConfig(layers, clampedLum, starSystem);
   engineClient.send({
     type: 'UPDATE_DYSON_CONFIG',
     layers,
     ...(clampedLum !== undefined ? { luminosityMultiplier: clampedLum } : {}),
+    ...(starSystem ? { starSystem } : {}),
   });
 }

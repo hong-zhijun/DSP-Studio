@@ -75,6 +75,7 @@ export interface TechDef {
   unlockSorterTier?: SorterTier;
   beltStackCap?: 1 | 2 | 4;
   unlockPlanetSlot?: 2 | 3 | 4 | 5 | 6;
+  unlockPlanetSlots?: ReadonlyArray<2 | 3 | 4 | 5 | 6 | 7>;
   backpackSlotCap?: number;
   processorStackCap?: number;
   verticalStackCap?: number;
@@ -127,10 +128,10 @@ export const TECH_TREE_LIST: TechDef[] = [
     tier: 1,
     name: '火力发电',
     code: 'T02',
-    description: '解锁火力发电厂，燃烧煤矿、高能石墨、精炼油或氢稳定供应大功率电力。',
+    description: '解锁火力发电厂与流速监测器，燃烧煤/石墨/油/氢稳定供电并实时监控产线吞吐速率。',
     prerequisites: ['basic_industry'],
     cost: { em_matrix: 120, energy_matrix: 0 },
-    unlockBuildings: ['thermal_power_plant'],
+    unlockBuildings: ['thermal_power_plant', 'traffic_monitor'],
     unlockRecipes: [],
   },
   {
@@ -139,11 +140,11 @@ export const TECH_TREE_LIST: TechDef[] = [
     tier: 1,
     name: '流体与光学',
     code: 'T03',
-    description: '解锁抽水站及玻璃、棱镜光学组件配方。',
+    description: '解锁抽水站及玻璃、棱镜、电浆激发器光学电磁组件配方。',
     prerequisites: ['basic_industry'],
     cost: { em_matrix: 240, energy_matrix: 0 },
     unlockBuildings: ['water_pump'],
-    unlockRecipes: ['smelt_glass', 'craft_prism'],
+    unlockRecipes: ['smelt_glass', 'craft_prism', 'craft_plasma_exciter'],
   },
   {
     id: 'plasma_refining',
@@ -180,6 +181,7 @@ export const TECH_TREE_LIST: TechDef[] = [
     cost: { em_matrix: 800, energy_matrix: 400 },
     unlockBuildings: [],
     unlockRecipes: [
+      'craft_engine',
       'craft_electric_motor',
       'craft_electromagnetic_turbine',
       'craft_logistics_bot',
@@ -471,9 +473,9 @@ export const TECH_TREE_LIST: TechDef[] = [
     id: 'gas_giant_harvest',
     order: 26,
     tier: 7,
-    name: '气态巨星轨道采集',
+    name: '气态巨星与冰巨星轨道采集',
     code: 'T26',
-    description: '解锁 [04] 环带气态巨星与轨道采集器，无限开采星际氢与重氢。',
+    description: '解锁 [04] 环带气态巨星、[07] 环带冰巨星与轨道采集器，无限开采星际氢、重氢与可燃冰。',
     prerequisites: ['interstellar_logistics', 'information_matrix_tech'],
     cost: {
       em_matrix: 6600,
@@ -484,6 +486,7 @@ export const TECH_TREE_LIST: TechDef[] = [
     unlockBuildings: ['orbital_collector'],
     unlockRecipes: [],
     unlockPlanetSlot: 4,
+    unlockPlanetSlots: [4, 7],
   },
   {
     id: 'plane_hyper_industry',
@@ -615,7 +618,7 @@ export const TECH_TREE_LIST: TechDef[] = [
     tier: 8,
     name: '空间翘曲与熔岩硫酸星系',
     code: 'T33',
-    description: '解锁空间翘曲器双合成路线、[05] 熔岩硫酸星（外星系直抽硫酸/有机晶体/刺笋/光栅石）及三大珍奇捷径配方。',
+    description: '解锁空间翘曲器双合成路线、地热发电站、[05] 熔岩硫酸星（外星系直抽硫酸/岩浆地热/有机晶体/刺笋/光栅石）及三大珍奇捷径配方。',
     prerequisites: ['gravity_matrix_photon', 'interstellar_logistics'],
     cost: {
       em_matrix: 12600,
@@ -624,7 +627,7 @@ export const TECH_TREE_LIST: TechDef[] = [
       information_matrix: 8400,
       gravity_matrix: 3600,
     },
-    unlockBuildings: [],
+    unlockBuildings: ['geothermal_power_plant'],
     unlockRecipes: [
       'craft_space_warper_lens',
       'craft_space_warper_green',
@@ -662,7 +665,7 @@ export const TECH_TREE_LIST: TechDef[] = [
     tier: 9,
     name: '质能对撞与人造恒星',
     code: 'T35',
-    description: '解锁人造恒星 (+72 MW) 及临界光子裂解反物质、反物质燃料棒终极能源产线。',
+    description: '解锁人造恒星 (+72 MW)、湮灭约束球及临界光子裂解反物质、反物质燃料棒终极能源产线。',
     prerequisites: ['gravity_matrix_photon'],
     cost: {
       em_matrix: 12600,
@@ -672,7 +675,11 @@ export const TECH_TREE_LIST: TechDef[] = [
       gravity_matrix: 5400,
     },
     unlockBuildings: ['artificial_star'],
-    unlockRecipes: ['collider_antimatter', 'craft_antimatter_fuel_rod'],
+    unlockRecipes: [
+      'craft_annihilation_sphere',
+      'collider_antimatter',
+      'craft_antimatter_fuel_rod',
+    ],
   },
   {
     id: 'deep_space_expedition',
@@ -798,6 +805,7 @@ export const INITIAL_UNLOCKED_TECHS: TechId[] = ['basic_industry'];
 export function getUnlockedBuildings(unlockedTechIds: readonly TechId[]): Set<BuildingId> {
   const set = new Set<BuildingId>([
     'ore_vein',
+    'magma_fissure',
     'landing_pod',
     'blueprint_module',
     'belt_junction',
@@ -901,6 +909,16 @@ export function getEffectiveMiningMultiplier(
   return base * (1 + 0.1 * level);
 }
 
+/**
+ * Vanilla DSP Vein Utilization reserve depletion factor: 0.94^level (-6% reserve consumption per level).
+ */
+export function getVeinConsumptionRatio(
+  infiniteTechLevels?: Partial<Record<TechId, number>>,
+): number {
+  const level = getInfiniteTechLevel(infiniteTechLevels, 'inf_vein_utilization');
+  return Math.pow(0.94, level);
+}
+
 export function getRayTransmissionEfficiency(
   infiniteTechLevels?: Partial<Record<TechId, number>>,
 ): number {
@@ -980,6 +998,27 @@ export function isVictoryUnlocked(
   unlockedTechIds: readonly TechId[],
 ): boolean {
   return unlockedTechIds.some((id) => TECH_BY_ID[id]?.isVictoryTech === true);
+}
+
+export type UnlockedPlanetSlot = 1 | 2 | 3 | 4 | 5 | 6 | 7;
+
+export function getUnlockedPlanetSlots(
+  unlockedTechIds: readonly TechId[],
+): Set<UnlockedPlanetSlot> {
+  const slots = new Set<UnlockedPlanetSlot>([1]);
+  for (const techId of unlockedTechIds) {
+    const tech = TECH_BY_ID[techId];
+    if (!tech) continue;
+    if (tech.unlockPlanetSlot) {
+      slots.add(tech.unlockPlanetSlot);
+    }
+    if (tech.unlockPlanetSlots) {
+      for (const s of tech.unlockPlanetSlots) {
+        slots.add(s);
+      }
+    }
+  }
+  return slots;
 }
 
 export function getMaxUnlockedPlanetSlot(

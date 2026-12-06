@@ -36,9 +36,12 @@ export type ItemId =
   | 'gear'
   | 'magnetic_coil'
   | 'circuit_board'
+  | 'engine'
+  | 'plasma_exciter'
   | 'electric_motor'
   | 'electromagnetic_turbine'
   | 'super_magnetic_ring'
+  | 'annihilation_constraint_sphere'
   | 'prism'
   | 'photon_combiner'
   | 'microcrystalline'
@@ -433,6 +436,24 @@ export const ITEMS_LIST: ItemDef[] = [
     isBuildingMaterial: true,
   },
   {
+    id: 'engine',
+    name: '引擎',
+    shortCode: 'ENG',
+    category: 'component',
+    state: 'solid',
+    tone: 'orange',
+    stackSize: 100,
+  },
+  {
+    id: 'plasma_exciter',
+    name: '电浆激发器',
+    shortCode: 'PEX',
+    category: 'component',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 100,
+  },
+  {
     id: 'electric_motor',
     name: '电动机',
     shortCode: 'MTR',
@@ -459,6 +480,15 @@ export const ITEMS_LIST: ItemDef[] = [
     tone: 'blue',
     stackSize: 100,
     isBuildingMaterial: true,
+  },
+  {
+    id: 'annihilation_constraint_sphere',
+    name: '湮灭约束球',
+    shortCode: 'ACS',
+    category: 'component',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 50,
   },
   {
     id: 'prism',
@@ -1039,6 +1069,11 @@ export function isBuildingMaterial(itemId: ItemId): itemId is BuildingMaterialId
  */
 export const EXTRA_CONSTRUCTION_MATERIAL_IDS: readonly ItemId[] = [
   'glass',
+  'engine',
+  'plasma_exciter',
+  'annihilation_constraint_sphere',
+  'accumulator_full',
+  'photon_combiner',
   'electric_motor',
   'electromagnetic_turbine',
   'graphene',

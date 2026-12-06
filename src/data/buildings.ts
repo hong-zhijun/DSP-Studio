@@ -3,6 +3,7 @@ import type { ItemId } from './items';
 
 export type BuildingId =
   | 'ore_vein'
+  | 'magma_fissure'
   | 'landing_pod'
   | 'miner_mk1'
   | 'miner_mk2'
@@ -22,6 +23,7 @@ export type BuildingId =
   | 'splitter'
   | 'spray_coater'
   | 'automatic_piler'
+  | 'traffic_monitor'
   | 'belt_junction'
   | 'underground_tunnel'
   | 'storage_mk1'
@@ -31,6 +33,7 @@ export type BuildingId =
   | 'interstellar_logistics_station'
   | 'wind_turbine'
   | 'solar_panel'
+  | 'geothermal_power_plant'
   | 'thermal_power_plant'
   | 'accumulator_node'
   | 'energy_exchanger'
@@ -81,7 +84,21 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'none',
     accent: 'blue',
     buildCost: {},
-    description: '星球自然生成的无限储量资源点，供匹配采集设备接入。',
+    description: '星球自然生成的矿脉与液态资源点（固体矿脉有限储量、油井半衰衰减，受矿物利用科技减耗）。',
+  },
+  {
+    id: 'magma_fissure',
+    name: '岩浆裂缝',
+    code: 'MAG',
+    group: 'terrain',
+    placeable: false,
+    destructible: false,
+    powerKw: 0,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'orange',
+    buildCost: {},
+    description: '熔岩行星天然地热裂缝，可供地热发电站免带直连持续获取清洁地热电力。',
   },
   {
     id: 'landing_pod',
@@ -130,7 +147,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
       super_magnetic_ring: 12,
       processor: 8,
     },
-    description: '高阶重型固体矿脉采集设备，右口高速产出对应原矿 180/min（随采矿科技乘算）。',
+    description: '高阶重型固体矿脉采集设备，基准 180/min，支持 100%~300% 超频（功耗按平方增长）与内置 500 上限无人机直供池。',
   },
   {
     id: 'water_pump',
@@ -143,7 +160,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     speedMultiplier: 1,
     stackKind: 'none',
     accent: 'blue',
-    buildCost: { iron_ingot: 12, stone_brick: 8, circuit_board: 4 },
+    buildCost: { iron_ingot: 12, stone_brick: 8, circuit_board: 4, plasma_exciter: 2 },
     description: '左口仅连海岸水源点，右口持续抽取水 25/min（随采矿科技乘算）。',
   },
   {
@@ -157,8 +174,8 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     speedMultiplier: 1,
     stackKind: 'none',
     accent: 'orange',
-    buildCost: { iron_ingot: 20, stone_brick: 16, circuit_board: 8, gear: 8 },
-    description: '左口仅连原油渗出点，按油井丰度产出原油 60~90/min（随采矿科技乘算）。',
+    buildCost: { iron_ingot: 20, stone_brick: 16, circuit_board: 8, gear: 8, plasma_exciter: 4 },
+    description: '左口仅连原油渗出点，按油井实时丰度产出原油（随累计采出半衰衰减，最低保底 6/min）。',
   },
   {
     id: 'orbital_collector',
@@ -177,7 +194,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
       reinforced_thruster: 8,
       processor: 16,
     },
-    description: '仅可部署于气态巨星赤道轨道点；免电持续产出氢 120/min 与重氢 20/min，内置 5000 上限星际供应池供星际物流船直取。',
+    description: '仅可部署于气态巨星或冰巨星赤道轨道点；免电产出氢/重氢（气巨）或可燃冰/氢（冰巨），内置 5000 上限星际供应池供运输船直取。',
   },
 
   // 02 // 制造
@@ -272,7 +289,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     speedMultiplier: 1,
     stackKind: 'processor',
     accent: 'orange',
-    buildCost: { iron_ingot: 20, stone_brick: 16, circuit_board: 8 },
+    buildCost: { iron_ingot: 20, stone_brick: 16, circuit_board: 8, plasma_exciter: 6 },
     description: '双输出精炼核心：任一输出口满仓都会触发背压 BLOCKED 停产。',
   },
   {
@@ -387,6 +404,20 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     description: '合并两路同种货物并自动集装堆叠至已解锁层数（2~4 层），最高释放蓝带 3600/min 极限运力。',
   },
   {
+    id: 'traffic_monitor',
+    name: '流速监测器',
+    code: 'MON',
+    group: '03',
+    placeable: true,
+    destructible: true,
+    powerKw: 0,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'teal',
+    buildCost: { iron_ingot: 6, gear: 4, magnetic_coil: 2, circuit_board: 4 },
+    description: '0 kW 无损直通监测传送带流速（透传集装层数与增产喷涂，免分拣器），支持设定低于/高于/堵塞告警阈值。',
+  },
+  {
     id: 'belt_junction',
     name: '顺路并带接头',
     code: 'JNC',
@@ -472,6 +503,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
       titanium_ingot: 40,
       processor: 20,
       super_magnetic_ring: 12,
+      plasma_exciter: 12,
     },
     description: '3 槽位行星内无人机物流枢纽（每槽上限 5000，4 进 4 出，最多装填 50 架物流运输机，待机 -500 kW / 满飞 -4.0 MW）。',
   },
@@ -491,6 +523,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
       titanium_alloy: 40,
       processor: 40,
       super_magnetic_ring: 24,
+      plasma_exciter: 20,
     },
     description: '5 槽位跨星系物流枢纽（每槽上限 10000，6 进 6 出，最多装填 50 架运输机 + 10 艘星际运输船，待机 -1.0 MW / 满飞 -10.0 MW）。',
   },
@@ -523,6 +556,25 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     accent: 'orange',
     buildCost: { copper_ingot: 12, circuit_board: 8, stone_brick: 8 },
     description: '免燃料光伏发电节点，单台基准 +360 kW（乘以所在星球光照系数），支持紧凑阵列并联。',
+  },
+  {
+    id: 'geothermal_power_plant',
+    name: '地热发电站',
+    code: 'GEO',
+    group: '04',
+    placeable: true,
+    destructible: true,
+    powerKw: 4800,
+    speedMultiplier: 1,
+    stackKind: 'generator',
+    accent: 'orange',
+    buildCost: {
+      steel: 20,
+      copper_ingot: 24,
+      plasma_exciter: 4,
+      super_magnetic_ring: 4,
+    },
+    description: '左口免带直连岩浆裂缝，免燃料持续输出 +4.80 MW × 地热丰度 清洁电力（支持紧凑阵列并联）。',
   },
   {
     id: 'thermal_power_plant',
@@ -606,8 +658,9 @@ export const BUILDINGS_LIST: BuildingDef[] = [
       frame_material: 40,
       strange_matter: 16,
       quantum_chip: 16,
+      annihilation_constraint_sphere: 8,
     },
-    description: '终极反物质湮灭电站：满载消耗反物质燃料棒 0.5/min，稳定爆发 +72.00 MW 巨量电力（支持紧凑阵列并联）。',
+    description: '终极反物质湮灭电站：满载消耗反物质燃料棒 0.5/min，稳定爆发 +72.00 MW 巨量电力（Mk.III 喷涂最高 +144.00 MW，按负载节流慢烧）。',
   },
   {
     id: 'matrix_lab',
@@ -653,8 +706,14 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     speedMultiplier: 1,
     stackKind: 'generator',
     accent: 'orange',
-    buildCost: { iron_ingot: 32, gear: 24, circuit_board: 16, magnetic_coil: 16 },
-    description: '消耗输入的太阳帆发射入恒星轨道，最高 10 枚/min/台，构建戴森云并供给戴森壳吸收（支持紧凑阵列并联）。',
+    buildCost: {
+      iron_ingot: 32,
+      gear: 24,
+      circuit_board: 16,
+      magnetic_coil: 16,
+      plasma_exciter: 6,
+    },
+    description: '消耗输入的太阳帆发射入所属恒星轨道，最高 10 枚/min/台，构建戴森云并供给戴森壳吸收（支持紧凑阵列并联）。',
   },
   {
     id: 'ray_receiver',
@@ -667,8 +726,14 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     speedMultiplier: 1,
     stackKind: 'generator',
     accent: 'purple',
-    buildCost: { iron_ingot: 32, copper_ingot: 24, circuit_board: 20, magnetic_coil: 20 },
-    description: '支持并网发电 (+15 MW/台) 与光子生成 (3 临界光子/m/台) 双模式；可选输入引力透镜催化倍增（支持紧凑阵列并联）。',
+    buildCost: {
+      iron_ingot: 32,
+      copper_ingot: 24,
+      circuit_board: 20,
+      magnetic_coil: 20,
+      plasma_exciter: 6,
+    },
+    description: '支持并网发电 (+15 MW/台) 与光子生成 (3 临界光子/m/台) 双模式；输入引力透镜催化 2.0×（Mk.III 喷涂最高 4.0×）。',
   },
   {
     id: 'vertical_launching_silo',
