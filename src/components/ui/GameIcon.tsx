@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { memo, useState } from 'react';
 import { cn } from '@/lib/cn';
 import type { SemanticTone } from '@/types';
+
+const knownFailedIconSrcs = new Set<string>();
 
 export interface GameIconProps {
   kind: 'item' | 'building' | 'planet';
@@ -32,7 +34,7 @@ function deriveFallbackCode(id: string, fallbackCode?: string): string {
   return id.slice(0, 3).toUpperCase();
 }
 
-export function GameIcon({
+export const GameIcon = memo(function GameIcon({
   kind,
   id,
   size = 20,
@@ -47,11 +49,10 @@ export function GameIcon({
       : kind === 'building'
         ? `/icons/buildings/${id}.png`
         : `/icons/planets/${id}.png`;
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    setFailed(false);
-  }, [src]);
+  const [failedSrc, setFailedSrc] = useState<string | null>(() =>
+    knownFailedIconSrcs.has(src) ? src : null,
+  );
+  const failed = failedSrc === src || knownFailedIconSrcs.has(src);
 
   const code = deriveFallbackCode(id, fallbackCode);
   const fontSize = size <= 16 ? 8 : size <= 22 ? 9 : 10;
@@ -76,11 +77,14 @@ export function GameIcon({
           width={size}
           height={size}
           draggable={false}
-          loading="lazy"
-          onError={() => setFailed(true)}
+          decoding="async"
+          onError={() => {
+            knownFailedIconSrcs.add(src);
+            setFailedSrc(src);
+          }}
           className="h-full w-full aspect-square object-contain shrink-0"
         />
       )}
     </span>
   );
-}
+});

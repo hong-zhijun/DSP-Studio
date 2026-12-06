@@ -6,11 +6,11 @@ import {
   useReactFlow,
   useStoreApi,
   useUpdateNodeInternals,
-  useViewport,
   type Connection,
   type ConnectionLineComponentProps,
   type Edge,
   type EdgeTypes,
+  type Node,
   type NodeTypes,
   type OnConnectEnd,
   type OnConnectStart,
@@ -28,17 +28,21 @@ import {
 import {
   BeltJunctionNode,
   CANVAS_GRID_SIZE,
+  CanvasLodContext,
   CanvasToolbar,
   EngineeringEdge,
   FactoryNode,
   ParticleFlowOverlay,
   TunnelPortalNode,
   canPlaceTunnelPairAt,
+  canvasRenderBridge,
   constrainSingleTunnelPortalDrag,
+  getNodeSpatialIndex,
   snapPointToBeltLane,
   snapPointToCanvasGrid,
   useCanvasInteractionStore,
   validateNodesPlacement,
+  type NodeDomLod,
 } from '@/canvas';
 import {
   BELT_EDGE_BORDER_RADIUS,
@@ -48,8 +52,8 @@ import {
   buildManualBeltPreviewPoints,
   computeUndergroundLegGeometry,
   findMagneticTargetPort,
+  getEdgeSpatialIndex,
   pickJunctionSideHandle,
-  projectPointOntoPolyline,
   resolveHandlePosition,
   resolveNodeHandlePositionFromGraph,
   validateSurfaceBeltRoute,
@@ -275,7 +279,8 @@ function EngineeringConnectionLine({
       };
     }
 
-    const srcNode = currGraph.nodes.find((n) => n.id === sourceNodeId);
+    const nodeById = getNodeSpatialIndex(currGraph.nodes).nodeById;
+    const srcNode = nodeById.get(sourceNodeId);
     const srcInternal = nodeLookup.get(sourceNodeId);
     const startHandle = srcInternal
       ? resolveHandlePosition(srcInternal, 'source', sourceHandleId)
@@ -294,7 +299,7 @@ function EngineeringConnectionLine({
     });
 
     if (mag) {
-      const tgtNode = currGraph.nodes.find((n) => n.id === mag.nodeId);
+      const tgtNode = nodeById.get(mag.nodeId);
       const isVeinCoupling = isVeinCouplingBuildingPair(
         srcNode?.data.buildingId,
         tgtNode?.data.buildingId,
@@ -471,33 +476,59 @@ function EngineeringConnectionLine({
 }
 
 function CadGridBackdrop() {
-  const showGrid = usePreferencesStore((s) => s.showGrid);
-  const { x, y, zoom } = useViewport();
-
-  if (!showGrid) {
-    return (
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-base"
-      />
-    );
-  }
-
-  const minor = Math.max(8, 20 * zoom);
-  const major = minor * 5;
-  const posX = `${x}px`;
-  const posY = `${y}px`;
-
   return (
     <div
       aria-hidden="true"
-      className="dsp-cad-grid pointer-events-none absolute inset-0"
-      style={{
-        backgroundSize: `${minor}px ${minor}px, ${minor}px ${minor}px, ${major}px ${major}px, ${major}px ${major}px`,
-        backgroundPosition: `${posX} ${posY}, ${posX} ${posY}, ${posX} ${posY}, ${posX} ${posY}`,
-      }}
+      className="pointer-events-none absolute inset-0 bg-base"
     />
   );
+}
+
+const COMPACT_LOD_ENTER_ZOOM = 0.44;
+const COMPACT_LOD_EXIT_ZOOM = 0.48;
+const MACRO_ENTER_ZOOM = 0.24;
+const MACRO_EXIT_ZOOM = 0.27;
+const MACRO_NODE_BUDGET_ENTER = 260;
+const MACRO_NODE_BUDGET_EXIT = 210;
+const MACRO_SELECTED_DOM_CAP = 48;
+
+interface ViewportTileState {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  nodeLod: NodeDomLod;
+  macroByZoom: boolean;
+}
+
+function computeInitialViewportTile(vp: {
+  x: number;
+  y: number;
+  zoom: number;
+}): ViewportTileState {
+  const z = Math.max(vp.zoom || 1, 0.06);
+  const pad = 360 / z;
+  const step = 180 / z;
+  return {
+    minX: Math.floor((-vp.x / z - pad) / step) * step,
+    minY: Math.floor((-vp.y / z - pad) / step) * step,
+    maxX: Math.ceil(((1600 - vp.x) / z + pad) / step) * step,
+    maxY: Math.ceil(((960 - vp.y) / z + pad) / step) * step,
+    nodeLod: z < COMPACT_LOD_ENTER_ZOOM ? 'compact' : 'full',
+    macroByZoom: z < MACRO_ENTER_ZOOM,
+  };
+}
+
+function ensureNodeTerrainLocked(
+  n: Node<FactoryNodeData>,
+): Node<FactoryNodeData> {
+  if (
+    isFixedTerrainBuilding(n.data.buildingId) &&
+    (n.draggable !== false || n.deletable !== false)
+  ) {
+    return { ...n, draggable: false, deletable: false };
+  }
+  return n;
 }
 
 function getNodePortSignature(data: FactoryNodeData): string {
@@ -808,7 +839,8 @@ function EdgeQuickPopover({
 }
 
 function CanvasStageInner() {
-  const { screenToFlowPosition, fitView, zoomIn, zoomOut } = useReactFlow();
+  const { screenToFlowPosition, fitView, fitBounds, zoomIn, zoomOut } =
+    useReactFlow();
   const rfStoreApi = useStoreApi();
   const updateNodeInternals = useUpdateNodeInternals();
   const confirm = useConfirm();
@@ -829,13 +861,48 @@ function CanvasStageInner() {
   const dragStartSnapshotRef = useRef<{
     boardId: string;
     snapshot: GraphHistorySnapshot;
+    posById: Map<string, { x: number; y: number }>;
   } | null>(null);
+  const dragAnchorNodeIdRef = useRef<string | null>(null);
+  const lastMacroGroupDeltaRef = useRef<{
+    dx: number;
+    dy: number;
+    dragging: boolean;
+  } | null>(null);
+  const lastBoxSelectRectRef = useRef<{
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const interactionIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const prevMacroActiveRef = useRef(false);
   const prevBoardIdRef = useRef<string | null>(null);
   const prevNodePortSigRef = useRef<Map<string, string>>(new Map());
 
   const resolvedTheme = usePreferencesStore((s) => s.resolvedTheme);
   const isManualBeltCursor = useCanvasInteractionStore(
     (s) => s.manualBeltMode || Boolean(s.manualBeltDraft),
+  );
+  const activeConnectSourceNodeId = useCanvasInteractionStore(
+    (s) => s.activeConnectSource?.nodeId ?? null,
+  );
+  const snappedTargetNodeId = useCanvasInteractionStore(
+    (s) =>
+      s.snappedPortTarget?.nodeId ??
+      s.manualBeltDraft?.snappedTarget?.nodeId ??
+      null,
+  );
+  const manualDraftSourceNodeId = useCanvasInteractionStore(
+    (s) => s.manualBeltDraft?.sourceNodeId ?? null,
+  );
+  const edgeWpPreviewId = useCanvasInteractionStore(
+    (s) => s.edgeWaypointPreview?.edgeId ?? null,
+  );
+  const conflictingEdgeIds = useCanvasInteractionStore(
+    (s) => s.conflictingEdgeIds,
   );
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
@@ -845,29 +912,343 @@ function CanvasStageInner() {
     s.boards.find((b) => b.id === s.activeBoardId),
   );
   const graph = useGraphStore((s) => s.graphs[s.activeBoardId]);
+  const graphRevision = useGraphStore((s) => s.revision);
+  const selectionRevision = useGraphStore((s) => s.selectionRevision);
+  const selectedNodeId = useGraphStore((s) => s.selectedNodeId);
+  const selectedEdgeId = useGraphStore((s) => s.selectedEdgeId);
   const onNodesChange = useGraphStore((s) => s.onNodesChange);
   const onEdgesChange = useGraphStore((s) => s.onEdgesChange);
   const setSelectedNodeId = useGraphStore((s) => s.setSelectedNodeId);
+  const selectNodeIds = useGraphStore((s) => s.selectNodeIds);
   const toggleNodeSelection = useGraphStore((s) => s.toggleNodeSelection);
   const setSelectedEdgeId = useGraphStore((s) => s.setSelectedEdgeId);
   const setActiveViewport = useGraphStore((s) => s.setActiveViewport);
 
-  const rawNodes = graph?.nodes ?? EMPTY_NODES;
-  const nodes = useMemo(
-    () =>
-      rawNodes.map((n) =>
-        isFixedTerrainBuilding(n.data.buildingId) &&
-        (n.draggable !== false || n.deletable !== false)
-          ? { ...n, draggable: false, deletable: false }
-          : n,
-      ),
-    [rawNodes],
+  const [viewSlice, setViewSlice] = useState<ViewportTileState>(() =>
+    computeInitialViewportTile(graph?.viewport ?? STARTER_DEFAULT_VIEWPORT),
   );
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [isHoveringBelt, setIsHoveringBelt] = useState(false);
+
+  const rawNodes = graph?.nodes ?? EMPTY_NODES;
   const edges = graph?.edges ?? EMPTY_EDGES;
+
+  const markInteractingStart = useCallback(() => {
+    if (interactionIdleTimerRef.current !== null) {
+      clearTimeout(interactionIdleTimerRef.current);
+      interactionIdleTimerRef.current = null;
+    }
+    canvasRenderBridge.interacting = true;
+  }, []);
+
+  const markInteractingEnd = useCallback(() => {
+    if (interactionIdleTimerRef.current !== null) {
+      clearTimeout(interactionIdleTimerRef.current);
+    }
+    interactionIdleTimerRef.current = setTimeout(() => {
+      interactionIdleTimerRef.current = null;
+      canvasRenderBridge.interacting = false;
+      useRuntimeStore.getState().flushPendingTelemetry?.();
+    }, 85);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (interactionIdleTimerRef.current !== null) {
+        clearTimeout(interactionIdleTimerRef.current);
+      }
+      canvasRenderBridge.interacting = false;
+    },
+    [],
+  );
+
+  // Subscribe to React Flow viewport transform with quantized world-tile & hysteresis LOD bands
+  // so smooth intra-tile panning and macro-zoom cause ZERO React state updates.
+  useEffect(() => {
+    const syncViewportSlice = () => {
+      const s = rfStoreApi.getState();
+      if (
+        s.userSelectionActive &&
+        s.userSelectionRect &&
+        s.userSelectionRect.width > 2 &&
+        s.userSelectionRect.height > 2
+      ) {
+        lastBoxSelectRectRef.current = {
+          x: s.userSelectionRect.x,
+          y: s.userSelectionRect.y,
+          width: s.userSelectionRect.width,
+          height: s.userSelectionRect.height,
+        };
+      }
+
+      const [tx, ty, rawZoom] = s.transform;
+      const z = Math.max(rawZoom || 1, 0.06);
+      const w = s.width || 1400;
+      const h = s.height || 900;
+
+      setViewSlice((prev) => {
+        const nextLod: NodeDomLod =
+          prev.nodeLod === 'compact'
+            ? z > COMPACT_LOD_EXIT_ZOOM
+              ? 'full'
+              : 'compact'
+            : z < COMPACT_LOD_ENTER_ZOOM
+              ? 'compact'
+              : 'full';
+        const nextMacroByZoom = prev.macroByZoom
+          ? z < MACRO_EXIT_ZOOM
+          : z < MACRO_ENTER_ZOOM;
+
+        // While inside macro-by-zoom band, Canvas 2D draws all non-promoted nodes across the viewport;
+        // skip tile quantization updates completely for 0-re-render 60Hz pan/zoom.
+        if (nextMacroByZoom && prev.macroByZoom && nextLod === prev.nodeLod) {
+          return prev;
+        }
+
+        const pad = 320 / z;
+        const step = 180 / z;
+        const qMinX = Math.floor((-tx / z - pad) / step) * step;
+        const qMinY = Math.floor((-ty / z - pad) / step) * step;
+        const qMaxX = Math.ceil(((w - tx) / z + pad) / step) * step;
+        const qMaxY = Math.ceil(((h - ty) / z + pad) / step) * step;
+
+        if (
+          qMinX === prev.minX &&
+          qMinY === prev.minY &&
+          qMaxX === prev.maxX &&
+          qMaxY === prev.maxY &&
+          nextLod === prev.nodeLod &&
+          nextMacroByZoom === prev.macroByZoom
+        ) {
+          return prev;
+        }
+        return {
+          minX: qMinX,
+          minY: qMinY,
+          maxX: qMaxX,
+          maxY: qMaxY,
+          nodeLod: nextLod,
+          macroByZoom: nextMacroByZoom,
+        };
+      });
+    };
+
+    syncViewportSlice();
+    return rfStoreApi.subscribe(syncViewportSlice);
+  }, [activeBoardId, rfStoreApi]);
+
+  const selectedNodeIds = useMemo(() => {
+    const curr = useGraphStore.getState().graphs[activeBoardId];
+    if (!curr || curr.nodes.length === 0) return [] as string[];
+    const ids: string[] = [];
+    for (let i = 0; i < curr.nodes.length; i++) {
+      if (curr.nodes[i].selected) ids.push(curr.nodes[i].id);
+    }
+    return ids;
+  }, [activeBoardId, graphRevision, selectionRevision]);
+
+  // Mount SVG <EngineeringEdge> ONLY for interactive edges (selected, waypoint-editing, or drag-conflicting).
+  // All other belts, tunnels, and vein links are rendered on the 60Hz Canvas 2D layer with O(1) spatial hit-testing.
+  const { domEdges, domEdgeIdSet } = useMemo(() => {
+    if (
+      edges.length === 0 ||
+      (!selectedEdgeId && !edgeWpPreviewId && conflictingEdgeIds.size === 0)
+    ) {
+      return {
+        domEdges: EMPTY_EDGES as Edge<EngineeringEdgeData>[],
+        domEdgeIdSet: new Set<string>(),
+      };
+    }
+
+    const out: Edge<EngineeringEdgeData>[] = [];
+    const idSet = new Set<string>();
+    for (let i = 0; i < edges.length; i++) {
+      const e = edges[i];
+      if (
+        e.selected ||
+        e.id === selectedEdgeId ||
+        e.id === edgeWpPreviewId ||
+        conflictingEdgeIds.has(e.id)
+      ) {
+        out.push(e);
+        idSet.add(e.id);
+      }
+    }
+    return {
+      domEdges: out.length > 0 ? out : (EMPTY_EDGES as Edge<EngineeringEdgeData>[]),
+      domEdgeIdSet: idSet,
+    };
+  }, [conflictingEdgeIds, edgeWpPreviewId, edges, selectedEdgeId]);
+
+  // Viewport spatial pre-culling + hybrid macro schematic virtualization for <ReactFlow nodes={domNodes}>
+  const { domNodes, domNodeIdSet, macroSchematicActive } = useMemo(() => {
+    if (rawNodes.length === 0) {
+      prevMacroActiveRef.current = false;
+      return {
+        domNodes: EMPTY_NODES as Node<FactoryNodeData>[],
+        domNodeIdSet: new Set<string>(),
+        macroSchematicActive: false,
+      };
+    }
+
+    // Small-board fast path when not in macro zoom: mount all nodes with zero virtualization overhead
+    if (rawNodes.length <= MACRO_NODE_BUDGET_EXIT && !viewSlice.macroByZoom) {
+      prevMacroActiveRef.current = false;
+      const idSet = new Set<string>();
+      let mutated = false;
+      const out = rawNodes.map((n) => {
+        idSet.add(n.id);
+        const locked = ensureNodeTerrainLocked(n);
+        if (locked !== n) mutated = true;
+        return locked;
+      });
+      return {
+        domNodes: mutated ? out : rawNodes,
+        domNodeIdSet: idSet,
+        macroSchematicActive: false,
+      };
+    }
+
+    const nodeSpatial = getNodeSpatialIndex(rawNodes);
+    const nodeById = nodeSpatial.nodeById;
+
+    const pinnedIds = new Set<string>();
+    if (selectedNodeId) pinnedIds.add(selectedNodeId);
+    if (hoveredNodeId) pinnedIds.add(hoveredNodeId);
+    if (activeConnectSourceNodeId) pinnedIds.add(activeConnectSourceNodeId);
+    if (snappedTargetNodeId) pinnedIds.add(snappedTargetNodeId);
+    if (manualDraftSourceNodeId) pinnedIds.add(manualDraftSourceNodeId);
+    if (dragAnchorNodeIdRef.current) pinnedIds.add(dragAnchorNodeIdRef.current);
+    if (selectedNodeIds.length <= MACRO_SELECTED_DOM_CAP) {
+      for (let i = 0; i < selectedNodeIds.length; i++) {
+        pinnedIds.add(selectedNodeIds[i]);
+      }
+    }
+    for (let i = 0; i < domEdges.length; i++) {
+      pinnedIds.add(domEdges[i].source);
+      pinnedIds.add(domEdges[i].target);
+    }
+
+    let isMacro = viewSlice.macroByZoom;
+    const viewportCandidates: Node<FactoryNodeData>[] = [];
+
+    if (!isMacro) {
+      const budget = prevMacroActiveRef.current
+        ? MACRO_NODE_BUDGET_EXIT
+        : MACRO_NODE_BUDGET_ENTER;
+      nodeSpatial.forEachInRect(
+        viewSlice.minX,
+        viewSlice.minY,
+        viewSlice.maxX,
+        viewSlice.maxY,
+        (entry) => {
+          viewportCandidates.push(entry.node);
+          if (viewportCandidates.length > budget) {
+            isMacro = true;
+            return true;
+          }
+          return false;
+        },
+      );
+    }
+
+    prevMacroActiveRef.current = isMacro;
+    const idSet = new Set<string>();
+    const out: Node<FactoryNodeData>[] = [];
+
+    if (!isMacro) {
+      for (let i = 0; i < viewportCandidates.length; i++) {
+        const n = viewportCandidates[i];
+        idSet.add(n.id);
+        out.push(ensureNodeTerrainLocked(n));
+      }
+    }
+
+    for (const pid of pinnedIds) {
+      if (idSet.has(pid)) continue;
+      const n = nodeById.get(pid);
+      if (n) {
+        idSet.add(pid);
+        out.push(ensureNodeTerrainLocked(n));
+      }
+    }
+
+    return {
+      domNodes: out,
+      domNodeIdSet: idSet,
+      macroSchematicActive: isMacro,
+    };
+  }, [
+    activeConnectSourceNodeId,
+    domEdges,
+    hoveredNodeId,
+    manualDraftSourceNodeId,
+    rawNodes,
+    selectedNodeId,
+    selectedNodeIds,
+    snappedTargetNodeId,
+    viewSlice,
+  ]);
+
+  // Synchronously publish bridge state so ParticleFlowOverlay sees exact DOM sets on the very next rAF
+  canvasRenderBridge.macroSchematicActive = macroSchematicActive;
+  canvasRenderBridge.mountedDomNodeIds = domNodeIdSet;
+  canvasRenderBridge.mountedDomEdgeIds = domEdgeIdSet;
+
+  useEffect(() => {
+    if (!macroSchematicActive && hoveredNodeId !== null) {
+      setHoveredNodeId(null);
+    }
+  }, [hoveredNodeId, macroSchematicActive]);
+
+  const fitBoardToView = useCallback(
+    (padding = 0.16, duration = 200) => {
+      const curr = useGraphStore.getState().graphs[activeBoardId];
+      const bounds = curr
+        ? getNodeSpatialIndex(curr.nodes).getBoardBounds()
+        : null;
+      if (bounds) {
+        void fitBounds(bounds, { padding, duration });
+      } else {
+        void fitView({ padding, duration });
+      }
+    },
+    [activeBoardId, fitBounds, fitView],
+  );
+
+  const openEdgeQuickPopover = useCallback(
+    (edgeId: string, clientX: number, clientY: number) => {
+      setSelectedEdgeId(edgeId);
+      const rect = stageContainerRef.current?.getBoundingClientRect();
+      if (rect) {
+        const relX = Math.max(
+          24,
+          Math.min(rect.width - 24, clientX - rect.left),
+        );
+        const relY = Math.max(
+          24,
+          Math.min(rect.height - 24, clientY - rect.top),
+        );
+        setEdgePopover({ edgeId, x: relX, y: relY });
+      }
+    },
+    [setSelectedEdgeId],
+  );
 
   // Reset in-flight drag snapshot, drag conflicts, manual belt draft & edge popover when switching boards
   useEffect(() => {
     dragStartSnapshotRef.current = null;
+    dragAnchorNodeIdRef.current = null;
+    lastMacroGroupDeltaRef.current = null;
+    lastBoxSelectRectRef.current = null;
+    setHoveredNodeId(null);
+    setIsHoveringBelt(false);
+    setViewSlice(
+      computeInitialViewportTile(
+        useGraphStore.getState().graphs[activeBoardId]?.viewport ??
+          STARTER_DEFAULT_VIEWPORT,
+      ),
+    );
     useCanvasInteractionStore.getState().clearDragConflicts();
     useCanvasInteractionStore.getState().clearManualBeltDraft();
     setEdgePopover(null);
@@ -875,17 +1256,24 @@ function CanvasStageInner() {
 
   const activePopoverEdge = useMemo(
     () =>
-      edgePopover
-        ? edges.find((e) => e.id === edgePopover.edgeId) ?? null
+      edgePopover && graph
+        ? getEdgeSpatialIndex(graph.nodes, graph.edges).entryById.get(
+            edgePopover.edgeId,
+          )?.edge ??
+          edges.find((e) => e.id === edgePopover.edgeId) ??
+          null
         : null,
-    [edgePopover, edges],
+    [edgePopover, edges, graph],
   );
 
-  // Keep React Flow handleBounds fresh across rotation, batch upgrade, recipe change, and Undo/Redo,
-  // including nodes currently unmounted outside the viewport under onlyRenderVisibleElements.
+  // Keep React Flow handleBounds fresh across rotation, batch upgrade, recipe change, and Undo/Redo
+  // (gated by graphRevision so dragging nodes never triggers O(N) signature scans).
   useEffect(() => {
+    const currNodes =
+      useGraphStore.getState().graphs[activeBoardId]?.nodes ?? EMPTY_NODES;
     const nextMap = new Map<string, string>();
-    for (const n of nodes) {
+    for (let i = 0; i < currNodes.length; i++) {
+      const n = currNodes[i];
       nextMap.set(n.id, getNodePortSignature(n.data));
     }
 
@@ -895,36 +1283,27 @@ function CanvasStageInner() {
       return;
     }
 
-    const changedIds: string[] = [];
+    const changedMountedIds: string[] = [];
+    const rfState = rfStoreApi.getState();
     for (const [id, sig] of nextMap.entries()) {
       const prevSig = prevNodePortSigRef.current.get(id);
       if (prevSig !== undefined && prevSig !== sig) {
-        changedIds.push(id);
+        if (canvasRenderBridge.mountedDomNodeIds.has(id)) {
+          changedMountedIds.push(id);
+        } else {
+          const internal = rfState.nodeLookup.get(id);
+          if (internal?.internals?.handleBounds) {
+            internal.internals.handleBounds = undefined;
+          }
+        }
       }
     }
     prevNodePortSigRef.current = nextMap;
 
-    if (changedIds.length === 0) return;
-
-    const rfState = rfStoreApi.getState();
-    const domNode = rfState.domNode;
-    for (const nodeId of changedIds) {
-      const escapedId =
-        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-          ? CSS.escape(nodeId)
-          : nodeId.replace(/"/g, '\\"');
-      const isMounted = Boolean(
-        domNode?.querySelector(`.react-flow__node[data-id="${escapedId}"]`),
-      );
-      if (!isMounted) {
-        const internal = rfState.nodeLookup.get(nodeId);
-        if (internal?.internals?.handleBounds) {
-          internal.internals.handleBounds = undefined;
-        }
-      }
+    if (changedMountedIds.length > 0) {
+      updateNodeInternals(changedMountedIds);
     }
-    updateNodeInternals(changedIds);
-  }, [activeBoardId, nodes, rfStoreApi, updateNodeInternals]);
+  }, [activeBoardId, graphRevision, rfStoreApi, updateNodeInternals]);
 
   const handleConnect = useCallback(
     (connection: Connection) => {
@@ -1003,88 +1382,53 @@ function CanvasStageInner() {
           }
         }
 
-        // 2. Fall back to Vanilla DSP direct belt T-merge when dropped onto an existing surface belt
+        // 2. Fall back to Vanilla DSP direct belt T-merge when dropped onto an existing surface belt (O(1) spatial query)
+        if (!currGraph) return;
         const zoom = rfState.transform[2] || 1;
         const hitRadius = Math.max(24, 28 / Math.max(0.4, zoom));
 
         const fromInternal = nodeLookup.get(fromNode.id);
+        const srcGraphNode = getNodeSpatialIndex(currGraph.nodes).nodeById.get(
+          fromNode.id,
+        );
         const branchSourcePos = fromInternal
           ? resolveHandlePosition(fromInternal, 'source', fromHandle.id)
-          : { x: fromNode.position.x, y: fromNode.position.y };
+          : srcGraphNode
+            ? resolveNodeHandlePositionFromGraph(
+                srcGraphNode,
+                'source',
+                fromHandle.id,
+              )
+            : { x: fromNode.position.x, y: fromNode.position.y };
 
-        let bestMatch: {
-          edgeId: string;
-          distance: number;
-          point: { x: number; y: number };
-          splitRatio: number;
-          rotation: 0 | 90 | 180 | 270;
-        } | null = null;
+        const hit = getEdgeSpatialIndex(
+          currGraph.nodes,
+          currGraph.edges,
+        ).hitTestPoint(
+          dropFlow,
+          hitRadius,
+          (entry) =>
+            !entry.isUnderground &&
+            !entry.isVeinCoupling &&
+            entry.edge.source !== fromNode.id &&
+            entry.edge.target !== fromNode.id,
+        );
 
-        for (const edge of rfState.edges) {
-          if (edge.source === fromNode.id || edge.target === fromNode.id) continue;
-          const edgeData = edge.data as
-            | { isVeinCoupling?: boolean; isUnderground?: boolean }
-            | undefined;
-
-          const srcInt = nodeLookup.get(edge.source);
-          const tgtInt = nodeLookup.get(edge.target);
-          if (!srcInt || !tgtInt) continue;
-
-          const srcData = srcInt.data as FactoryNodeData | undefined;
-          const tgtData = tgtInt.data as FactoryNodeData | undefined;
-          const isVeinCoupling =
-            edgeData?.isVeinCoupling === true ||
-            isVeinCouplingBuildingPair(srcData?.buildingId, tgtData?.buildingId);
-          const isUnderground =
-            edgeData?.isUnderground === true ||
-            (edge.sourceHandle === 'ug-out' && edge.targetHandle === 'ug-in');
-          if (isVeinCoupling || isUnderground) continue;
-
-          const start = resolveHandlePosition(srcInt, 'source', edge.sourceHandle);
-          const end = resolveHandlePosition(tgtInt, 'target', edge.targetHandle);
-          const edgeWaypoints = (edge.data as EngineeringEdgeData | undefined)
-            ?.waypoints;
-          const geom = buildBeltEdgeGeometry(start, end, edgeWaypoints);
-
-          if (
-            dropFlow.x < geom.minX - hitRadius ||
-            dropFlow.x > geom.maxX + hitRadius ||
-            dropFlow.y < geom.minY - hitRadius ||
-            dropFlow.y > geom.maxY + hitRadius
-          ) {
-            continue;
-          }
-
-          const proj = projectPointOntoPolyline(geom, dropFlow);
-          if (
-            proj.distance <= hitRadius &&
-            (!bestMatch || proj.distance < bestMatch.distance)
-          ) {
-            bestMatch = {
-              edgeId: edge.id,
-              distance: proj.distance,
-              point: proj.point,
-              splitRatio: proj.splitRatio,
-              rotation: proj.rotation,
-            };
-          }
-        }
-
-        if (!bestMatch) return;
+        if (!hit) return;
 
         const sideHandleId = pickJunctionSideHandle(
-          bestMatch.rotation,
-          bestMatch.point,
+          hit.projection.rotation,
+          hit.projection.point,
           branchSourcePos,
         );
 
         tryMergeBeltOntoEdge({
           sourceNodeId: fromNode.id,
           sourceHandle: fromHandle.id,
-          targetEdgeId: bestMatch.edgeId,
-          dropPoint: bestMatch.point,
-          splitRatio: bestMatch.splitRatio,
-          junctionRotation: bestMatch.rotation,
+          targetEdgeId: hit.entry.edge.id,
+          dropPoint: hit.projection.point,
+          splitRatio: hit.projection.splitRatio,
+          junctionRotation: hit.projection.rotation,
           sideHandleId,
         });
       } finally {
@@ -1148,7 +1492,8 @@ function CanvasStageInner() {
       const graphState = useGraphStore.getState();
       const currGraph = graphState.graphs[graphState.activeBoardId];
       if (!currGraph) return;
-      const srcNode = currGraph.nodes.find((n) => n.id === draft.sourceNodeId);
+      const nodeById = getNodeSpatialIndex(currGraph.nodes).nodeById;
+      const srcNode = nodeById.get(draft.sourceNodeId);
       if (!srcNode) {
         interaction.clearManualBeltDraft();
         return;
@@ -1235,7 +1580,7 @@ function CanvasStageInner() {
       });
 
       if (mag) {
-        const tgtNode = currGraph.nodes.find((n) => n.id === mag.nodeId);
+        const tgtNode = nodeById.get(mag.nodeId);
         const isVeinCoupling = isVeinCouplingBuildingPair(
           srcNode.data.buildingId,
           tgtNode?.data.buildingId,
@@ -1330,18 +1675,45 @@ function CanvasStageInner() {
     [],
   );
 
-  const handleDragLayoutStart = useCallback(() => {
-    multiSelectPointerRef.current = false;
-    useCanvasInteractionStore.getState().clearDragConflicts();
-    if (isVisitor) return;
-    const state = useGraphStore.getState();
-    const snapshot = state.captureLayoutSnapshot();
-    dragStartSnapshotRef.current = snapshot
-      ? { boardId: state.activeBoardId, snapshot }
-      : null;
-  }, [isVisitor]);
+  const handleDragLayoutStart = useCallback(
+    (
+      _event?: unknown,
+      draggedTarget?: Node<FactoryNodeData> | Node<FactoryNodeData>[],
+    ) => {
+      markInteractingStart();
+      multiSelectPointerRef.current = false;
+      lastMacroGroupDeltaRef.current = null;
+      useCanvasInteractionStore.getState().clearDragConflicts();
+      if (isVisitor) return;
+      const singleNode = Array.isArray(draggedTarget)
+        ? undefined
+        : draggedTarget;
+      const anchorNode = Array.isArray(draggedTarget)
+        ? draggedTarget[0]
+        : draggedTarget;
+      if (anchorNode) {
+        dragAnchorNodeIdRef.current = anchorNode.id;
+      }
+      if (singleNode && !singleNode.selected) {
+        useGraphStore.getState().setSelectedNodeId(singleNode.id);
+      }
+      const state = useGraphStore.getState();
+      const snapshot = state.captureLayoutSnapshot();
+      dragStartSnapshotRef.current = snapshot
+        ? {
+            boardId: state.activeBoardId,
+            snapshot,
+            posById: new Map(snapshot.nodes.map((n) => [n.id, n.position])),
+          }
+        : null;
+    },
+    [isVisitor, markInteractingStart],
+  );
 
   const handleDragLayoutStop = useCallback(() => {
+    markInteractingEnd();
+    dragAnchorNodeIdRef.current = null;
+    lastMacroGroupDeltaRef.current = null;
     useCanvasInteractionStore.getState().clearDragConflicts();
     const prevEntry = dragStartSnapshotRef.current;
     dragStartSnapshotRef.current = null;
@@ -1352,11 +1724,10 @@ function CanvasStageInner() {
     const currGraph = state.graphs[state.activeBoardId];
     if (!currGraph) return;
 
-    const prevById = new Map(
-      prevEntry.snapshot.nodes.map((n) => [n.id, n.position]),
-    );
+    const prevById = prevEntry.posById;
     const movedIds: string[] = [];
-    for (const n of currGraph.nodes) {
+    for (let i = 0; i < currGraph.nodes.length; i++) {
+      const n = currGraph.nodes[i];
       const prev = prevById.get(n.id);
       if (!prev) continue;
       if (Math.hypot(n.position.x - prev.x, n.position.y - prev.y) >= 1) {
@@ -1381,7 +1752,7 @@ function CanvasStageInner() {
     }
 
     state.pushLayoutSnapshot(prevEntry.snapshot);
-  }, [isVisitor]);
+  }, [isVisitor, markInteractingEnd]);
 
   // Keyboard shortcuts:
   // - Ctrl/Cmd+Z: undo canvas layout move/rotate
@@ -1463,7 +1834,7 @@ function CanvasStageInner() {
       // Viewport camera shortcuts (available in both edit and visitor modes)
       if (event.key === 'f' || event.key === 'F') {
         event.preventDefault();
-        void fitView({ padding: 0.18, duration: 220 });
+        fitBoardToView(0.18, 220);
         return;
       }
       if (event.key === '+' || event.key === '=') {
@@ -1794,7 +2165,14 @@ function CanvasStageInner() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [confirm, evaluateManualDraftAtCursor, fitView, isVisitor, zoomIn, zoomOut]);
+  }, [
+    confirm,
+    evaluateManualDraftAtCursor,
+    fitBoardToView,
+    isVisitor,
+    zoomIn,
+    zoomOut,
+  ]);
 
   const canvasContextItems = useMemo<AppMenuEntry[]>(() => {
     if (isVisitor) {
@@ -1805,7 +2183,7 @@ function CanvasStageInner() {
           label: '自适应居中视口',
           icon: <Maximize2 className="h-3.5 w-3.5" />,
           shortcut: 'F',
-          onSelect: () => void fitView({ padding: 0.16, duration: 200 }),
+          onSelect: () => fitBoardToView(0.16, 200),
         },
       ];
     }
@@ -1841,13 +2219,13 @@ function CanvasStageInner() {
         label: '自适应居中视口',
         icon: <Maximize2 className="h-3.5 w-3.5" />,
         shortcut: 'F',
-        onSelect: () => void fitView({ padding: 0.16, duration: 200 }),
+        onSelect: () => fitBoardToView(0.16, 200),
       },
     ];
   }, [
     activeBoard?.planetKind,
     activeBoardId,
-    fitView,
+    fitBoardToView,
     isVisitor,
     screenToFlowPosition,
     unlockedTechIds,
@@ -1862,17 +2240,96 @@ function CanvasStageInner() {
         onDrop={handleDrop}
         onContextMenuCapture={handleContextMenuCapture}
         onPointerMove={(e) => {
-          if (isVisitor) return;
-          const draft = useCanvasInteractionStore.getState().manualBeltDraft;
-          if (!draft) return;
-          const flowPos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
-          evaluateManualDraftAtCursor(snapPointToBeltLane(flowPos), flowPos);
+          const interaction = useCanvasInteractionStore.getState();
+          const draft = interaction.manualBeltDraft;
+          if (!isVisitor && draft) {
+            const flowPos = screenToFlowPosition({
+              x: e.clientX,
+              y: e.clientY,
+            });
+            evaluateManualDraftAtCursor(snapPointToBeltLane(flowPos), flowPos);
+            return;
+          }
+
+          // Skip hover hit-testing while actively panning/dragging/selecting
+          if (e.buttons !== 0 || canvasRenderBridge.interacting) return;
+
+          const currGraph = useGraphStore.getState().graphs[activeBoardId];
+          if (!currGraph) return;
+
+          const targetEl = e.target instanceof Element ? e.target : null;
+          const overDomNode =
+            targetEl?.closest('.react-flow__node, .react-flow__edge, .react-flow__panel') !==
+            null;
+
+          // Instant hover promotion in Macro Schematic mode so clicking, dragging, handles & context menu work natively
+          if (canvasRenderBridge.macroSchematicActive) {
+            const flowPos = screenToFlowPosition({
+              x: e.clientX,
+              y: e.clientY,
+            });
+            const hitNode = getNodeSpatialIndex(currGraph.nodes).hitTestPoint(
+              flowPos.x,
+              flowPos.y,
+              14,
+            );
+            const nextHoverId = hitNode?.node.id ?? null;
+            setHoveredNodeId((prev) =>
+              prev === nextHoverId ? prev : nextHoverId,
+            );
+            if (hitNode) {
+              if (isHoveringBelt) setIsHoveringBelt(false);
+              return;
+            }
+          }
+
+          if (overDomNode) {
+            if (isHoveringBelt) setIsHoveringBelt(false);
+            return;
+          }
+
+          if (currGraph.edges.length > 0) {
+            const flowPos = screenToFlowPosition({
+              x: e.clientX,
+              y: e.clientY,
+            });
+            const z = rfStoreApi.getState().transform[2] || 1;
+            const hitEdge = getEdgeSpatialIndex(
+              currGraph.nodes,
+              currGraph.edges,
+            ).hitTestPoint(flowPos, Math.max(10, 10 / Math.max(0.25, z)));
+            const nextBelt = hitEdge !== null;
+            if (nextBelt !== isHoveringBelt) {
+              setIsHoveringBelt(nextBelt);
+            }
+          } else if (isHoveringBelt) {
+            setIsHoveringBelt(false);
+          }
         }}
         onPointerDownCapture={(e) => {
           const targetEl = e.target instanceof Element ? e.target : null;
           const onNode = targetEl?.closest('.react-flow__node') !== null;
           multiSelectPointerRef.current =
             onNode && (e.shiftKey || e.metaKey || e.ctrlKey);
+
+          // Touch / instant click promotion for macro schematic nodes before DOM hover occurred
+          if (!onNode && canvasRenderBridge.macroSchematicActive) {
+            const currGraph = useGraphStore.getState().graphs[activeBoardId];
+            if (currGraph) {
+              const flowPos = screenToFlowPosition({
+                x: e.clientX,
+                y: e.clientY,
+              });
+              const hitNode = getNodeSpatialIndex(currGraph.nodes).hitTestPoint(
+                flowPos.x,
+                flowPos.y,
+                6,
+              );
+              if (hitNode) {
+                setHoveredNodeId(hitNode.node.id);
+              }
+            }
+          }
 
           if (isVisitor || e.button !== 0 || !targetEl) return;
 
@@ -1973,7 +2430,9 @@ function CanvasStageInner() {
             const handleId = handleEl.getAttribute('data-handleid') ?? 'out-0';
             if (nodeId && handleId !== 'ug-out') {
               const currGraph = useGraphStore.getState().graphs[activeBoardId];
-              const srcNode = currGraph?.nodes.find((n) => n.id === nodeId);
+              const srcNode = currGraph
+                ? getNodeSpatialIndex(currGraph.nodes).nodeById.get(nodeId)
+                : undefined;
               if (
                 srcNode &&
                 srcNode.data.buildingId !== 'ore_vein' &&
@@ -2021,180 +2480,548 @@ function CanvasStageInner() {
         }}
         className={cn(
           'relative flex-1 overflow-hidden bg-base',
-          isManualBeltCursor && 'cursor-crosshair',
+          isManualBeltCursor
+            ? 'cursor-crosshair'
+            : isHoveringBelt && 'cursor-pointer',
         )}
       >
         <CadGridBackdrop />
         <DragConflictBanner />
 
-        <ReactFlow
-          key={activeBoardId}
-          nodes={nodes}
-          edges={edges}
-          nodeTypes={NODE_TYPES}
-          edgeTypes={EDGE_TYPES}
-          onNodesChange={
-            isVisitor
-              ? (changes) => {
-                  // Allow selection in visitor mode, ignore position/remove mutations
-                  const selectOnly = changes.filter((c) => c.type === 'select');
-                  if (selectOnly.length > 0) onNodesChange(selectOnly);
-                }
-              : (changes) => {
-                  // When Shift/Ctrl/Meta is held during click, do not let React Flow wipe existing multi-selection
+        <CanvasLodContext.Provider value={viewSlice.nodeLod}>
+          <ReactFlow
+            key={activeBoardId}
+            nodes={domNodes}
+            edges={domEdges}
+            nodeTypes={NODE_TYPES}
+            edgeTypes={EDGE_TYPES}
+            onNodesChange={
+              isVisitor
+                ? (changes) => {
+                    // Allow selection in visitor mode, ignore position/remove mutations
+                    const selectOnly = changes.filter((c) => c.type === 'select');
+                    if (selectOnly.length > 0) onNodesChange(selectOnly);
+                  }
+                : (changes) => {
+                    // When Shift/Ctrl/Meta is held during click, do not let React Flow wipe existing multi-selection
+                    if (
+                      multiSelectPointerRef.current &&
+                      changes.every((c) => c.type === 'select')
+                    ) {
+                      return;
+                    }
+                    const removeChanges = changes.filter(
+                      (c) => c.type === 'remove',
+                    );
+                    const rawOtherChanges = changes.filter(
+                      (c) => c.type !== 'remove',
+                    );
+
+                    // Enforce 20px CAD grid snapping + coaxial single-portal tunnel drag lock
+                    const currGraph =
+                      useGraphStore.getState().graphs[activeBoardId];
+                    const nodeById = currGraph
+                      ? getNodeSpatialIndex(currGraph.nodes).nodeById
+                      : null;
+
+                    const movingPosIds = new Set<string>();
+                    for (let i = 0; i < rawOtherChanges.length; i++) {
+                      const c = rawOtherChanges[i];
+                      if (c.type === 'position' && c.position !== undefined) {
+                        movingPosIds.add(c.id);
+                      }
+                    }
+
+                    // Macro Giant Multi-Selection Rigid Group Drag (>48 selected nodes where non-anchor nodes are Canvas-virtualized)
+                    if (
+                      selectedNodeIds.length > MACRO_SELECTED_DOM_CAP &&
+                      movingPosIds.size > 0 &&
+                      dragStartSnapshotRef.current?.boardId === activeBoardId
+                    ) {
+                      const posChange = rawOtherChanges.find(
+                        (
+                          c,
+                        ): c is Extract<
+                          (typeof rawOtherChanges)[number],
+                          { type: 'position' }
+                        > =>
+                          c.type === 'position' &&
+                          Boolean(nodeById?.get(c.id)?.selected),
+                      );
+                      if (posChange) {
+                        const startMap = dragStartSnapshotRef.current.posById;
+                        const anchorStart = startMap.get(posChange.id);
+                        const anchorNow = posChange.position
+                          ? snapPointToCanvasGrid(posChange.position)
+                          : (nodeById?.get(posChange.id)?.position ?? anchorStart);
+                        if (anchorStart && anchorNow) {
+                          const dx = anchorNow.x - anchorStart.x;
+                          const dy = anchorNow.y - anchorStart.y;
+                          const isDragging = Boolean(posChange.dragging);
+                          const prevDelta = lastMacroGroupDeltaRef.current;
+                          if (
+                            !prevDelta ||
+                            prevDelta.dx !== dx ||
+                            prevDelta.dy !== dy ||
+                            prevDelta.dragging !== isDragging
+                          ) {
+                            lastMacroGroupDeltaRef.current = {
+                              dx,
+                              dy,
+                              dragging: isDragging,
+                            };
+                            const positionsById = new Map<
+                              string,
+                              { x: number; y: number }
+                            >();
+                            for (let i = 0; i < selectedNodeIds.length; i++) {
+                              const sid = selectedNodeIds[i];
+                              const sPos = startMap.get(sid);
+                              if (!sPos) continue;
+                              positionsById.set(
+                                sid,
+                                snapPointToCanvasGrid({
+                                  x: sPos.x + dx,
+                                  y: sPos.y + dy,
+                                }),
+                              );
+                            }
+                            useGraphStore
+                              .getState()
+                              .translateNodesToPositions(
+                                positionsById,
+                                isDragging,
+                              );
+                            if (isDragging) {
+                              const updatedGraph =
+                                useGraphStore.getState().graphs[activeBoardId];
+                              if (updatedGraph) {
+                                const check = validateNodesPlacement({
+                                  allNodes: updatedGraph.nodes,
+                                  allEdges: updatedGraph.edges,
+                                  activeNodeIds: new Set(selectedNodeIds),
+                                });
+                                if (!check.ok) {
+                                  useCanvasInteractionStore
+                                    .getState()
+                                    .setDragConflicts(
+                                      check.collidingNodeIds,
+                                      check.crossingTunnelEdgeIds,
+                                      check.reason ?? null,
+                                    );
+                                } else {
+                                  useCanvasInteractionStore
+                                    .getState()
+                                    .clearDragConflicts();
+                                }
+                              }
+                            }
+                          }
+                        }
+                        if (removeChanges.length > 0) {
+                          demolishNodesWithRefund(
+                            removeChanges.map((rem) => rem.id),
+                          );
+                        }
+                        return;
+                      }
+                    }
+
+                    // Deduplicate sub-grid mousemove position updates that snap to the exact same 20px cell
+                    const otherChanges: typeof rawOtherChanges = [];
+                    for (let i = 0; i < rawOtherChanges.length; i++) {
+                      const c = rawOtherChanges[i];
+                      if (c.type !== 'position') {
+                        if (c.type === 'select') {
+                          const targetNode = nodeById?.get(c.id);
+                          if (
+                            targetNode &&
+                            Boolean(targetNode.selected) === c.selected
+                          ) {
+                            continue;
+                          }
+                        }
+                        otherChanges.push(c);
+                        continue;
+                      }
+
+                      const targetNode = nodeById?.get(c.id);
+                      if (!c.position) {
+                        if (
+                          targetNode &&
+                          Boolean(targetNode.dragging) === Boolean(c.dragging)
+                        ) {
+                          continue;
+                        }
+                        otherChanges.push(c);
+                        continue;
+                      }
+
+                      let snappedPos = snapPointToCanvasGrid(c.position);
+                      if (
+                        targetNode?.data.buildingId === 'underground_tunnel' &&
+                        targetNode.data.tunnelPairId &&
+                        !movingPosIds.has(targetNode.data.tunnelPairId)
+                      ) {
+                        const partner = nodeById?.get(
+                          targetNode.data.tunnelPairId,
+                        );
+                        if (partner) {
+                          snappedPos = constrainSingleTunnelPortalDrag({
+                            rawPos: c.position,
+                            role:
+                              targetNode.data.tunnelRole === 'exit'
+                                ? 'exit'
+                                : 'entry',
+                            partnerPos: partner.position,
+                            rotation: targetNode.data.rotation,
+                          });
+                        }
+                      }
+
+                      if (
+                        targetNode &&
+                        targetNode.position.x === snappedPos.x &&
+                        targetNode.position.y === snappedPos.y &&
+                        Boolean(targetNode.dragging) === Boolean(c.dragging)
+                      ) {
+                        continue;
+                      }
+                      otherChanges.push({ ...c, position: snappedPos });
+                    }
+
+                    if (otherChanges.length > 0) {
+                      onNodesChange(otherChanges);
+                    }
+
+                    // Live drag collision & tunnel-crossing feedback (runs ONLY when grid cell actually changed)
+                    const activeDraggingIds: string[] = [];
+                    for (let i = 0; i < otherChanges.length; i++) {
+                      const c = otherChanges[i];
+                      if (c.type === 'position' && c.dragging) {
+                        activeDraggingIds.push(c.id);
+                      }
+                    }
+                    if (activeDraggingIds.length > 0) {
+                      const updatedGraph =
+                        useGraphStore.getState().graphs[activeBoardId];
+                      if (updatedGraph) {
+                        const check = validateNodesPlacement({
+                          allNodes: updatedGraph.nodes,
+                          allEdges: updatedGraph.edges,
+                          activeNodeIds: new Set(activeDraggingIds),
+                        });
+                        if (!check.ok) {
+                          useCanvasInteractionStore
+                            .getState()
+                            .setDragConflicts(
+                              check.collidingNodeIds,
+                              check.crossingTunnelEdgeIds,
+                              check.reason ?? null,
+                            );
+                        } else {
+                          useCanvasInteractionStore
+                            .getState()
+                            .clearDragConflicts();
+                        }
+                      }
+                    }
+
+                    if (removeChanges.length > 0) {
+                      demolishNodesWithRefund(removeChanges.map((rem) => rem.id));
+                    }
+                  }
+            }
+            onEdgesChange={
+              isVisitor
+                ? (changes) => {
+                    const selectOnly = changes.filter((c) => c.type === 'select');
+                    if (selectOnly.length > 0) onEdgesChange(selectOnly);
+                  }
+                : (changes) => {
+                    const removeChanges = changes.filter(
+                      (c) => c.type === 'remove',
+                    );
+                    const otherChanges = changes.filter(
+                      (c) => c.type !== 'remove',
+                    );
+                    if (otherChanges.length > 0) {
+                      onEdgesChange(otherChanges);
+                    }
+                    if (removeChanges.length > 0) {
+                      demolishEdgesWithRefund(removeChanges.map((rem) => rem.id));
+                    }
+                  }
+            }
+            onNodeDragStart={isVisitor ? undefined : handleDragLayoutStart}
+            onNodeDragStop={isVisitor ? undefined : handleDragLayoutStop}
+            onSelectionStart={() => {
+              multiSelectPointerRef.current = false;
+              lastBoxSelectRectRef.current = null;
+            }}
+            onSelectionEnd={() => {
+              const box = lastBoxSelectRectRef.current;
+              lastBoxSelectRectRef.current = null;
+              if (!box || !canvasRenderBridge.macroSchematicActive) return;
+              const currGraph = useGraphStore.getState().graphs[activeBoardId];
+              if (!currGraph || currGraph.nodes.length === 0) return;
+              const [tx, ty, rawZ] = rfStoreApi.getState().transform;
+              const z = Math.max(rawZ || 1, 0.06);
+              const minX = (box.x - tx) / z;
+              const minY = (box.y - ty) / z;
+              const maxX = (box.x + box.width - tx) / z;
+              const maxY = (box.y + box.height - ty) / z;
+              const matchedIds: string[] = [];
+              getNodeSpatialIndex(currGraph.nodes).forEachInRect(
+                minX,
+                minY,
+                maxX,
+                maxY,
+                (entry) => {
+                  const b = entry.bounds;
                   if (
-                    multiSelectPointerRef.current &&
-                    changes.every((c) => c.type === 'select')
+                    b.x >= minX &&
+                    b.x + b.width <= maxX &&
+                    b.y >= minY &&
+                    b.y + b.height <= maxY
                   ) {
+                    matchedIds.push(entry.node.id);
+                  }
+                },
+              );
+              selectNodeIds(matchedIds);
+            }}
+            onSelectionDragStart={isVisitor ? undefined : handleDragLayoutStart}
+            onSelectionDragStop={isVisitor ? undefined : handleDragLayoutStop}
+            onConnect={handleConnect}
+            onConnectStart={handleConnectStart}
+            onConnectEnd={handleConnectEnd}
+            connectionRadius={MAGNETIC_PORT_SNAP_RADIUS_PX}
+            connectionLineComponent={EngineeringConnectionLine}
+            onPaneClick={(event) => {
+              const interaction = useCanvasInteractionStore.getState();
+              if (!isVisitor && interaction.manualBeltDraft) {
+                const draft = interaction.manualBeltDraft;
+                const rawClickPos = screenToFlowPosition({
+                  x: event.clientX,
+                  y: event.clientY,
+                });
+                const snapped = snapPointToBeltLane(rawClickPos);
+
+                // Underground layer: clicking clear ground places paired entry/exit portals and resumes ground laying from exit
+                if (draft.layer === 'underground') {
+                  const res = tryCommitUndergroundBeltLeg({
+                    sourceNodeId: draft.sourceNodeId,
+                    sourceHandle: draft.sourceHandle,
+                    committedWaypoints: draft.waypoints,
+                    cursorLanePos: snapped,
+                  });
+                  if (res.ok) {
+                    interaction.startManualBeltDraft(res.exitNodeId, 'out-0');
+                    evaluateManualDraftAtCursor(snapped, rawClickPos);
+                  }
+                  return;
+                }
+
+                // Ground layer magnetic lock safeguard (if click reached pane while snapped)
+                if (draft.snappedTarget) {
+                  if (draft.snappedTarget.valid && !draft.blocked) {
+                    const ok = tryConnectBelt(
+                      {
+                        source: draft.sourceNodeId,
+                        sourceHandle: draft.sourceHandle,
+                        target: draft.snappedTarget.nodeId,
+                        targetHandle: draft.snappedTarget.handleId,
+                      },
+                      { waypoints: draft.waypoints },
+                    );
+                    if (ok) {
+                      interaction.clearManualBeltDraft();
+                    }
+                  } else {
+                    toast.warning('无法对接目标端口', {
+                      description:
+                        draft.snappedTarget.invalidReason ??
+                        draft.blockedReason ??
+                        '目标端口不兼容或传送带路径被阻挡',
+                    });
+                  }
+                  return;
+                }
+
+                // Ground layer: clicking the last committed waypoint again (or double-clicking) truncates and keeps a half-laid belt
+                const lastCommitted = draft.waypoints[draft.waypoints.length - 1];
+                if (
+                  lastCommitted &&
+                  lastCommitted.x === snapped.x &&
+                  lastCommitted.y === snapped.y
+                ) {
+                  const res = tryFinishBeltHalfway({
+                    sourceNodeId: draft.sourceNodeId,
+                    sourceHandle: draft.sourceHandle,
+                    waypoints: draft.waypoints,
+                    endLanePos: snapped,
+                  });
+                  if (res.ok) {
+                    interaction.clearManualBeltDraft();
+                  }
+                  return;
+                }
+
+                const currGraph = useGraphStore.getState().graphs[activeBoardId];
+                const srcNode = currGraph
+                  ? getNodeSpatialIndex(currGraph.nodes).nodeById.get(
+                      draft.sourceNodeId,
+                    )
+                  : undefined;
+                if (currGraph && srcNode) {
+                  const rfInternal = rfStoreApi
+                    .getState()
+                    .nodeLookup.get(srcNode.id);
+                  const startHandle = rfInternal
+                    ? resolveHandlePosition(
+                        rfInternal,
+                        'source',
+                        draft.sourceHandle,
+                      )
+                    : resolveNodeHandlePositionFromGraph(
+                        srcNode,
+                        'source',
+                        draft.sourceHandle,
+                      );
+                  const previewPts = buildManualBeltPreviewPoints({
+                    start: startHandle,
+                    committedWaypoints: draft.waypoints,
+                    cursorSnapped: snapped,
+                    bendFirst: draft.bendFirst,
+                  });
+                  const routeCheck = validateSurfaceBeltRoute({
+                    points: previewPts,
+                    nodes: currGraph.nodes,
+                    edges: currGraph.edges,
+                    sourceNodeId: srcNode.id,
+                  });
+                  if (!routeCheck.ok) {
+                    toast.warning('禁止放置拐点', {
+                      description:
+                        routeCheck.reason ??
+                        '按 R 键可切地下跨线，或按 Tab 切换拐向绕行。',
+                    });
                     return;
                   }
-                  const removeChanges = changes.filter((c) => c.type === 'remove');
-                  const rawOtherChanges = changes.filter((c) => c.type !== 'remove');
-
-                  // Enforce 20px CAD grid snapping + coaxial single-portal tunnel drag lock
-                  const currGraph = useGraphStore.getState().graphs[activeBoardId];
-                  const movingPosIds = new Set<string>();
-                  for (const c of rawOtherChanges) {
-                    if (c.type === 'position' && c.position !== undefined) {
-                      movingPosIds.add(c.id);
-                    }
-                  }
-                  const nodeById = currGraph
-                    ? new Map(currGraph.nodes.map((n) => [n.id, n]))
-                    : null;
-
-                  const otherChanges = rawOtherChanges.map((c) => {
-                    if (c.type !== 'position' || !c.position) return c;
-                    const targetNode = nodeById?.get(c.id);
+                  // Lock in the L-bend corner (if present) and clicked belt-lane point cleanly
+                  if (draft.waypoints.length === 0) {
+                    const isStartHoriz =
+                      startHandle.position === 'left' ||
+                      startHandle.position === 'right';
                     if (
-                      targetNode?.data.buildingId === 'underground_tunnel' &&
-                      targetNode.data.tunnelPairId &&
-                      !movingPosIds.has(targetNode.data.tunnelPairId)
+                      (isStartHoriz && draft.bendFirst === 'vh') ||
+                      (!isStartHoriz && draft.bendFirst === 'hv')
                     ) {
-                      const partner = nodeById?.get(targetNode.data.tunnelPairId);
-                      if (partner) {
-                        const constrained = constrainSingleTunnelPortalDrag({
-                          rawPos: c.position,
-                          role:
-                            targetNode.data.tunnelRole === 'exit'
-                              ? 'exit'
-                              : 'entry',
-                          partnerPos: partner.position,
-                          rotation: targetNode.data.rotation,
-                        });
-                        return { ...c, position: constrained };
-                      }
+                      const outStep =
+                        startHandle.position === 'right'
+                          ? 20
+                          : startHandle.position === 'left'
+                            ? -20
+                            : 0;
+                      const outStepY =
+                        startHandle.position === 'bottom'
+                          ? 20
+                          : startHandle.position === 'top'
+                            ? -20
+                            : 0;
+                      const elbow = snapPointToBeltLane(
+                        isStartHoriz
+                          ? { x: startHandle.x + outStep, y: snapped.y }
+                          : { x: snapped.x, y: startHandle.y + outStepY },
+                      );
+                      interaction.appendManualBeltWaypoint(elbow);
                     }
-                    return {
-                      ...c,
-                      position: snapPointToCanvasGrid(c.position),
-                    };
-                  });
-
-                  if (otherChanges.length > 0) {
-                    onNodesChange(otherChanges);
-                  }
-
-                  // Live drag collision & tunnel-crossing feedback
-                  const activeDraggingIds: string[] = [];
-                  for (const c of otherChanges) {
-                    if (c.type === 'position' && c.dragging) {
-                      activeDraggingIds.push(c.id);
+                    interaction.appendManualBeltWaypoint(snapped);
+                  } else {
+                    const lastAnchor =
+                      draft.waypoints[draft.waypoints.length - 1];
+                    if (
+                      Math.abs(snapped.x - lastAnchor.x) >= CANVAS_GRID_SIZE &&
+                      Math.abs(snapped.y - lastAnchor.y) >= CANVAS_GRID_SIZE
+                    ) {
+                      const elbow = snapPointToBeltLane(
+                        draft.bendFirst === 'hv'
+                          ? { x: snapped.x, y: lastAnchor.y }
+                          : { x: lastAnchor.x, y: snapped.y },
+                      );
+                      interaction.appendManualBeltWaypoint(elbow);
                     }
+                    interaction.appendManualBeltWaypoint(snapped);
                   }
-                  if (activeDraggingIds.length > 0) {
-                    const updatedGraph =
-                      useGraphStore.getState().graphs[activeBoardId];
-                    if (updatedGraph) {
-                      const check = validateNodesPlacement({
-                        allNodes: updatedGraph.nodes,
-                        allEdges: updatedGraph.edges,
-                        activeNodeIds: new Set(activeDraggingIds),
-                      });
-                      if (!check.ok) {
-                        useCanvasInteractionStore
-                          .getState()
-                          .setDragConflicts(
-                            check.collidingNodeIds,
-                            check.crossingTunnelEdgeIds,
-                            check.reason ?? null,
-                          );
-                      } else {
-                        useCanvasInteractionStore
-                          .getState()
-                          .clearDragConflicts();
-                      }
-                    }
-                  }
-
-                  if (removeChanges.length > 0) {
-                    demolishNodesWithRefund(removeChanges.map((rem) => rem.id));
-                  }
-                }
-          }
-          onEdgesChange={
-            isVisitor
-              ? (changes) => {
-                  const selectOnly = changes.filter((c) => c.type === 'select');
-                  if (selectOnly.length > 0) onEdgesChange(selectOnly);
-                }
-              : (changes) => {
-                  const removeChanges = changes.filter((c) => c.type === 'remove');
-                  const otherChanges = changes.filter((c) => c.type !== 'remove');
-                  if (otherChanges.length > 0) {
-                    onEdgesChange(otherChanges);
-                  }
-                  if (removeChanges.length > 0) {
-                    demolishEdgesWithRefund(removeChanges.map((rem) => rem.id));
-                  }
-                }
-          }
-          onNodeDragStart={isVisitor ? undefined : handleDragLayoutStart}
-          onNodeDragStop={isVisitor ? undefined : handleDragLayoutStop}
-          onSelectionStart={() => {
-            multiSelectPointerRef.current = false;
-          }}
-          onSelectionDragStart={isVisitor ? undefined : handleDragLayoutStart}
-          onSelectionDragStop={isVisitor ? undefined : handleDragLayoutStop}
-          onConnect={handleConnect}
-          onConnectStart={handleConnectStart}
-          onConnectEnd={handleConnectEnd}
-          connectionRadius={MAGNETIC_PORT_SNAP_RADIUS_PX}
-          connectionLineComponent={EngineeringConnectionLine}
-          onPaneClick={(event) => {
-            const interaction = useCanvasInteractionStore.getState();
-            if (!isVisitor && interaction.manualBeltDraft) {
-              const draft = interaction.manualBeltDraft;
-              const rawClickPos = screenToFlowPosition({
-                x: event.clientX,
-                y: event.clientY,
-              });
-              const snapped = snapPointToBeltLane(rawClickPos);
-
-              // Underground layer: clicking clear ground places paired entry/exit portals and resumes ground laying from exit
-              if (draft.layer === 'underground') {
-                const res = tryCommitUndergroundBeltLeg({
-                  sourceNodeId: draft.sourceNodeId,
-                  sourceHandle: draft.sourceHandle,
-                  committedWaypoints: draft.waypoints,
-                  cursorLanePos: snapped,
-                });
-                if (res.ok) {
-                  interaction.startManualBeltDraft(res.exitNodeId, 'out-0');
-                  evaluateManualDraftAtCursor(snapped, rawClickPos);
+                  evaluateManualDraftAtCursor(snapped);
                 }
                 return;
               }
 
-              // Ground layer magnetic lock safeguard (if click reached pane while snapped)
-              if (draft.snappedTarget) {
-                if (draft.snappedTarget.valid && !draft.blocked) {
+              // Spatial O(1) hit-test for unmounted macro schematic nodes and Canvas-rendered belts
+              const currGraph = useGraphStore.getState().graphs[activeBoardId];
+              if (currGraph) {
+                const clickFlowPos = screenToFlowPosition({
+                  x: event.clientX,
+                  y: event.clientY,
+                });
+                const nodeHit = getNodeSpatialIndex(
+                  currGraph.nodes,
+                ).hitTestPoint(clickFlowPos.x, clickFlowPos.y, 0);
+                if (nodeHit) {
+                  setEdgePopover(null);
+                  setHoveredNodeId(nodeHit.node.id);
+                  if (event.shiftKey || event.metaKey || event.ctrlKey) {
+                    toggleNodeSelection(nodeHit.node.id);
+                  } else {
+                    setSelectedNodeId(nodeHit.node.id);
+                  }
+                  return;
+                }
+
+                if (currGraph.edges.length > 0) {
+                  const z = rfStoreApi.getState().transform[2] || 1;
+                  const edgeHit = getEdgeSpatialIndex(
+                    currGraph.nodes,
+                    currGraph.edges,
+                  ).hitTestPoint(
+                    clickFlowPos,
+                    Math.max(11, 11 / Math.max(0.25, z)),
+                  );
+                  if (edgeHit) {
+                    openEdgeQuickPopover(
+                      edgeHit.entry.edge.id,
+                      event.clientX,
+                      event.clientY,
+                    );
+                    return;
+                  }
+                }
+              }
+
+              setSelectedNodeId(null);
+              setSelectedEdgeId(null);
+              setEdgePopover(null);
+            }}
+            onNodeClick={(event, node) => {
+              setEdgePopover(null);
+              const interaction = useCanvasInteractionStore.getState();
+              if (
+                !isVisitor &&
+                interaction.manualBeltDraft &&
+                interaction.manualBeltDraft.layer === 'ground' &&
+                interaction.manualBeltDraft.snappedTarget
+              ) {
+                const draft = interaction.manualBeltDraft;
+                const snap = draft.snappedTarget!;
+                if (snap.valid && !draft.blocked) {
                   const ok = tryConnectBelt(
                     {
                       source: draft.sourceNodeId,
                       sourceHandle: draft.sourceHandle,
-                      target: draft.snappedTarget.nodeId,
-                      targetHandle: draft.snappedTarget.handleId,
+                      target: snap.nodeId,
+                      targetHandle: snap.handleId,
                     },
                     { waypoints: draft.waypoints },
                   );
@@ -2204,192 +3031,46 @@ function CanvasStageInner() {
                 } else {
                   toast.warning('无法对接目标端口', {
                     description:
-                      draft.snappedTarget.invalidReason ??
+                      snap.invalidReason ??
                       draft.blockedReason ??
                       '目标端口不兼容或传送带路径被阻挡',
                   });
                 }
                 return;
               }
-
-              // Ground layer: clicking the last committed waypoint again (or double-clicking) truncates and keeps a half-laid belt
-              const lastCommitted = draft.waypoints[draft.waypoints.length - 1];
-              if (
-                lastCommitted &&
-                lastCommitted.x === snapped.x &&
-                lastCommitted.y === snapped.y
-              ) {
-                const res = tryFinishBeltHalfway({
-                  sourceNodeId: draft.sourceNodeId,
-                  sourceHandle: draft.sourceHandle,
-                  waypoints: draft.waypoints,
-                  endLanePos: snapped,
-                });
-                if (res.ok) {
-                  interaction.clearManualBeltDraft();
-                }
+              if (event.shiftKey || event.metaKey || event.ctrlKey) {
+                toggleNodeSelection(node.id);
+                multiSelectPointerRef.current = false;
                 return;
               }
-
-              const currGraph = useGraphStore.getState().graphs[activeBoardId];
-              const srcNode = currGraph?.nodes.find(
-                (n) => n.id === draft.sourceNodeId,
-              );
-              if (currGraph && srcNode) {
-                const rfInternal = rfStoreApi.getState().nodeLookup.get(srcNode.id);
-                const startHandle = rfInternal
-                  ? resolveHandlePosition(rfInternal, 'source', draft.sourceHandle)
-                  : resolveNodeHandlePositionFromGraph(
-                      srcNode,
-                      'source',
-                      draft.sourceHandle,
-                    );
-                const previewPts = buildManualBeltPreviewPoints({
-                  start: startHandle,
-                  committedWaypoints: draft.waypoints,
-                  cursorSnapped: snapped,
-                  bendFirst: draft.bendFirst,
-                });
-                const routeCheck = validateSurfaceBeltRoute({
-                  points: previewPts,
-                  nodes: currGraph.nodes,
-                  edges: currGraph.edges,
-                  sourceNodeId: srcNode.id,
-                });
-                if (!routeCheck.ok) {
-                  toast.warning('禁止放置拐点', {
-                    description:
-                      routeCheck.reason ??
-                      '按 R 键可切地下跨线，或按 Tab 切换拐向绕行。',
-                  });
-                  return;
-                }
-                // Lock in the L-bend corner (if present) and clicked belt-lane point cleanly
-                if (draft.waypoints.length === 0) {
-                  const isStartHoriz =
-                    startHandle.position === 'left' ||
-                    startHandle.position === 'right';
-                  if (
-                    (isStartHoriz && draft.bendFirst === 'vh') ||
-                    (!isStartHoriz && draft.bendFirst === 'hv')
-                  ) {
-                    const outStep =
-                      startHandle.position === 'right'
-                        ? 20
-                        : startHandle.position === 'left'
-                          ? -20
-                          : 0;
-                    const outStepY =
-                      startHandle.position === 'bottom'
-                        ? 20
-                        : startHandle.position === 'top'
-                          ? -20
-                          : 0;
-                    const elbow = snapPointToBeltLane(
-                      isStartHoriz
-                        ? { x: startHandle.x + outStep, y: snapped.y }
-                        : { x: snapped.x, y: startHandle.y + outStepY },
-                    );
-                    interaction.appendManualBeltWaypoint(elbow);
-                  }
-                  interaction.appendManualBeltWaypoint(snapped);
-                } else {
-                  const lastAnchor = draft.waypoints[draft.waypoints.length - 1];
-                  if (
-                    Math.abs(snapped.x - lastAnchor.x) >= CANVAS_GRID_SIZE &&
-                    Math.abs(snapped.y - lastAnchor.y) >= CANVAS_GRID_SIZE
-                  ) {
-                    const elbow = snapPointToBeltLane(
-                      draft.bendFirst === 'hv'
-                        ? { x: snapped.x, y: lastAnchor.y }
-                        : { x: lastAnchor.x, y: snapped.y },
-                    );
-                    interaction.appendManualBeltWaypoint(elbow);
-                  }
-                  interaction.appendManualBeltWaypoint(snapped);
-                }
-                evaluateManualDraftAtCursor(snapped);
-              }
-              return;
-            }
-            setSelectedNodeId(null);
-            setSelectedEdgeId(null);
-            setEdgePopover(null);
-          }}
-          onNodeClick={(event, node) => {
-            setEdgePopover(null);
-            const interaction = useCanvasInteractionStore.getState();
-            if (
-              !isVisitor &&
-              interaction.manualBeltDraft &&
-              interaction.manualBeltDraft.layer === 'ground' &&
-              interaction.manualBeltDraft.snappedTarget
-            ) {
-              const draft = interaction.manualBeltDraft;
-              const snap = draft.snappedTarget!;
-              if (snap.valid && !draft.blocked) {
-                const ok = tryConnectBelt(
-                  {
-                    source: draft.sourceNodeId,
-                    sourceHandle: draft.sourceHandle,
-                    target: snap.nodeId,
-                    targetHandle: snap.handleId,
-                  },
-                  { waypoints: draft.waypoints },
-                );
-                if (ok) {
-                  interaction.clearManualBeltDraft();
-                }
-              } else {
-                toast.warning('无法对接目标端口', {
-                  description:
-                    snap.invalidReason ??
-                    draft.blockedReason ??
-                    '目标端口不兼容或传送带路径被阻挡',
-                });
-              }
-              return;
-            }
-            if (event.shiftKey || event.metaKey || event.ctrlKey) {
-              toggleNodeSelection(node.id);
-              multiSelectPointerRef.current = false;
-              return;
-            }
-            setSelectedNodeId(node.id);
-          }}
-          onEdgeClick={(event, edge) => {
-            setSelectedEdgeId(edge.id);
-            const rect = stageContainerRef.current?.getBoundingClientRect();
-            if (rect) {
-              const relX = Math.max(
-                24,
-                Math.min(rect.width - 24, event.clientX - rect.left),
-              );
-              const relY = Math.max(
-                24,
-                Math.min(rect.height - 24, event.clientY - rect.top),
-              );
-              setEdgePopover({ edgeId: edge.id, x: relX, y: relY });
-            }
-          }}
-          multiSelectionKeyCode={['Shift', 'Meta', 'Control']}
-          onMoveEnd={(_event, viewport) => setActiveViewport(viewport)}
-          defaultViewport={graph?.viewport ?? STARTER_DEFAULT_VIEWPORT}
-          colorMode={resolvedTheme}
-          nodesDraggable={!isVisitor}
-          nodesConnectable={!isVisitor}
-          onlyRenderVisibleElements
-          connectionLineType={ConnectionLineType.SmoothStep}
-          snapToGrid
-          snapGrid={[CANVAS_GRID_SIZE, CANVAS_GRID_SIZE]}
-          minZoom={0.06}
-          maxZoom={2.5}
-          deleteKeyCode={null}
-          proOptions={{ hideAttribution: true }}
-        >
-          <ParticleFlowOverlay />
-          <CanvasToolbar />
-        </ReactFlow>
+              setSelectedNodeId(node.id);
+            }}
+            onEdgeClick={(event, edge) => {
+              openEdgeQuickPopover(edge.id, event.clientX, event.clientY);
+            }}
+            multiSelectionKeyCode={['Shift', 'Meta', 'Control']}
+            onMoveStart={markInteractingStart}
+            onMoveEnd={(_event, viewport) => {
+              markInteractingEnd();
+              setActiveViewport(viewport);
+            }}
+            defaultViewport={graph?.viewport ?? STARTER_DEFAULT_VIEWPORT}
+            colorMode={resolvedTheme}
+            nodesDraggable={!isVisitor}
+            nodesConnectable={!isVisitor}
+            onlyRenderVisibleElements
+            connectionLineType={ConnectionLineType.SmoothStep}
+            snapToGrid
+            snapGrid={[CANVAS_GRID_SIZE, CANVAS_GRID_SIZE]}
+            minZoom={0.06}
+            maxZoom={2.5}
+            deleteKeyCode={null}
+            proOptions={{ hideAttribution: true }}
+          >
+            <ParticleFlowOverlay />
+            <CanvasToolbar />
+          </ReactFlow>
+        </CanvasLodContext.Provider>
 
         {edgePopover && activePopoverEdge ? (
           <EdgeQuickPopover

@@ -11,7 +11,7 @@ export function AppTooltipProvider({ children }: { children: ReactNode }) {
 }
 
 export interface AppTooltipProps {
-  content: ReactNode;
+  content: ReactNode | (() => ReactNode);
   children: ReactNode;
   side?: 'top' | 'right' | 'bottom' | 'left';
   align?: 'start' | 'center' | 'end';
@@ -30,6 +30,16 @@ export function AppTooltip({
   const [open, setOpen] = useState(false);
   const hasContent =
     content !== null && content !== undefined && content !== false;
+  const resolvedContent =
+    hasContent && open
+      ? typeof content === 'function'
+        ? content()
+        : content
+      : null;
+  const shouldShow =
+    resolvedContent !== null &&
+    resolvedContent !== undefined &&
+    resolvedContent !== false;
 
   return (
     <TooltipPrimitive.Root
@@ -37,7 +47,7 @@ export function AppTooltip({
       onOpenChange={(next) => setOpen(hasContent ? next : false)}
     >
       <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
-      {hasContent ? (
+      {open && shouldShow ? (
         <TooltipPrimitive.Portal>
           <TooltipPrimitive.Content
             side={side}
@@ -49,7 +59,7 @@ export function AppTooltip({
               className,
             )}
           >
-            <div className="min-w-0 flex-1">{content}</div>
+            <div className="min-w-0 flex-1">{resolvedContent}</div>
             {shortcut ? (
               <kbd className="rounded-[2px] border border-subtle bg-base px-1 py-0.5 text-[10px] text-fg-muted">
                 {shortcut}

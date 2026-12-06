@@ -1,5 +1,5 @@
 import { Anchor } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import { SegmentedBar, StateTag } from '@/components/ui';
 import type { BuildingId } from '@/data/buildings';
 import { cn } from '@/lib/cn';
@@ -198,7 +198,7 @@ export interface EngineeringNodeShellProps {
   className?: string;
 }
 
-export function EngineeringNodeShell({
+export const EngineeringNodeShell = memo(function EngineeringNodeShell({
   sizeTier,
   accentTone = 'teal',
   icon,
@@ -357,4 +357,4 @@ export function EngineeringNodeShell({
       ) : null}
     </div>
   );
-}
+});

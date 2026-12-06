@@ -3,6 +3,7 @@ import type { ResolvedTheme } from '@/types';
 export interface CanvasPalette {
   bgBase: string;
   bgPanel: string;
+  bgHeader: string;
   borderSubtle: string;
   borderStrong: string;
   fgPrimary: string;
@@ -37,6 +38,7 @@ export interface CanvasPalette {
 export const DARK_CANVAS_PALETTE: CanvasPalette = {
   bgBase: '#0b0e11',
   bgPanel: '#11161c',
+  bgHeader: '#161d26',
   borderSubtle: '#243040',
   borderStrong: '#364960',
   fgPrimary: '#e2e8f0',
@@ -70,6 +72,7 @@ export const DARK_CANVAS_PALETTE: CanvasPalette = {
 export const LIGHT_CANVAS_PALETTE: CanvasPalette = {
   bgBase: '#eef2f6',
   bgPanel: '#ffffff',
+  bgHeader: '#f8fafc',
   borderSubtle: '#cbd5e1',
   borderStrong: '#94a3b8',
   fgPrimary: '#0f172a',

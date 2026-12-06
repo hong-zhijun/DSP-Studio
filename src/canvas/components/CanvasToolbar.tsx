@@ -1,4 +1,4 @@
-import { useReactFlow, useViewport } from '@xyflow/react';
+import { useReactFlow, useStore } from '@xyflow/react';
 import {
   Grid3X3,
   LocateFixed,
@@ -15,7 +15,8 @@ import {
   Route,
   Undo2,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { getNodeSpatialIndex } from '../layoutCollision';
 // import { PackBlueprintDialog } from '@/app/components/PackBlueprintDialog';
 import {
   AppButton,
@@ -61,9 +62,27 @@ function formatUnitCost(cost: Partial<Record<ItemId, number>>): string {
     .join(' + ');
 }
 
+const ZoomPercentButton = memo(function ZoomPercentButton({
+  onReset,
+}: {
+  onReset: () => void;
+}) {
+  const zoomPct = useStore((s) => Math.round(s.transform[2] * 100));
+  return (
+    <AppTooltip side="top" content="重置缩放至 100%">
+      <AppButton
+        size="xs"
+        onClick={onReset}
+        className="min-w-[52px] tabular-nums"
+      >
+        {zoomPct}%
+      </AppButton>
+    </AppTooltip>
+  );
+});
+
 export function CanvasToolbar() {
-  const { zoomIn, zoomOut, fitView, setViewport, setCenter } = useReactFlow();
-  const { zoom } = useViewport();
+  const { zoomIn, zoomOut, fitBounds, setViewport, setCenter, getZoom } = useReactFlow();
   const showGrid = usePreferencesStore((s) => s.showGrid);
   const setShowGrid = usePreferencesStore((s) => s.setShowGrid);
   const activeBeltTier = usePreferencesStore((s) => s.activeBeltTier);
@@ -91,7 +110,8 @@ export function CanvasToolbar() {
   ) as SorterTier;
 
   const activeBoardId = useGraphStore((s) => s.activeBoardId);
-  const activeGraph = useGraphStore((s) => s.graphs[s.activeBoardId]);
+  const revision = useGraphStore((s) => s.revision);
+  const selectionRevision = useGraphStore((s) => s.selectionRevision);
   const selectedNodeId = useGraphStore((s) => s.selectedNodeId);
   const setSelectedNodeId = useGraphStore((s) => s.setSelectedNodeId);
   const selectedEdgeId = useGraphStore((s) => s.selectedEdgeId);
@@ -101,43 +121,40 @@ export function CanvasToolbar() {
   const canRedo = useGraphStore(
     (s) => (s.historyByBoard[s.activeBoardId]?.future.length ?? 0) > 0,
   );
-  /* 暂时注释掉页面上封装子模块按钮相关状态
-  const selectedNodeIds = useMemo(
-    () => (activeGraph?.nodes ?? []).filter((n) => n.selected).map((n) => n.id),
-    [activeGraph?.nodes],
-  );
-  */
-  const batchPreview = useMemo(
-    () =>
-      computeBatchUpgradePreview(
-        activeGraph?.nodes ?? [],
-        activeGraph?.edges ?? [],
-        selectedNodeId,
-        selectedEdgeId,
-        unlockedTechIds,
-      ),
-    [
-      activeGraph?.edges,
-      activeGraph?.nodes,
-      selectedEdgeId,
+
+  const batchPreview = useMemo(() => {
+    const activeGraph = useGraphStore.getState().graphs[activeBoardId];
+    return computeBatchUpgradePreview(
+      activeGraph?.nodes ?? [],
+      activeGraph?.edges ?? [],
       selectedNodeId,
+      selectedEdgeId,
       unlockedTechIds,
-    ],
-  );
+    );
+  }, [
+    activeBoardId,
+    revision,
+    selectionRevision,
+    selectedEdgeId,
+    selectedNodeId,
+    unlockedTechIds,
+  ]);
 
   const [veinLocatorOpen, setVeinLocatorOpen] = useState(false);
   const [selectedVeinResource, setSelectedVeinResource] = useState<ItemId | null>(null);
 
   const veinGroups = useMemo(() => {
+    const activeGraph = useGraphStore.getState().graphs[activeBoardId];
+    const nodes = activeGraph?.nodes ?? [];
     const map = new Map<
       ItemId,
       {
         resourceId: ItemId;
         resourceName: string;
-        nodes: NonNullable<typeof activeGraph>['nodes'];
+        nodes: typeof nodes;
       }
     >();
-    const veins = (activeGraph?.nodes ?? []).filter(
+    const veins = nodes.filter(
       (n) => n.data.buildingId === 'ore_vein' && Boolean(n.data.veinResource),
     );
     for (const node of veins) {
@@ -159,7 +176,7 @@ export function CanvasToolbar() {
         a.data.label.localeCompare(b.data.label, 'zh-CN', { numeric: true }),
       ),
     }));
-  }, [activeGraph?.nodes]);
+  }, [activeBoardId, revision]);
 
   const totalVeinCount = useMemo(
     () => veinGroups.reduce((sum, g) => sum + g.nodes.length, 0),
@@ -179,16 +196,25 @@ export function CanvasToolbar() {
   );
 
   const handleLocateVeinNode = (
-    node: NonNullable<typeof activeGraph>['nodes'][number],
+    node: (typeof veinGroups)[number]['nodes'][number],
   ) => {
     const width = node.measured?.width ?? 220;
     const height = node.measured?.height ?? 116;
     const cx = node.position.x + width / 2;
     const cy = node.position.y + height / 2;
-    const targetZoom = Math.min(1.2, Math.max(zoom, 0.85));
+    const targetZoom = Math.min(1.2, Math.max(getZoom(), 0.85));
     setSelectedNodeId(node.id);
     void setCenter(cx, cy, { zoom: targetZoom, duration: 320 });
   };
+
+  const handleFitBoard = useCallback(() => {
+    const activeGraph = useGraphStore.getState().graphs[activeBoardId];
+    if (!activeGraph || activeGraph.nodes.length === 0) return;
+    const bounds = getNodeSpatialIndex(activeGraph.nodes).getBoardBounds();
+    if (bounds) {
+      void fitBounds(bounds, { padding: 0.16, duration: 220 });
+    }
+  }, [activeBoardId, fitBounds]);
 
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() =>
     typeof document !== 'undefined' ? Boolean(document.fullscreenElement) : false,
@@ -222,9 +248,9 @@ export function CanvasToolbar() {
     }
   };
 
-  const handleResetZoom = () => {
+  const handleResetZoom = useCallback(() => {
     void setViewport({ x: 40, y: 20, zoom: 1 }, { duration: 180 });
-  };
+  }, [setViewport]);
 
   const handleSelectBeltTier = (tier: BeltTier) => {
     if (tier > maxUnlockedTier) {
@@ -465,22 +491,14 @@ export function CanvasToolbar() {
           <Minus className="h-3.5 w-3.5" />
         </IconButton>
 
-        <AppTooltip side="top" content="重置缩放至 100%">
-          <AppButton
-            size="xs"
-            onClick={handleResetZoom}
-            className="min-w-[52px] tabular-nums"
-          >
-            {Math.round(zoom * 100)}%
-          </AppButton>
-        </AppTooltip>
+        <ZoomPercentButton onReset={handleResetZoom} />
 
         <IconButton
           size="xs"
           tooltip="自适应居中全图"
           tooltipSide="top"
           shortcut="F"
-          onClick={() => void fitView({ padding: 0.16, duration: 220 })}
+          onClick={handleFitBoard}
           aria-label="自适应居中全图"
         >
           <LocateFixed className="h-3.5 w-3.5" />

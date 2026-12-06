@@ -386,6 +386,413 @@ export function getPortalCenter(pos: Point2D): Point2D {
   };
 }
 
+const SPATIAL_CELL_SIZE = 256;
+const SPATIAL_COORD_OFFSET = 524288;
+const SPATIAL_ROW_STRIDE = 1048576;
+
+export function packSpatialCellKey(cx: number, cy: number): number {
+  return (cx + SPATIAL_COORD_OFFSET) * SPATIAL_ROW_STRIDE + (cy + SPATIAL_COORD_OFFSET);
+}
+
+export function toSpatialCellCoord(val: number): number {
+  return Math.floor(val / SPATIAL_CELL_SIZE);
+}
+
+export interface IndexedNodeEntry {
+  index: number;
+  node: Node<FactoryNodeData>;
+  bounds: Rect2D;
+  isCompact: boolean;
+}
+
+export class NodeSpatialIndex {
+  readonly nodeById = new Map<string, Node<FactoryNodeData>>();
+  readonly entryById = new Map<string, IndexedNodeEntry>();
+  readonly entries: IndexedNodeEntry[] = [];
+  readonly trafficMonitors: IndexedNodeEntry[] = [];
+  private readonly grid = new Map<number, IndexedNodeEntry[]>();
+  private seenStamp: Int32Array;
+  private stamp = 0;
+  private minX = Infinity;
+  private minY = Infinity;
+  private maxX = -Infinity;
+  private maxY = -Infinity;
+  private firstNode: Node<FactoryNodeData> | undefined;
+  private lastNode: Node<FactoryNodeData> | undefined;
+
+  constructor(nodes: readonly Node<FactoryNodeData>[]) {
+    this.seenStamp = new Int32Array(Math.max(64, nodes.length * 2));
+    this.firstNode = nodes[0];
+    for (let i = 0; i < nodes.length; i++) {
+      this.insertNode(nodes[i], i);
+    }
+    this.lastNode = nodes[nodes.length - 1];
+  }
+
+  get builtLength(): number {
+    return this.entries.length;
+  }
+
+  matchesOrSync(nodes: readonly Node<FactoryNodeData>[]): boolean {
+    const len = nodes.length;
+    if (len === 0) return this.entries.length === 0;
+    if (this.firstNode !== nodes[0]) return false;
+    if (len === this.entries.length) {
+      return (
+        this.lastNode === nodes[len - 1] &&
+        this.lastNode?.position.x === this.entries[len - 1].bounds.x &&
+        this.lastNode?.position.y === this.entries[len - 1].bounds.y
+      );
+    }
+    if (len > this.entries.length) {
+      const prevIdx = this.entries.length - 1;
+      if (prevIdx >= 0 && nodes[prevIdx] !== this.lastNode) {
+        return false;
+      }
+      if (len > this.seenStamp.length) {
+        const grown = new Int32Array(Math.max(len * 2, this.seenStamp.length * 2));
+        grown.set(this.seenStamp);
+        this.seenStamp = grown;
+      }
+      for (let i = this.entries.length; i < len; i++) {
+        this.insertNode(nodes[i], i);
+      }
+      this.lastNode = nodes[len - 1];
+      return true;
+    }
+    return false;
+  }
+
+  private insertNode(node: Node<FactoryNodeData>, index: number): void {
+    const bounds = getNodeBounds(node);
+    const compact = isCompactBeltNode(node.data.buildingId);
+    const entry: IndexedNodeEntry = {
+      index,
+      node,
+      bounds,
+      isCompact: compact,
+    };
+    this.entries.push(entry);
+    this.nodeById.set(node.id, node);
+    this.entryById.set(node.id, entry);
+    if (node.data.buildingId === 'traffic_monitor') {
+      this.trafficMonitors.push(entry);
+    }
+
+    if (bounds.x < this.minX) this.minX = bounds.x;
+    if (bounds.y < this.minY) this.minY = bounds.y;
+    if (bounds.x + bounds.width > this.maxX) this.maxX = bounds.x + bounds.width;
+    if (bounds.y + bounds.height > this.maxY) this.maxY = bounds.y + bounds.height;
+
+    const minCx = toSpatialCellCoord(bounds.x);
+    const maxCx = toSpatialCellCoord(bounds.x + bounds.width);
+    const minCy = toSpatialCellCoord(bounds.y);
+    const maxCy = toSpatialCellCoord(bounds.y + bounds.height);
+
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cy = minCy; cy <= maxCy; cy++) {
+        const key = packSpatialCellKey(cx, cy);
+        let bucket = this.grid.get(key);
+        if (!bucket) {
+          bucket = [];
+          this.grid.set(key, bucket);
+        }
+        bucket.push(entry);
+      }
+    }
+  }
+
+  getBoardBounds(): Rect2D | null {
+    if (this.entries.length === 0) return null;
+    let bMinX = Infinity;
+    let bMinY = Infinity;
+    let bMaxX = -Infinity;
+    let bMaxY = -Infinity;
+    for (let i = 0; i < this.entries.length; i++) {
+      const b = this.entries[i].bounds;
+      if (b.x < bMinX) bMinX = b.x;
+      if (b.y < bMinY) bMinY = b.y;
+      if (b.x + b.width > bMaxX) bMaxX = b.x + b.width;
+      if (b.y + b.height > bMaxY) bMaxY = b.y + b.height;
+    }
+    if (!Number.isFinite(bMinX)) return null;
+    this.minX = bMinX;
+    this.minY = bMinY;
+    this.maxX = bMaxX;
+    this.maxY = bMaxY;
+    return {
+      x: bMinX,
+      y: bMinY,
+      width: Math.max(1, bMaxX - bMinX),
+      height: Math.max(1, bMaxY - bMinY),
+    };
+  }
+
+  tryUpdateMovedNodes(
+    prevNodes: readonly Node<FactoryNodeData>[],
+    nextNodes: readonly Node<FactoryNodeData>[],
+  ): boolean {
+    const len = nextNodes.length;
+    if (len !== prevNodes.length || len !== this.entries.length) return false;
+    const maxDelta = Math.min(256, Math.max(32, len >> 2));
+    const changedIndices: number[] = [];
+    for (let i = 0; i < len; i++) {
+      const prev = prevNodes[i];
+      const next = nextNodes[i];
+      if (prev === next) continue;
+      if (
+        prev.id !== next.id ||
+        prev.data.buildingId !== next.data.buildingId
+      ) {
+        return false;
+      }
+      changedIndices.push(i);
+      if (changedIndices.length > maxDelta) {
+        return false;
+      }
+    }
+
+    for (let k = 0; k < changedIndices.length; k++) {
+      const idx = changedIndices[k];
+      const entry = this.entries[idx];
+      const nextNode = nextNodes[idx];
+      const oldB = entry.bounds;
+      const oldMinCx = toSpatialCellCoord(oldB.x);
+      const oldMaxCx = toSpatialCellCoord(oldB.x + oldB.width);
+      const oldMinCy = toSpatialCellCoord(oldB.y);
+      const oldMaxCy = toSpatialCellCoord(oldB.y + oldB.height);
+      for (let cx = oldMinCx; cx <= oldMaxCx; cx++) {
+        for (let cy = oldMinCy; cy <= oldMaxCy; cy++) {
+          const bucket = this.grid.get(packSpatialCellKey(cx, cy));
+          if (!bucket) continue;
+          const pos = bucket.indexOf(entry);
+          if (pos !== -1) bucket.splice(pos, 1);
+        }
+      }
+
+      const newB = getNodeBounds(nextNode);
+      entry.node = nextNode;
+      entry.bounds = newB;
+      this.nodeById.set(nextNode.id, nextNode);
+
+      if (newB.x < this.minX) this.minX = newB.x;
+      if (newB.y < this.minY) this.minY = newB.y;
+      if (newB.x + newB.width > this.maxX) this.maxX = newB.x + newB.width;
+      if (newB.y + newB.height > this.maxY) this.maxY = newB.y + newB.height;
+
+      const newMinCx = toSpatialCellCoord(newB.x);
+      const newMaxCx = toSpatialCellCoord(newB.x + newB.width);
+      const newMinCy = toSpatialCellCoord(newB.y);
+      const newMaxCy = toSpatialCellCoord(newB.y + newB.height);
+      for (let cx = newMinCx; cx <= newMaxCx; cx++) {
+        for (let cy = newMinCy; cy <= newMaxCy; cy++) {
+          const key = packSpatialCellKey(cx, cy);
+          let bucket = this.grid.get(key);
+          if (!bucket) {
+            bucket = [];
+            this.grid.set(key, bucket);
+          }
+          bucket.push(entry);
+        }
+      }
+    }
+
+    this.firstNode = nextNodes[0];
+    this.lastNode = nextNodes[len - 1];
+    return true;
+  }
+
+  private nextStamp(): number {
+    this.stamp += 1;
+    if (this.stamp >= 0x7ffffff0) {
+      this.seenStamp.fill(0);
+      this.stamp = 1;
+    }
+    return this.stamp;
+  }
+
+  /**
+   * Zero-allocation callback iterator over all nodes whose bounds overlap cells in [minX..maxX, minY..maxY].
+   * Return `true` from `visitor` to stop early.
+   */
+  forEachInRect(
+    minX: number,
+    minY: number,
+    maxX: number,
+    maxY: number,
+    visitor: (entry: IndexedNodeEntry) => boolean | void,
+  ): void {
+    if (this.entries.length === 0) return;
+    if (!Number.isFinite(minX) || !Number.isFinite(maxX) || !Number.isFinite(minY) || !Number.isFinite(maxY)) {
+      for (let i = 0; i < this.entries.length; i++) {
+        if (visitor(this.entries[i]) === true) return;
+      }
+      return;
+    }
+
+    const clampedMinX = Math.max(minX, this.minX - 64);
+    const clampedMaxX = Math.min(maxX, this.maxX + 64);
+    const clampedMinY = Math.max(minY, this.minY - 64);
+    const clampedMaxY = Math.min(maxY, this.maxY + 64);
+    if (clampedMinX > clampedMaxX || clampedMinY > clampedMaxY) return;
+
+    const minCx = toSpatialCellCoord(clampedMinX);
+    const maxCx = toSpatialCellCoord(clampedMaxX);
+    const minCy = toSpatialCellCoord(clampedMinY);
+    const maxCy = toSpatialCellCoord(clampedMaxY);
+
+    const cellSpan = (maxCx - minCx + 1) * (maxCy - minCy + 1);
+    if (cellSpan > this.entries.length * 2) {
+      for (let i = 0; i < this.entries.length; i++) {
+        const entry = this.entries[i];
+        const b = entry.bounds;
+        if (b.x + b.width >= minX && b.x <= maxX && b.y + b.height >= minY && b.y <= maxY) {
+          if (visitor(entry) === true) return;
+        }
+      }
+      return;
+    }
+
+    const singleCell = minCx === maxCx && minCy === maxCy;
+    if (singleCell) {
+      const bucket = this.grid.get(packSpatialCellKey(minCx, minCy));
+      if (!bucket) return;
+      for (let i = 0; i < bucket.length; i++) {
+        const entry = bucket[i];
+        const b = entry.bounds;
+        if (b.x + b.width >= minX && b.x <= maxX && b.y + b.height >= minY && b.y <= maxY) {
+          if (visitor(entry) === true) return;
+        }
+      }
+      return;
+    }
+
+    const s = this.nextStamp();
+    const seen = this.seenStamp;
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cy = minCy; cy <= maxCy; cy++) {
+        const bucket = this.grid.get(packSpatialCellKey(cx, cy));
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const entry = bucket[i];
+          if (seen[entry.index] === s) continue;
+          seen[entry.index] = s;
+          const b = entry.bounds;
+          if (b.x + b.width >= minX && b.x <= maxX && b.y + b.height >= minY && b.y <= maxY) {
+            if (visitor(entry) === true) return;
+          }
+        }
+      }
+    }
+  }
+
+  queryRect(minX: number, minY: number, maxX: number, maxY: number): IndexedNodeEntry[] {
+    const out: IndexedNodeEntry[] = [];
+    this.forEachInRect(minX, minY, maxX, maxY, (entry) => {
+      out.push(entry);
+    });
+    return out;
+  }
+
+  hitTestPoint(x: number, y: number, pad = 0): IndexedNodeEntry | null {
+    let hit: IndexedNodeEntry | null = null;
+    this.forEachInRect(x - pad, y - pad, x + pad, y + pad, (entry) => {
+      const b = entry.bounds;
+      if (
+        x >= b.x - pad &&
+        x <= b.x + b.width + pad &&
+        y >= b.y - pad &&
+        y <= b.y + b.height + pad
+      ) {
+        // Prefer selected or higher-index (topmost) node; prefer compact splice when directly inside it
+        if (
+          !hit ||
+          (entry.node.selected && !hit.node.selected) ||
+          (entry.isCompact && !hit.isCompact) ||
+          entry.index > hit.index
+        ) {
+          hit = entry;
+        }
+      }
+    });
+    return hit;
+  }
+}
+
+const nodeSpatialIndexCache = new WeakMap<
+  readonly Node<FactoryNodeData>[],
+  NodeSpatialIndex
+>();
+
+let lastNodeSpatialEntry: {
+  nodes: readonly Node<FactoryNodeData>[];
+  index: NodeSpatialIndex;
+} | null = null;
+
+export function getNodeSpatialIndex(
+  nodes: readonly Node<FactoryNodeData>[],
+): NodeSpatialIndex {
+  const cached = nodeSpatialIndexCache.get(nodes);
+  if (cached && cached.matchesOrSync(nodes)) {
+    lastNodeSpatialEntry = { nodes, index: cached };
+    return cached;
+  }
+  if (
+    lastNodeSpatialEntry &&
+    nodes.length >= 64 &&
+    lastNodeSpatialEntry.nodes.length === nodes.length &&
+    lastNodeSpatialEntry.index.tryUpdateMovedNodes(
+      lastNodeSpatialEntry.nodes,
+      nodes,
+    )
+  ) {
+    nodeSpatialIndexCache.delete(lastNodeSpatialEntry.nodes);
+    nodeSpatialIndexCache.set(nodes, lastNodeSpatialEntry.index);
+    lastNodeSpatialEntry = { nodes, index: lastNodeSpatialEntry.index };
+    return lastNodeSpatialEntry.index;
+  }
+  const built = new NodeSpatialIndex(nodes);
+  nodeSpatialIndexCache.set(nodes, built);
+  lastNodeSpatialEntry = { nodes, index: built };
+  return built;
+}
+
+const undergroundEdgesOnlyCache = new WeakMap<
+  readonly Edge<EngineeringEdgeData>[],
+  { edgesLen: number; ugEdges: Edge<EngineeringEdgeData>[] }
+>();
+
+function getUndergroundEdgesOnly(
+  edges: readonly Edge<EngineeringEdgeData>[],
+): Edge<EngineeringEdgeData>[] {
+  const cached = undergroundEdgesOnlyCache.get(edges);
+  if (cached && cached.edgesLen === edges.length) {
+    return cached.ugEdges;
+  }
+  const ugEdges: Edge<EngineeringEdgeData>[] = [];
+  for (let i = 0; i < edges.length; i++) {
+    const edge = edges[i];
+    if (
+      edge.data?.isUnderground === true ||
+      (edge.sourceHandle === 'ug-out' && edge.targetHandle === 'ug-in')
+    ) {
+      ugEdges.push(edge);
+    }
+  }
+  undergroundEdgesOnlyCache.set(edges, { edgesLen: edges.length, ugEdges });
+  return ugEdges;
+}
+
+const tunnelSegmentsCache = new WeakMap<
+  readonly Edge<EngineeringEdgeData>[],
+  {
+    nodesRef: readonly Node<FactoryNodeData>[];
+    nodesLen: number;
+    edgesLen: number;
+    segments: TunnelSegment[];
+  }
+>();
+
 /**
  * Extracts all underground tunnel segments from a board's nodes and edges.
  */
@@ -394,16 +801,38 @@ export function extractTunnelSegments(
   edges: readonly Edge<EngineeringEdgeData>[],
   positionOverrides?: ReadonlyMap<string, Point2D>,
 ): TunnelSegment[] {
-  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  if (!positionOverrides || positionOverrides.size === 0) {
+    const cached = tunnelSegmentsCache.get(edges);
+    if (
+      cached &&
+      cached.nodesRef === nodes &&
+      cached.nodesLen === nodes.length &&
+      cached.edgesLen === edges.length
+    ) {
+      return cached.segments;
+    }
+  }
+
+  const ugEdges = getUndergroundEdgesOnly(edges);
+  if (ugEdges.length === 0) {
+    const empty: TunnelSegment[] = [];
+    if (!positionOverrides || positionOverrides.size === 0) {
+      tunnelSegmentsCache.set(edges, {
+        nodesRef: nodes,
+        nodesLen: nodes.length,
+        edgesLen: edges.length,
+        segments: empty,
+      });
+    }
+    return empty;
+  }
+
+  const nodeById = getNodeSpatialIndex(nodes).nodeById;
   const seenPairs = new Set<string>();
   const segments: TunnelSegment[] = [];
 
-  for (const edge of edges) {
-    const isUg =
-      edge.data?.isUnderground === true ||
-      (edge.sourceHandle === 'ug-out' && edge.targetHandle === 'ug-in');
-    if (!isUg) continue;
-
+  for (let i = 0; i < ugEdges.length; i++) {
+    const edge = ugEdges[i];
     const src = nodeById.get(edge.source);
     const tgt = nodeById.get(edge.target);
     if (!src || !tgt) continue;
@@ -420,6 +849,15 @@ export function extractTunnelSegments(
       exitId: tgt.id,
       a: getPortalCenter(aPos),
       b: getPortalCenter(bPos),
+    });
+  }
+
+  if (!positionOverrides || positionOverrides.size === 0) {
+    tunnelSegmentsCache.set(edges, {
+      nodesRef: nodes,
+      nodesLen: nodes.length,
+      edgesLen: edges.length,
+      segments,
     });
   }
 
@@ -444,65 +882,157 @@ export function validateNodesPlacement(params: {
 
   const collidingSet = new Set<string>();
   const crossingEdgeSet = new Set<string>();
+  let hasNodeOverlap = false;
+
+  const hasOverrides = Boolean(positionOverrides && positionOverrides.size > 0);
+  const spatial = !hasOverrides ? getNodeSpatialIndex(allNodes) : null;
 
   const activeNodes: Node<FactoryNodeData>[] = [];
-  const otherNodes: Node<FactoryNodeData>[] = [];
-  for (const n of allNodes) {
-    if (activeNodeIds.has(n.id)) activeNodes.push(n);
-    else otherNodes.push(n);
-  }
-
-  // 1. Active vs stationary nodes (and active vs active for safety)
-  for (let i = 0; i < activeNodes.length; i++) {
-    const a = activeNodes[i];
-    const boxA = getNodeBounds(a, positionOverrides?.get(a.id));
-
-    for (const b of otherNodes) {
-      const boxB = getNodeBounds(b, positionOverrides?.get(b.id));
-      const clearance = getPairClearance(a.data.buildingId, b.data.buildingId);
-      if (rectsOverlap(boxA, boxB, clearance)) {
-        collidingSet.add(a.id);
-        collidingSet.add(b.id);
-      }
+  if (spatial && activeNodeIds.size * 4 < allNodes.length) {
+    for (const id of activeNodeIds) {
+      const n = spatial.nodeById.get(id);
+      if (n) activeNodes.push(n);
     }
-
-    for (let j = i + 1; j < activeNodes.length; j++) {
-      const b = activeNodes[j];
-      const boxB = getNodeBounds(b, positionOverrides?.get(b.id));
-      const clearance = getPairClearance(a.data.buildingId, b.data.buildingId);
-      if (rectsOverlap(boxA, boxB, clearance)) {
-        collidingSet.add(a.id);
-        collidingSet.add(b.id);
-      }
+  } else {
+    for (let i = 0; i < allNodes.length; i++) {
+      const n = allNodes[i];
+      if (activeNodeIds.has(n.id)) activeNodes.push(n);
     }
   }
 
-  // 2. Underground tunnel crossing check (strictly no crossing/overlap between any two tunnels)
-  const segments = [
-    ...extractTunnelSegments(allNodes, allEdges, positionOverrides),
-    ...(extraTunnelSegments ?? []),
-  ];
+  // 1. Active vs stationary nodes (spatial-indexed O(K)) + active vs active
+  if (spatial) {
+    const activeBoxes = activeNodes.map((a) => spatial.entryById.get(a.id)?.bounds ?? getNodeBounds(a));
+    for (let i = 0; i < activeNodes.length; i++) {
+      const a = activeNodes[i];
+      const boxA = activeBoxes[i];
+      const maxPad = BUILDING_CLEARANCE_PX;
+      spatial.forEachInRect(
+        boxA.x - maxPad,
+        boxA.y - maxPad,
+        boxA.x + boxA.width + maxPad,
+        boxA.y + boxA.height + maxPad,
+        (entryB) => {
+          const b = entryB.node;
+          if (activeNodeIds.has(b.id)) return;
+          const clearance = getPairClearance(a.data.buildingId, b.data.buildingId);
+          if (rectsOverlap(boxA, entryB.bounds, clearance)) {
+            collidingSet.add(a.id);
+            collidingSet.add(b.id);
+            hasNodeOverlap = true;
+          }
+        },
+      );
+    }
 
-  for (let i = 0; i < segments.length; i++) {
-    const segA = segments[i];
-    const aActive =
-      activeNodeIds.has(segA.entryId) || activeNodeIds.has(segA.exitId);
-    for (let j = i + 1; j < segments.length; j++) {
-      const segB = segments[j];
-      const bActive =
-        activeNodeIds.has(segB.entryId) || activeNodeIds.has(segB.exitId);
-      if (!aActive && !bActive) continue;
+    if (activeNodes.length <= 64) {
+      for (let i = 0; i < activeNodes.length; i++) {
+        const a = activeNodes[i];
+        const boxA = activeBoxes[i];
+        for (let j = i + 1; j < activeNodes.length; j++) {
+          const b = activeNodes[j];
+          const boxB = activeBoxes[j];
+          const clearance = getPairClearance(a.data.buildingId, b.data.buildingId);
+          if (rectsOverlap(boxA, boxB, clearance)) {
+            collidingSet.add(a.id);
+            collidingSet.add(b.id);
+            hasNodeOverlap = true;
+          }
+        }
+      }
+    } else {
+      const activeSpatial = new NodeSpatialIndex(activeNodes);
+      for (let i = 0; i < activeNodes.length; i++) {
+        const a = activeNodes[i];
+        const boxA = activeBoxes[i];
+        activeSpatial.forEachInRect(
+          boxA.x - BUILDING_CLEARANCE_PX,
+          boxA.y - BUILDING_CLEARANCE_PX,
+          boxA.x + boxA.width + BUILDING_CLEARANCE_PX,
+          boxA.y + boxA.height + BUILDING_CLEARANCE_PX,
+          (entryB) => {
+            if (entryB.index <= i) return;
+            const b = entryB.node;
+            const clearance = getPairClearance(a.data.buildingId, b.data.buildingId);
+            if (rectsOverlap(boxA, entryB.bounds, clearance)) {
+              collidingSet.add(a.id);
+              collidingSet.add(b.id);
+              hasNodeOverlap = true;
+            }
+          },
+        );
+      }
+    }
+  } else {
+    const otherNodes: Node<FactoryNodeData>[] = [];
+    for (let i = 0; i < allNodes.length; i++) {
+      if (!activeNodeIds.has(allNodes[i].id)) otherNodes.push(allNodes[i]);
+    }
+    for (let i = 0; i < activeNodes.length; i++) {
+      const a = activeNodes[i];
+      const boxA = getNodeBounds(a, positionOverrides?.get(a.id));
+      for (let k = 0; k < otherNodes.length; k++) {
+        const b = otherNodes[k];
+        const boxB = getNodeBounds(b, positionOverrides?.get(b.id));
+        const clearance = getPairClearance(a.data.buildingId, b.data.buildingId);
+        if (rectsOverlap(boxA, boxB, clearance)) {
+          collidingSet.add(a.id);
+          collidingSet.add(b.id);
+          hasNodeOverlap = true;
+        }
+      }
+      for (let j = i + 1; j < activeNodes.length; j++) {
+        const b = activeNodes[j];
+        const boxB = getNodeBounds(b, positionOverrides?.get(b.id));
+        const clearance = getPairClearance(a.data.buildingId, b.data.buildingId);
+        if (rectsOverlap(boxA, boxB, clearance)) {
+          collidingSet.add(a.id);
+          collidingSet.add(b.id);
+          hasNodeOverlap = true;
+        }
+      }
+    }
+  }
 
-      if (segmentsCrossOrOverlap(segA.a, segA.b, segB.a, segB.b)) {
-        crossingEdgeSet.add(segA.edgeId);
-        crossingEdgeSet.add(segB.edgeId);
-        if (aActive) {
+  // 2. Underground tunnel crossing check (only active tunnel segments vs other tunnel segments)
+  const baseSegments = extractTunnelSegments(allNodes, allEdges, positionOverrides);
+  const segments =
+    extraTunnelSegments && extraTunnelSegments.length > 0
+      ? [...baseSegments, ...extraTunnelSegments]
+      : baseSegments;
+
+  if (segments.length > 1) {
+    const activeSegIndices: number[] = [];
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      if (
+        activeNodeIds.has(seg.entryId) ||
+        activeNodeIds.has(seg.exitId) ||
+        (extraTunnelSegments && i >= baseSegments.length)
+      ) {
+        activeSegIndices.push(i);
+      }
+    }
+
+    for (let ai = 0; ai < activeSegIndices.length; ai++) {
+      const idxA = activeSegIndices[ai];
+      const segA = segments[idxA];
+      for (let j = 0; j < segments.length; j++) {
+        if (j === idxA) continue;
+        const segB = segments[j];
+        const bActive =
+          activeNodeIds.has(segB.entryId) || activeNodeIds.has(segB.exitId);
+        if (bActive && j < idxA) continue;
+
+        if (segmentsCrossOrOverlap(segA.a, segA.b, segB.a, segB.b)) {
+          crossingEdgeSet.add(segA.edgeId);
+          crossingEdgeSet.add(segB.edgeId);
           collidingSet.add(segA.entryId);
           collidingSet.add(segA.exitId);
-        }
-        if (bActive) {
-          collidingSet.add(segB.entryId);
-          collidingSet.add(segB.exitId);
+          if (bActive) {
+            collidingSet.add(segB.entryId);
+            collidingSet.add(segB.exitId);
+          }
         }
       }
     }
@@ -510,20 +1040,6 @@ export function validateNodesPlacement(params: {
 
   if (collidingSet.size > 0 || crossingEdgeSet.size > 0) {
     const hasCrossing = crossingEdgeSet.size > 0;
-    const hasNodeOverlap =
-      collidingSet.size > 0 &&
-      (!hasCrossing ||
-        activeNodes.some(
-          (a) =>
-            otherNodes.some((b) =>
-              rectsOverlap(
-                getNodeBounds(a, positionOverrides?.get(a.id)),
-                getNodeBounds(b, positionOverrides?.get(b.id)),
-                getPairClearance(a.data.buildingId, b.data.buildingId),
-              ),
-            ),
-        ));
-
     const reason =
       hasCrossing && hasNodeOverlap
         ? '位置与其他建筑重叠，且地下隧道发生交叉'
@@ -560,16 +1076,28 @@ export function canPlaceSingleNodeAt(
     snapped,
   );
 
-  for (const other of existingNodes) {
-    const otherBox = getNodeBounds(other);
-    const clearance = getPairClearance(data.buildingId, other.data.buildingId);
-    if (rectsOverlap(candidateBox, otherBox, clearance)) {
-      return {
-        ok: false,
-        snapped,
-        reason: `目标位置与 [${other.data.label}] 重叠，禁止叠放`,
-      };
-    }
+  const spatial = getNodeSpatialIndex(existingNodes);
+  let hitLabel: string | undefined;
+  spatial.forEachInRect(
+    candidateBox.x - BUILDING_CLEARANCE_PX,
+    candidateBox.y - BUILDING_CLEARANCE_PX,
+    candidateBox.x + candidateBox.width + BUILDING_CLEARANCE_PX,
+    candidateBox.y + candidateBox.height + BUILDING_CLEARANCE_PX,
+    (entry) => {
+      const clearance = getPairClearance(data.buildingId, entry.node.data.buildingId);
+      if (rectsOverlap(candidateBox, entry.bounds, clearance)) {
+        hitLabel = entry.node.data.label;
+        return true;
+      }
+    },
+  );
+
+  if (hitLabel !== undefined) {
+    return {
+      ok: false,
+      snapped,
+      reason: `目标位置与 [${hitLabel}] 重叠，禁止叠放`,
+    };
   }
 
   return { ok: true, snapped };
@@ -618,21 +1146,38 @@ export function canPlaceTunnelPairAt(params: {
     height: COMPACT_BELT_NODE_SIZE,
   };
 
-  for (const other of params.existingNodes) {
-    if (params.ignoreNodeIds?.has(other.id)) continue;
-    const otherBox = getNodeBounds(other);
-    const clearance = getPairClearance('underground_tunnel', other.data.buildingId);
-    if (
-      rectsOverlap(entryBox, otherBox, clearance) ||
-      rectsOverlap(exitBox, otherBox, clearance)
-    ) {
-      return {
-        ok: false,
-        entryPos,
-        exitPos,
-        reason: `隧道口位置与 [${other.data.label}] 重叠，禁止叠放`,
-      };
-    }
+  const spatial = getNodeSpatialIndex(params.existingNodes);
+  let overlapLabel: string | undefined;
+  const checkPortalOverlap = (box: Rect2D) => {
+    spatial.forEachInRect(
+      box.x - COMPACT_NODE_CLEARANCE_PX,
+      box.y - COMPACT_NODE_CLEARANCE_PX,
+      box.x + box.width + COMPACT_NODE_CLEARANCE_PX,
+      box.y + box.height + COMPACT_NODE_CLEARANCE_PX,
+      (entry) => {
+        if (params.ignoreNodeIds?.has(entry.node.id)) return;
+        const clearance = getPairClearance(
+          'underground_tunnel',
+          entry.node.data.buildingId,
+        );
+        if (rectsOverlap(box, entry.bounds, clearance)) {
+          overlapLabel = entry.node.data.label;
+          return true;
+        }
+      },
+    );
+  };
+  checkPortalOverlap(entryBox);
+  if (overlapLabel === undefined) {
+    checkPortalOverlap(exitBox);
+  }
+  if (overlapLabel !== undefined) {
+    return {
+      ok: false,
+      entryPos,
+      exitPos,
+      reason: `隧道口位置与 [${overlapLabel}] 重叠，禁止叠放`,
+    };
   }
 
   const newA = getPortalCenter(entryPos);
@@ -748,9 +1293,11 @@ export function findNearestFreeGroupOffset(params: {
     params.groupEdges,
   );
 
+  const existingSpatial = getNodeSpatialIndex(params.existingNodes);
+
   const isOffsetValid = (offset: Point2D): boolean => {
     const snappedOff = snapPointToCanvasGrid(offset);
-    // Check node boxes against existing nodes
+    // Check node boxes against existing nodes via O(1) spatial hash grid
     for (let i = 0; i < params.groupNodes.length; i++) {
       const gn = params.groupNodes[i];
       const baseBox = groupBoxes[i];
@@ -764,16 +1311,24 @@ export function findNearestFreeGroupOffset(params: {
         width: baseBox.width,
         height: baseBox.height,
       };
-      for (const existing of params.existingNodes) {
-        const exBox = getNodeBounds(existing);
-        const clearance = getPairClearance(
-          gn.data.buildingId,
-          existing.data.buildingId,
-        );
-        if (rectsOverlap(shiftedBox, exBox, clearance)) {
-          return false;
-        }
-      }
+      let hit = false;
+      existingSpatial.forEachInRect(
+        shiftedBox.x - BUILDING_CLEARANCE_PX,
+        shiftedBox.y - BUILDING_CLEARANCE_PX,
+        shiftedBox.x + shiftedBox.width + BUILDING_CLEARANCE_PX,
+        shiftedBox.y + shiftedBox.height + BUILDING_CLEARANCE_PX,
+        (entry) => {
+          const clearance = getPairClearance(
+            gn.data.buildingId,
+            entry.node.data.buildingId,
+          );
+          if (rectsOverlap(shiftedBox, entry.bounds, clearance)) {
+            hit = true;
+            return true;
+          }
+        },
+      );
+      if (hit) return false;
     }
 
     // Check group tunnels against existing tunnels
@@ -1087,69 +1642,85 @@ export function checkBeltPolylineHitsBuildings(params: {
   targetNodeId?: string;
 }): BeltBuildingCollisionResult {
   const { points, nodes, sourceNodeId, targetNodeId } = params;
-  if (points.length < 2) {
+  if (points.length < 2 || nodes.length === 0) {
     return { ok: true, hitNodeIds: [] };
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
   }
 
   const hitIds: string[] = [];
   let firstHitLabel: string | null = null;
   const segCount = points.length - 1;
+  const spatial = getNodeSpatialIndex(nodes);
 
-  for (const node of nodes) {
-    const isSource = node.id === sourceNodeId;
-    const isTarget = node.id === targetNodeId;
-    const compact = isCompactBeltNode(node.data.buildingId);
+  spatial.forEachInRect(
+    minX - BELT_BUILDING_CLEARANCE - 2,
+    minY - BELT_BUILDING_CLEARANCE - 2,
+    maxX + BELT_BUILDING_CLEARANCE + 2,
+    maxY + BELT_BUILDING_CLEARANCE + 2,
+    (entry) => {
+      const node = entry.node;
+      const isSource = node.id === sourceNodeId;
+      const isTarget = node.id === targetNodeId;
+      const compact = entry.isCompact;
 
-    // Compact 20x20 belt splices at endpoints are connected flush on the belt
-    if ((isSource || isTarget) && compact) continue;
+      if ((isSource || isTarget) && compact) return;
 
-    const box = getNodeBounds(node);
-    // Endpoint buildings allow clean port contact along their perimeter (-2px inset after 14px weld trim);
-    // all intermediate buildings strictly block any belt contact (+2px clearance).
-    const padding =
-      isSource || isTarget ? -2 : compact ? -2 : BELT_BUILDING_CLEARANCE;
+      const box = entry.bounds;
+      const padding =
+        isSource || isTarget ? -2 : compact ? -2 : BELT_BUILDING_CLEARANCE;
 
-    let hit = false;
-    for (let i = 0; i < segCount; i++) {
-      const segA = points[i];
-      const segB = points[i + 1];
-      const trimStart = isSource && i === 0 ? BELT_PORT_WELD_TRIM_PX : 0;
-      const trimEnd =
-        isTarget && i === segCount - 1 ? BELT_PORT_WELD_TRIM_PX : 0;
+      let hit = false;
+      for (let i = 0; i < segCount; i++) {
+        const segA = points[i];
+        const segB = points[i + 1];
+        const trimStart = isSource && i === 0 ? BELT_PORT_WELD_TRIM_PX : 0;
+        const trimEnd =
+          isTarget && i === segCount - 1 ? BELT_PORT_WELD_TRIM_PX : 0;
 
-      if (trimStart > 0 || trimEnd > 0) {
-        const trimmed = trimSegmentEndsForBuilding(segA, segB, trimStart, trimEnd);
-        if (!trimmed) {
-          // Short port-exit / port-entry stub: only reject if its free end dives strictly inside the building body
-          if (
-            (trimStart > 0 && pointStrictlyInsideRect(segB, box, 2)) ||
-            (trimEnd > 0 && pointStrictlyInsideRect(segA, box, 2))
-          ) {
+        if (trimStart > 0 || trimEnd > 0) {
+          const trimmed = trimSegmentEndsForBuilding(segA, segB, trimStart, trimEnd);
+          if (!trimmed) {
+            if (
+              (trimStart > 0 && pointStrictlyInsideRect(segB, box, 2)) ||
+              (trimEnd > 0 && pointStrictlyInsideRect(segA, box, 2))
+            ) {
+              hit = true;
+              break;
+            }
+            continue;
+          }
+          if (segmentIntersectsRect(trimmed[0], trimmed[1], box, padding)) {
             hit = true;
             break;
           }
           continue;
         }
-        if (segmentIntersectsRect(trimmed[0], trimmed[1], box, padding)) {
+
+        if (segmentIntersectsRect(segA, segB, box, padding)) {
           hit = true;
           break;
         }
-        continue;
       }
 
-      if (segmentIntersectsRect(segA, segB, box, padding)) {
-        hit = true;
-        break;
+      if (hit) {
+        hitIds.push(node.id);
+        if (!firstHitLabel) {
+          firstHitLabel = node.data.label;
+        }
       }
-    }
-
-    if (hit) {
-      hitIds.push(node.id);
-      if (!firstHitLabel) {
-        firstHitLabel = node.data.label;
-      }
-    }
-  }
+    },
+  );
 
   if (hitIds.length > 0) {
     return {

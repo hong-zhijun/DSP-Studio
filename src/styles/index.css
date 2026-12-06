@@ -104,6 +104,11 @@
   padding: 0;
   border: none;
   background: transparent;
+  contain: layout style;
+}
+
+.react-flow__viewport {
+  will-change: transform;
 }
 
 .react-flow__node:not(.draggable) {

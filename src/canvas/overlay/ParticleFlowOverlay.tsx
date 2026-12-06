@@ -1,31 +1,40 @@
 import { useStoreApi, type InternalNode } from '@xyflow/react';
 import { useEffect, useRef } from 'react';
+import { canvasRenderBridge } from '@/canvas/CanvasLodContext';
 import {
   buildBeltEdgeGeometry,
   buildManualBeltPreviewPoints,
   buildPolylineGeometryFromPoints,
   computeUndergroundLegGeometry,
+  getEdgeSpatialIndex,
   resolveHandlePosition,
+  resolveNodeHandlePositionFromGraph,
   sampleGeometryAtDistance,
-  waypointSignature,
+  type Point2D,
   type PolylineGeometry,
+  type ResolvedHandle,
 } from '@/canvas/beltGeometry';
+import {
+  getNodeSpatialIndex,
+  type IndexedNodeEntry,
+  type NodeSpatialIndex,
+} from '@/canvas/layoutCollision';
 import { useCanvasInteractionStore } from '@/canvas/useCanvasInteractionStore';
-import type { BeltTier } from '@/data/belts';
+import { BELT_SPECS, type BeltTier } from '@/data/belts';
+import { BUILDINGS_BY_ID } from '@/data/buildings';
 import { ITEMS_BY_ID, type ItemId } from '@/data/items';
-import { isVeinCouplingBuildingPair } from '@/data/ports';
+import { getNodePorts } from '@/data/ports';
 import {
   SORTER_SPECS,
   countEdgeSorters,
   type SorterTier,
 } from '@/data/sorters';
+import type { NodeRuntimeMetrics } from '@/engine/protocol';
 import { useGraphStore, usePreferencesStore, useRuntimeStore } from '@/stores';
 import { getCanvasPalette, type CanvasPalette } from '@/styles/canvasPalette';
 import type {
   EngineeringEdgeData,
-  FactoryNodeData,
   ProliferatorTier,
-  ResolvedTheme,
   SemanticTone,
 } from '@/types';
 
@@ -87,27 +96,67 @@ function toneToColor(
   }
 }
 
-interface SprayColorCache {
-  theme: ResolvedTheme | null;
-  colors: Record<1 | 2 | 3, string>;
+function getSprayTierColor(
+  sprayLevel: ProliferatorTier,
+  palette: CanvasPalette,
+): string | null {
+  switch (sprayLevel) {
+    case 1:
+      return palette.orange;
+    case 2:
+      return palette.teal;
+    case 3:
+      return palette.blue;
+    default:
+      return null;
+  }
 }
 
-function readSprayTierColors(
-  theme: ResolvedTheme,
+function drawCadGridScreenSpace(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  vx: number,
+  vy: number,
+  zoom: number,
   palette: CanvasPalette,
-  cache: SprayColorCache,
-): Record<1 | 2 | 3, string> {
-  if (cache.theme === theme) return cache.colors;
-  const computed =
-    typeof document !== 'undefined'
-      ? getComputedStyle(document.documentElement)
-      : null;
-  const c1 = computed?.getPropertyValue('--accent-orange').trim() || palette.orange;
-  const c2 = computed?.getPropertyValue('--accent-teal').trim() || palette.teal;
-  const c3 = computed?.getPropertyValue('--accent-blue').trim() || palette.blue;
-  cache.theme = theme;
-  cache.colors = { 1: c1, 2: c2, 3: c3 };
-  return cache.colors;
+): void {
+  const minor = Math.max(8, 20 * zoom);
+  const major = minor * 5;
+
+  const startXMinor = ((vx % minor) + minor) % minor;
+  const startYMinor = ((vy % minor) + minor) % minor;
+  const startXMajor = ((vx % major) + major) % major;
+  const startYMajor = ((vy % major) + major) % major;
+
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = palette.gridMinor;
+  ctx.beginPath();
+  for (let x = startXMinor; x <= width; x += minor) {
+    const xr = Math.round(x) + 0.5;
+    ctx.moveTo(xr, 0);
+    ctx.lineTo(xr, height);
+  }
+  for (let y = startYMinor; y <= height; y += minor) {
+    const yr = Math.round(y) + 0.5;
+    ctx.moveTo(0, yr);
+    ctx.lineTo(width, yr);
+  }
+  ctx.stroke();
+
+  ctx.strokeStyle = palette.gridMajor;
+  ctx.beginPath();
+  for (let x = startXMajor; x <= width; x += major) {
+    const xr = Math.round(x) + 0.5;
+    ctx.moveTo(xr, 0);
+    ctx.lineTo(xr, height);
+  }
+  for (let y = startYMajor; y <= height; y += major) {
+    const yr = Math.round(y) + 0.5;
+    ctx.moveTo(0, yr);
+    ctx.lineTo(width, yr);
+  }
+  ctx.stroke();
 }
 
 function drawStackedPulseSquare(
@@ -258,25 +307,344 @@ function drawDoubleRailTrack(
   }
   ctx.stroke();
 
-  // 3. Animated directional chevrons (skipped when extremely zoomed out to save draw calls)
+  // 3. Animated directional chevrons — direct segment vector math in ONE batched stroke (zero save/rotate/restore)
   if (!drawChevrons || geom.totalLen < 22) return;
 
   const step = 20;
   ctx.strokeStyle = arrowColor;
   ctx.lineWidth = 1.3;
   ctx.lineCap = 'square';
-  for (let d = ((chevronOffset % step) + step) % step; d < geom.totalLen - 8; d += step) {
-    if (d < 8) continue;
-    const s = sampleGeometryAtDistance(geom, d);
-    ctx.save();
-    ctx.translate(s.x, s.y);
-    ctx.rotate(s.angle);
+  ctx.beginPath();
+
+  let targetDist = ((chevronOffset % step) + step) % step;
+  if (targetDist < 8) targetDist += step;
+  const maxDist = geom.totalLen - 8;
+  const segLens = geom.segLens;
+  let segStartDist = 0;
+
+  for (let sIdx = 0; sIdx < segLens.length && targetDist < maxDist; sIdx++) {
+    const segLen = segLens[sIdx];
+    if (segLen < 0.5) continue;
+    const segEndDist = segStartDist + segLen;
+    if (targetDist < segEndDist) {
+      const p0 = pts[sIdx];
+      const p1 = pts[sIdx + 1];
+      const ux = (p1.x - p0.x) / segLen;
+      const uy = (p1.y - p0.y) / segLen;
+      const px = -uy;
+      const py = ux;
+      while (targetDist < segEndDist && targetDist < maxDist) {
+        const local = targetDist - segStartDist;
+        const cx = p0.x + ux * local;
+        const cy = p0.y + uy * local;
+        ctx.moveTo(cx - ux * 3 - px * 3.2, cy - uy * 3 - py * 3.2);
+        ctx.lineTo(cx + ux * 2, cy + uy * 2);
+        ctx.lineTo(cx - ux * 3 + px * 3.2, cy - uy * 3 + py * 3.2);
+        targetDist += step;
+      }
+    }
+    segStartDist = segEndDist;
+  }
+  ctx.stroke();
+}
+
+function getVirtualOrDomNodeTopAnchor(
+  nodeId: string,
+  nodeLookup: ReadonlyMap<string, InternalNode>,
+  nodeSpatial: NodeSpatialIndex | null,
+): { x: number; y: number; selected: boolean } | null {
+  const internal = nodeLookup.get(nodeId);
+  if (internal?.measured?.width) {
+    const abs = internal.internals.positionAbsolute;
+    const w = internal.measured.width;
+    const h = internal.measured.height ?? 120;
+    return {
+      x: abs.x + w / 2,
+      y: abs.y + Math.min(18, h * 0.16),
+      selected: Boolean(internal.selected),
+    };
+  }
+  const entry = nodeSpatial?.entryById.get(nodeId);
+  if (!entry) return null;
+  const b = entry.bounds;
+  return {
+    x: b.x + b.width / 2,
+    y: b.y + Math.min(18, b.height * 0.16),
+    selected: Boolean(entry.node.selected),
+  };
+}
+
+function resolveVirtualOrDomHandle(
+  nodeId: string,
+  kind: 'source' | 'target',
+  handleId: string | null | undefined,
+  nodeLookup: ReadonlyMap<string, InternalNode>,
+  nodeSpatial: NodeSpatialIndex | null,
+): ResolvedHandle | null {
+  const internal = nodeLookup.get(nodeId);
+  if (internal?.measured?.width) {
+    return resolveHandlePosition(internal, kind, handleId);
+  }
+  const graphNode = nodeSpatial?.nodeById.get(nodeId);
+  if (!graphNode) return null;
+  return resolveNodeHandlePositionFromGraph(graphNode, kind, handleId);
+}
+
+function resolveNodeSemanticColor(
+  entry: IndexedNodeEntry,
+  metric: NodeRuntimeMetrics | undefined,
+  palette: CanvasPalette,
+): string {
+  const data = entry.node.data;
+  if (!data.enabled) return palette.fgMuted;
+  const status = metric?.status;
+  if (status === 'STARVED' || status === 'BLOCKED') return palette.red;
+  if (status === 'IDLE' || status === 'HALT') return palette.fgMuted;
+  if (data.buildingId === 'blueprint_module') return palette.purple;
+  const def = BUILDINGS_BY_ID[data.buildingId];
+  return toneToColor(def?.accent, palette);
+}
+
+function drawMacroSchematicNodes(
+  ctx: CanvasRenderingContext2D,
+  nodeSpatial: NodeSpatialIndex,
+  nodeLookup: ReadonlyMap<string, InternalNode>,
+  nodesById: Record<string, NodeRuntimeMetrics>,
+  conflictingNodeIds: ReadonlySet<string>,
+  viewMinX: number,
+  viewMinY: number,
+  viewMaxX: number,
+  viewMaxY: number,
+  zoom: number,
+  palette: CanvasPalette,
+): void {
+  const mountedDomIds = canvasRenderBridge.mountedDomNodeIds;
+  const visibleCards: IndexedNodeEntry[] = [];
+  const visibleCompacts: IndexedNodeEntry[] = [];
+
+  nodeSpatial.forEachInRect(viewMinX, viewMinY, viewMaxX, viewMaxY, (entry) => {
+    const id = entry.node.id;
+    if (mountedDomIds.has(id) && nodeLookup.get(id)?.measured?.width) {
+      return;
+    }
+    if (entry.isCompact) {
+      visibleCompacts.push(entry);
+    } else {
+      visibleCards.push(entry);
+    }
+  });
+
+  if (visibleCards.length === 0 && visibleCompacts.length === 0) return;
+
+  // Compact 20x20 splice nodes (belt junctions & tunnel portals)
+  if (visibleCompacts.length > 0) {
+    ctx.fillStyle = palette.bgPanel;
     ctx.beginPath();
-    ctx.moveTo(-3, -3.2);
-    ctx.lineTo(2, 0);
-    ctx.lineTo(-3, 3.2);
+    for (let i = 0; i < visibleCompacts.length; i++) {
+      const b = visibleCompacts[i].bounds;
+      ctx.rect(b.x + 1, b.y + 1, b.width - 2, b.height - 2);
+    }
+    ctx.fill();
+
+    ctx.lineWidth = Math.max(1.2, 1 / Math.max(zoom, 0.25));
+    ctx.strokeStyle = palette.borderStrong;
+    ctx.beginPath();
+    for (let i = 0; i < visibleCompacts.length; i++) {
+      const e = visibleCompacts[i];
+      if (e.node.selected) continue;
+      const b = e.bounds;
+      ctx.rect(b.x + 1, b.y + 1, b.width - 2, b.height - 2);
+    }
     ctx.stroke();
-    ctx.restore();
+
+    ctx.strokeStyle = palette.teal;
+    ctx.beginPath();
+    for (let i = 0; i < visibleCompacts.length; i++) {
+      const e = visibleCompacts[i];
+      if (!e.node.selected) continue;
+      const b = e.bounds;
+      ctx.rect(b.x, b.y, b.width, b.height);
+    }
+    ctx.stroke();
+  }
+
+  if (visibleCards.length === 0) return;
+
+  // Pass 1: Batched card body fill (1 GPU draw call for thousands of cards)
+  ctx.fillStyle = palette.bgPanel;
+  ctx.beginPath();
+  for (let i = 0; i < visibleCards.length; i++) {
+    const b = visibleCards[i].bounds;
+    ctx.rect(b.x, b.y, b.width, b.height);
+  }
+  ctx.fill();
+
+  // Pass 2: Batched header strip fill
+  if (zoom >= 0.11) {
+    ctx.fillStyle = palette.bgHeader;
+    ctx.beginPath();
+    for (let i = 0; i < visibleCards.length; i++) {
+      const b = visibleCards[i].bounds;
+      ctx.rect(b.x + 1, b.y + 1, b.width - 2, Math.min(24, b.height - 2));
+    }
+    ctx.fill();
+  }
+
+  // Pass 3: Batched normal / selected / conflicting borders
+  const borderWidth = Math.max(1.1, 0.9 / Math.max(zoom, 0.2));
+  const selectedCards: IndexedNodeEntry[] = [];
+  const conflictCards: IndexedNodeEntry[] = [];
+
+  ctx.strokeStyle = palette.borderStrong;
+  ctx.lineWidth = borderWidth;
+  ctx.beginPath();
+  for (let i = 0; i < visibleCards.length; i++) {
+    const entry = visibleCards[i];
+    if (conflictingNodeIds.has(entry.node.id)) {
+      conflictCards.push(entry);
+      continue;
+    }
+    if (entry.node.selected) {
+      selectedCards.push(entry);
+      continue;
+    }
+    const b = entry.bounds;
+    ctx.rect(b.x, b.y, b.width, b.height);
+  }
+  ctx.stroke();
+
+  if (selectedCards.length > 0) {
+    ctx.strokeStyle = palette.tealSoft;
+    ctx.lineWidth = Math.max(4, 3 / Math.max(zoom, 0.2));
+    ctx.beginPath();
+    for (let i = 0; i < selectedCards.length; i++) {
+      const b = selectedCards[i].bounds;
+      ctx.rect(b.x - 1, b.y - 1, b.width + 2, b.height + 2);
+    }
+    ctx.stroke();
+
+    ctx.strokeStyle = palette.teal;
+    ctx.lineWidth = Math.max(2, 1.5 / Math.max(zoom, 0.2));
+    ctx.beginPath();
+    for (let i = 0; i < selectedCards.length; i++) {
+      const b = selectedCards[i].bounds;
+      ctx.rect(b.x, b.y, b.width, b.height);
+    }
+    ctx.stroke();
+  }
+
+  if (conflictCards.length > 0) {
+    ctx.strokeStyle = palette.red;
+    ctx.lineWidth = Math.max(2.4, 1.8 / Math.max(zoom, 0.2));
+    ctx.beginPath();
+    for (let i = 0; i < conflictCards.length; i++) {
+      const b = conflictCards[i].bounds;
+      ctx.rect(b.x, b.y, b.width, b.height);
+    }
+    ctx.stroke();
+  }
+
+  // Pass 4: Batched 3px left semantic status bars + bottom buffer fill
+  const accentBuckets = new Map<string, IndexedNodeEntry[]>();
+  const showBufferBar = zoom >= 0.16;
+  for (let i = 0; i < visibleCards.length; i++) {
+    const entry = visibleCards[i];
+    const col = resolveNodeSemanticColor(
+      entry,
+      nodesById[entry.node.id],
+      palette,
+    );
+    let bucket = accentBuckets.get(col);
+    if (!bucket) {
+      bucket = [];
+      accentBuckets.set(col, bucket);
+    }
+    bucket.push(entry);
+  }
+
+  const barW = Math.max(3, 1.8 / Math.max(zoom, 0.25));
+  for (const [col, list] of accentBuckets) {
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    for (let i = 0; i < list.length; i++) {
+      const entry = list[i];
+      const b = entry.bounds;
+      ctx.rect(b.x, b.y, barW, b.height);
+      if (showBufferBar) {
+        const m = nodesById[entry.node.id];
+        const ratio = Math.max(
+          0,
+          Math.min(1, m?.bufferRatio ?? m?.loadRatio ?? 0),
+        );
+        if (ratio > 0.04) {
+          ctx.rect(
+            b.x + 8,
+            b.y + b.height - 9,
+            (b.width - 16) * ratio,
+            4,
+          );
+        }
+      }
+    }
+    ctx.fill();
+  }
+
+  // Pass 5: Crisp [CODE] + Label & Square Port Terminals when readable (zoom >= 0.18 and bounded count)
+  if (zoom >= 0.18 && visibleCards.length <= 900) {
+    ctx.fillStyle = palette.blue;
+    ctx.beginPath();
+    for (let i = 0; i < visibleCards.length; i++) {
+      const entry = visibleCards[i];
+      const ports = getNodePorts(entry.node.data);
+      for (let p = 0; p < ports.inputs.length; p++) {
+        const h = resolveNodeHandlePositionFromGraph(
+          entry.node,
+          'target',
+          ports.inputs[p].id,
+        );
+        ctx.rect(h.x - 3.5, h.y - 3.5, 7, 7);
+      }
+    }
+    ctx.fill();
+
+    ctx.fillStyle = palette.teal;
+    ctx.beginPath();
+    for (let i = 0; i < visibleCards.length; i++) {
+      const entry = visibleCards[i];
+      const ports = getNodePorts(entry.node.data);
+      for (let p = 0; p < ports.outputs.length; p++) {
+        const h = resolveNodeHandlePositionFromGraph(
+          entry.node,
+          'source',
+          ports.outputs[p].id,
+        );
+        ctx.rect(h.x - 3.5, h.y - 3.5, 7, 7);
+      }
+    }
+    ctx.fill();
+
+    ctx.font =
+      '700 11px "JetBrains Mono", "SFMono-Regular", Consolas, "PingFang SC", monospace';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = palette.fgPrimary;
+    for (let i = 0; i < visibleCards.length; i++) {
+      const entry = visibleCards[i];
+      const b = entry.bounds;
+      const data = entry.node.data;
+      const code =
+        data.buildingId === 'blueprint_module'
+          ? (data.blueprint?.code ?? 'MOD')
+          : (BUILDINGS_BY_ID[data.buildingId]?.code ?? 'UNT');
+      const stackTxt = data.stackCount > 1 ? ` ×${data.stackCount}` : '';
+      const rawTitle = `[${code}] ${data.label}${stackTxt}`;
+      const maxChars = Math.max(8, Math.floor((b.width - 20) / 7));
+      const title =
+        rawTitle.length > maxChars
+          ? `${rawTitle.slice(0, maxChars - 1)}…`
+          : rawTitle;
+      ctx.fillText(title, b.x + 9, b.y + 13);
+    }
   }
 }
 
@@ -287,16 +655,6 @@ function hashString01(str: string): number {
     h = Math.imul(h, 16777619);
   }
   return ((h >>> 0) % 1000) / 1000;
-}
-
-function getNodeTopAnchor(nodeInternal: InternalNode): { x: number; y: number } {
-  const abs = nodeInternal.internals.positionAbsolute;
-  const w = nodeInternal.measured?.width ?? 256;
-  const h = nodeInternal.measured?.height ?? 120;
-  return {
-    x: abs.x + w / 2,
-    y: abs.y + Math.min(18, h * 0.16),
-  };
 }
 
 function evalQuadBezier(
@@ -599,25 +957,6 @@ export function ParticleFlowOverlay() {
     let rafId = 0;
     let lastTime = performance.now();
     let elapsedSec = 0;
-    const sprayColorCache: SprayColorCache = {
-      theme: null,
-      colors: { 1: '', 2: '', 3: '' },
-    };
-
-    // Per-edge polyline geometry cache keyed by edge.id to avoid per-frame SVG parsing
-    const geomCache = new Map<
-      string,
-      {
-        sx: number;
-        sy: number;
-        sp: string;
-        tx: number;
-        ty: number;
-        tp: string;
-        wpSig: string;
-        geom: PolylineGeometry;
-      }
-    >();
 
     const renderFrame = (now: number) => {
       const dtSec = Math.min((now - lastTime) / 1000, 0.1);
@@ -633,19 +972,29 @@ export function ParticleFlowOverlay() {
       const [vx, vy, zoom] = rfState.transform;
       const prefs = usePreferencesStore.getState();
       const palette = getCanvasPalette(prefs.resolvedTheme);
-      const sprayColors = readSprayTierColors(
-        prefs.resolvedTheme,
-        palette,
-        sprayColorCache,
-      );
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
       fCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
       fCtx.clearRect(0, 0, width, height);
 
-      const edges = rfState.edges;
+      // Layer 0: Crisp dual-layer orthogonal CAD grid in screen space (2 strokes total, zero React re-renders)
+      if (prefs.showGrid && zoom > 0.01) {
+        drawCadGridScreenSpace(ctx, width, height, vx, vy, zoom, palette);
+      }
+
+      const graphState = useGraphStore.getState();
+      const activeBoardId = graphState.activeBoardId;
+      const currGraph = graphState.graphs[activeBoardId];
+      const boardNodes = currGraph?.nodes ?? [];
+      const boardEdges = currGraph?.edges ?? [];
       const nodeLookup = rfState.nodeLookup;
+      const nodeSpatial =
+        boardNodes.length > 0 ? getNodeSpatialIndex(boardNodes) : null;
+      const edgeSpatial =
+        boardNodes.length > 0 && boardEdges.length > 0
+          ? getEdgeSpatialIndex(boardNodes, boardEdges)
+          : null;
 
       // World-space viewport culling bounds (padded by 80px)
       const pad = zoom > 0.01 ? 80 / zoom : 80;
@@ -654,360 +1003,502 @@ export function ParticleFlowOverlay() {
       const viewMaxX = zoom > 0.01 ? (width - vx) / zoom + pad : Infinity;
       const viewMaxY = zoom > 0.01 ? (height - vy) / zoom + pad : Infinity;
 
-      if (edges.length > 0 && zoom > 0.01) {
+      const interaction = useCanvasInteractionStore.getState();
+      const edgeWpPreview = interaction.edgeWaypointPreview;
+      const mountedDomEdgeIds = canvasRenderBridge.mountedDomEdgeIds;
+
+      const edgeStatusPills: Array<{
+        x: number;
+        y: number;
+        text: string;
+        color: string;
+      }> = [];
+
+      // Layer 1: Spatial-culled conveyor belts, underground dashed spans & vein links
+      if (edgeSpatial && zoom > 0.01) {
         ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, dpr * vx, dpr * vy);
 
         // LOD cross-fade centered at zoom = 0.65 (0.58 -> 0.72)
         const iconAlpha = Math.max(0, Math.min(1, (zoom - 0.58) / 0.14));
         const showChevrons = zoom >= 0.36;
+        const isExtremeMacroBeltLod = zoom < 0.22;
+        const macroRailBuckets = isExtremeMacroBeltLod
+          ? new Map<string, Point2D[][]>()
+          : null;
 
-        // Prune stale geometry cache entries when edges were deleted/switched
-        if (geomCache.size > edges.length + 64) {
-          const liveIds = new Set(edges.map((e) => e.id));
-          for (const cachedId of geomCache.keys()) {
-            if (!liveIds.has(cachedId)) geomCache.delete(cachedId);
-          }
-        }
+        edgeSpatial.forEachInRect(
+          viewMinX,
+          viewMinY,
+          viewMaxX,
+          viewMaxY,
+          (entry) => {
+            const edge = entry.edge;
+            const eIdx = entry.index;
+            const edgeData = edge.data as EngineeringEdgeData | undefined;
+            const isMountedInDom = mountedDomEdgeIds.has(edge.id);
 
-        const interaction = useCanvasInteractionStore.getState();
-        const edgeWpPreview = interaction.edgeWaypointPreview;
+            // Use pre-built spatial geometry unless endpoint is actively sub-grid dragging in DOM or waypoint-previewing
+            let geom = entry.geom;
+            const hasWpPreview =
+              edgeWpPreview !== null && edgeWpPreview.edgeId === edge.id;
+            const srcInt = nodeLookup.get(edge.source);
+            const tgtInt = nodeLookup.get(edge.target);
+            const srcMovedSubgrid =
+              Boolean(srcInt?.measured?.width) &&
+              (Math.abs(
+                srcInt!.internals.positionAbsolute.x - entry.srcNode.position.x,
+              ) > 0.5 ||
+                Math.abs(
+                  srcInt!.internals.positionAbsolute.y - entry.srcNode.position.y,
+                ) > 0.5);
+            const tgtMovedSubgrid =
+              Boolean(tgtInt?.measured?.width) &&
+              (Math.abs(
+                tgtInt!.internals.positionAbsolute.x - entry.tgtNode.position.x,
+              ) > 0.5 ||
+                Math.abs(
+                  tgtInt!.internals.positionAbsolute.y - entry.tgtNode.position.y,
+                ) > 0.5);
 
-        for (let eIdx = 0; eIdx < edges.length; eIdx++) {
-          const edge = edges[eIdx];
-          const srcNode = nodeLookup.get(edge.source);
-          const tgtNode = nodeLookup.get(edge.target);
-          if (!srcNode || !tgtNode) continue;
-
-          const start = resolveHandlePosition(
-            srcNode,
-            'source',
-            edge.sourceHandle,
-          );
-          const end = resolveHandlePosition(
-            tgtNode,
-            'target',
-            edge.targetHandle,
-          );
-
-          const edgeData = edge.data as EngineeringEdgeData | undefined;
-          const activeWaypoints =
-            edgeWpPreview && edgeWpPreview.edgeId === edge.id
-              ? edgeWpPreview.waypoints
-              : edgeData?.waypoints;
-          const wpSig = waypointSignature(activeWaypoints);
-
-          // Fast endpoint AABB pre-cull (skipped for custom-waypoint belts that may detour)
-          if (!activeWaypoints || activeWaypoints.length === 0) {
-            const preMinX = (start.x < end.x ? start.x : end.x) - 300;
-            const preMaxX = (start.x > end.x ? start.x : end.x) + 300;
-            const preMinY = (start.y < end.y ? start.y : end.y) - 300;
-            const preMaxY = (start.y > end.y ? start.y : end.y) + 300;
-            if (
-              preMaxX < viewMinX ||
-              preMinX > viewMaxX ||
-              preMaxY < viewMinY ||
-              preMinY > viewMaxY
-            ) {
-              continue;
-            }
-          }
-
-          let cached = geomCache.get(edge.id);
-          if (
-            !cached ||
-            cached.sx !== start.x ||
-            cached.sy !== start.y ||
-            cached.sp !== start.position ||
-            cached.tx !== end.x ||
-            cached.ty !== end.y ||
-            cached.tp !== end.position ||
-            cached.wpSig !== wpSig
-          ) {
-            cached = {
-              sx: start.x,
-              sy: start.y,
-              sp: start.position,
-              tx: end.x,
-              ty: end.y,
-              tp: end.position,
-              wpSig,
-              geom: buildBeltEdgeGeometry(start, end, activeWaypoints),
-            };
-            geomCache.set(edge.id, cached);
-          }
-          const geom = cached.geom;
-
-          // O(1) exact viewport AABB cull
-          if (
-            geom.maxX < viewMinX ||
-            geom.minX > viewMaxX ||
-            geom.maxY < viewMinY ||
-            geom.minY > viewMaxY
-          ) {
-            continue;
-          }
-
-          const srcData = srcNode.data as FactoryNodeData | undefined;
-          const tgtData = tgtNode.data as FactoryNodeData | undefined;
-
-          const isVeinCoupling =
-            edgeData?.isVeinCoupling === true ||
-            isVeinCouplingBuildingPair(srcData?.buildingId, tgtData?.buildingId);
-          const isUnderground =
-            edgeData?.isUnderground === true ||
-            (edge.sourceHandle === 'ug-out' && edge.targetHandle === 'ug-in');
-
-          const edgeMetric = runtime.edgesById[edge.id];
-          const beltTier: BeltTier = edgeData?.beltTier ?? 1;
-          const tierStyle = getTierVisualStyle(beltTier, palette);
-          const utilization = edgeMetric?.utilization ?? 0;
-          const isBlocked = Boolean(edgeMetric?.blocked);
-          const isOverloaded = !isBlocked && utilization > 0.92;
-          const isActive = Boolean(edgeMetric?.active);
-          const isPausedWithCargo =
-            speed === 0 && (edgeMetric?.flowRatePerMin ?? 0) > 0.05;
-          const hasCargo = isActive || isPausedWithCargo;
-          const isSelected = Boolean(edge.selected);
-
-          const itemId = edgeMetric?.itemId ?? edgeData?.itemId ?? null;
-          const stackLayers: 1 | 2 | 4 = edgeMetric?.stackLayers ?? 1;
-          const sprayLevel: ProliferatorTier = edgeMetric?.sprayLevel ?? 0;
-          const sprayColor = sprayLevel !== 0 ? sprayColors[sprayLevel] : null;
-          const itemColor = isBlocked
-            ? palette.red
-            : isOverloaded
-              ? palette.orange
-              : toneToColor(edgeMetric?.itemTone ?? edgeData?.tone, palette);
-
-          // Case A: Underground tunnel span — subtle dashed pulses only (SVG draws dashed engineering path)
-          if (isUnderground) {
-            if (hasCargo || isBlocked) {
-              const spacing = 46;
-              const offset = isBlocked
-                ? 14
-                : (elapsedSec * tierStyle.speedPxPerSec * 0.8 + eIdx * 11) % spacing;
-              const ugAlpha = isBlocked ? 0.75 : 0.65;
-              const ugColor = isBlocked ? palette.red : itemColor;
-              for (let d = offset; d < geom.totalLen - 8; d += spacing) {
-                if (d < 8) continue;
-                const pt = sampleGeometryAtDistance(geom, d);
-                if (stackLayers > 1 || sprayColor) {
-                  drawStackedPulseSquare(
-                    ctx,
-                    pt.x,
-                    pt.y,
-                    ugColor,
-                    sprayColor,
-                    palette.beltBed,
-                    stackLayers,
-                    ugAlpha,
+            if (hasWpPreview || srcMovedSubgrid || tgtMovedSubgrid) {
+              const start = srcInt?.measured?.width
+                ? resolveHandlePosition(srcInt, 'source', edge.sourceHandle)
+                : resolveNodeHandlePositionFromGraph(
+                    entry.srcNode,
+                    'source',
+                    edge.sourceHandle,
                   );
-                } else {
-                  ctx.fillStyle = ugColor;
-                  ctx.globalAlpha = ugAlpha;
-                  ctx.fillRect(pt.x - 2.5, pt.y - 2.5, 5, 5);
-                }
+              const end = tgtInt?.measured?.width
+                ? resolveHandlePosition(tgtInt, 'target', edge.targetHandle)
+                : resolveNodeHandlePositionFromGraph(
+                    entry.tgtNode,
+                    'target',
+                    edge.targetHandle,
+                  );
+              const activeWaypoints = hasWpPreview
+                ? edgeWpPreview!.waypoints
+                : edgeData?.waypoints;
+              geom = buildBeltEdgeGeometry(
+                start,
+                end,
+                !entry.isUnderground && !entry.isVeinCoupling
+                  ? activeWaypoints
+                  : undefined,
+              );
+              if (
+                geom.maxX < viewMinX ||
+                geom.minX > viewMaxX ||
+                geom.maxY < viewMinY ||
+                geom.minY > viewMaxY
+              ) {
+                return;
               }
-              ctx.globalAlpha = 1;
             }
-            continue;
-          }
 
-          // Case B: Vein-to-extractor coupling — lightweight extraction pulses (no conveyor rails)
-          if (isVeinCoupling) {
-            if (hasCargo || isBlocked) {
-              const spacing = 34;
-              const offset = isBlocked
-                ? 12
-                : (elapsedSec * 52 + eIdx * 9) % spacing;
-              ctx.fillStyle = isBlocked ? palette.red : itemColor;
-              for (let d = offset; d < geom.totalLen - 6; d += spacing) {
-                if (d < 6) continue;
-                const pt = sampleGeometryAtDistance(geom, d);
-                ctx.fillRect(pt.x - 2.5, pt.y - 2.5, 5, 5);
-              }
-            }
-            continue;
-          }
+            const srcData = entry.srcNode.data;
+            const tgtData = entry.tgtNode.data;
+            const isVeinCoupling = entry.isVeinCoupling;
+            const isUnderground = entry.isUnderground;
 
-          // Case C: Surface Double-Rail Conveyor Belt (Scheme 2 LOD)
-          const isPreviewBlocked =
-            (edgeWpPreview?.edgeId === edge.id && edgeWpPreview.blocked) ||
-            interaction.conflictingEdgeIds.has(edge.id);
-          const railColor = isPreviewBlocked
-            ? palette.red
-            : isSelected
-              ? palette.teal
-              : isBlocked
+            const edgeMetric = runtime.edgesById[edge.id];
+            const beltTier: BeltTier = edgeData?.beltTier ?? 1;
+            const tierStyle = getTierVisualStyle(beltTier, palette);
+            const utilization = edgeMetric?.utilization ?? 0;
+            const isBlocked = Boolean(edgeMetric?.blocked);
+            const isOverloaded =
+              !isBlocked && !isVeinCoupling && utilization > 0.92;
+            const isActive = Boolean(edgeMetric?.active);
+            const isPausedWithCargo =
+              speed === 0 && (edgeMetric?.flowRatePerMin ?? 0) > 0.05;
+            const hasCargo = isActive || isPausedWithCargo;
+            const isSelected = Boolean(edge.selected);
+
+            const itemId = edgeMetric?.itemId ?? edgeData?.itemId ?? null;
+            const stackLayers: 1 | 2 | 4 = edgeMetric?.stackLayers ?? 1;
+            const sprayLevel: ProliferatorTier = edgeMetric?.sprayLevel ?? 0;
+            const sprayColor = getSprayTierColor(sprayLevel, palette);
+            const itemColor = isBlocked
+              ? palette.red
+              : isOverloaded
+                ? palette.orange
+                : toneToColor(edgeMetric?.itemTone ?? edgeData?.tone, palette);
+
+            // Queue compact status nameplate for unmounted blocked/overloaded/underground edges at readable zoom
+            if (
+              !isMountedInDom &&
+              zoom >= 0.45 &&
+              edgeStatusPills.length < 64 &&
+              (isBlocked || isOverloaded || isUnderground)
+            ) {
+              const flowRate = edgeMetric?.flowRatePerMin ?? 0;
+              const cap =
+                edgeMetric?.capacityPerMin ?? BELT_SPECS[beltTier].ratePerMin;
+              const prefix = isUnderground
+                ? (edgeData?.label ?? '地下隧道')
+                : BELT_SPECS[beltTier].code;
+              const statusTxt = isBlocked
+                ? `${prefix} · BLOCKED`
+                : isOverloaded
+                  ? `${prefix} · FULL ${flowRate.toFixed(0)}/${cap.toFixed(0)}/m`
+                  : `${prefix} · ${flowRate.toFixed(0)}/m`;
+              const pillColor = isBlocked
                 ? palette.red
                 : isOverloaded
                   ? palette.orange
-                  : tierStyle.rail;
-          const arrowColor = isBlocked
-            ? palette.redSoft
-            : isOverloaded
-              ? palette.orange
-              : tierStyle.arrow;
-
-          const chevronOffset =
-            isBlocked || speed === 0
-              ? 0
-              : elapsedSec * tierStyle.speedPxPerSec * (isActive ? 0.72 : 0.24);
-
-          const trackWidth = beltTier === 3 ? 13 : beltTier === 2 ? 12 : 11;
-          drawDoubleRailTrack(
-            ctx,
-            geom,
-            trackWidth,
-            railColor,
-            palette.beltBed,
-            arrowColor,
-            chevronOffset,
-            showChevrons,
-          );
-
-          // Draw square mechanical Sorter (claw) collars on sorter-gated endpoint ports
-          if (geom.totalLen >= 24 && zoom >= 0.35) {
-            const sorterEndpoints = countEdgeSorters({
-              sourceBuildingId: srcData?.buildingId,
-              targetBuildingId: tgtData?.buildingId,
-              sourceHandle: edge.sourceHandle,
-              targetHandle: edge.targetHandle,
-              sourceBlueprint: srcData?.blueprint,
-              targetBlueprint: tgtData?.blueprint,
-            });
-            if (sorterEndpoints.count > 0) {
-              const sorterTier: SorterTier =
-                edgeMetric?.sorterTier ?? edgeData?.sorterTier ?? beltTier;
-              const sorterTone = SORTER_SPECS[sorterTier]?.tone ?? 'orange';
-              const clawColor = toneToColor(sorterTone, palette);
-              const isClawBottleneck = Boolean(edgeMetric?.sorterBottlenecked);
-              if (sorterEndpoints.srcNeedsSorter) {
-                drawSorterCollar(
-                  ctx,
-                  geom,
-                  9,
-                  clawColor,
-                  isClawBottleneck,
-                  palette,
-                );
-              }
-              if (sorterEndpoints.tgtNeedsSorter) {
-                drawSorterCollar(
-                  ctx,
-                  geom,
-                  geom.totalLen - 9,
-                  clawColor,
-                  isClawBottleneck,
-                  palette,
-                );
-              }
-            }
-          }
-
-          // Draw flowing cargo items / pulses along belt up to physical fillProgress front
-          const fillProgress =
-            edgeMetric?.fillProgress ?? (hasCargo || isBlocked ? 1 : 0);
-          if ((!hasCargo && !isBlocked) || fillProgress <= 0.01) continue;
-
-          // Cargo spacing tightens subtly under higher utilization or jam
-          const spacing = isBlocked
-            ? 24
-            : Math.max(24, 42 - utilization * 14);
-          const speedMult = hasCargo ? 0.55 + utilization * 0.45 : 0;
-          const cargoOffset = isBlocked
-            ? 14
-            : (elapsedSec * tierStyle.speedPxPerSec * speedMult + eIdx * 13) %
-              spacing;
-
-          const icon =
-            iconAlpha > 0.01 && itemId ? getPredecodedItemIcon(itemId) : null;
-          const maxCargoDist = Math.min(
-            geom.totalLen - 10,
-            Math.max(10, geom.totalLen * fillProgress),
-          );
-
-          for (let d = cargoOffset; d < maxCargoDist; d += spacing) {
-            if (d < 10) continue;
-            const pt = sampleGeometryAtDistance(geom, d);
-
-            // Far-zoom solid square pulse (6x6 per AGENTS.md spec, stepped stack + spray border)
-            if (iconAlpha < 0.99 || !icon) {
-              const pulseAlpha = icon ? 1 - iconAlpha : 1;
-              drawStackedPulseSquare(
-                ctx,
-                pt.x,
-                pt.y,
-                itemColor,
-                sprayColor,
-                palette.beltBed,
-                stackLayers,
-                pulseAlpha,
-              );
+                  : !isActive
+                    ? palette.fgMuted
+                    : itemColor;
+              edgeStatusPills.push({
+                x: geom.labelX,
+                y: geom.labelY,
+                text: statusTxt,
+                color: pillColor,
+              });
             }
 
-            // Near-zoom real pre-decoded item icon on crisp engineering tray
-            if (iconAlpha > 0.01 && icon) {
-              // Stepped backing trays for x2 / x4 piled streams
-              if (stackLayers === 4) {
-                ctx.globalAlpha = iconAlpha * 0.36;
-                ctx.fillStyle = palette.beltTrayBg;
-                ctx.fillRect(pt.x - 4, pt.y - 4, 16, 16);
-                ctx.strokeStyle = sprayColor ?? palette.blue;
-                ctx.lineWidth = 1;
-                ctx.strokeRect(pt.x - 4, pt.y - 4, 16, 16);
-              }
-              if (stackLayers >= 2) {
-                ctx.globalAlpha = iconAlpha * 0.62;
-                ctx.fillStyle = palette.beltTrayBg;
-                ctx.fillRect(pt.x - 6, pt.y - 6, 16, 16);
-                ctx.strokeStyle = sprayColor ?? palette.blue;
-                ctx.lineWidth = 1;
-                ctx.strokeRect(pt.x - 6, pt.y - 6, 16, 16);
-              }
-
-              ctx.globalAlpha = iconAlpha;
-              ctx.fillStyle = palette.beltTrayBg;
-              ctx.fillRect(pt.x - 8, pt.y - 8, 16, 16);
-              ctx.strokeStyle = isBlocked
-                ? palette.red
-                : sprayColor
-                  ? sprayColor
+            // Case A: Underground tunnel span
+            if (isUnderground) {
+              if (!isMountedInDom) {
+                const ugStroke = isBlocked
+                  ? palette.red
                   : isOverloaded
                     ? palette.orange
-                    : palette.beltTrayBorder;
-              ctx.lineWidth = sprayColor ? 1.35 : 1;
-              ctx.strokeRect(pt.x - 8, pt.y - 8, 16, 16);
-              ctx.drawImage(icon, pt.x - 7, pt.y - 7, 14, 14);
-
-              // Crisp corner pip marking active proliferator spray coating
-              if (sprayColor) {
-                ctx.fillStyle = sprayColor;
-                ctx.fillRect(pt.x + 4.5, pt.y - 7.5, 3, 3);
+                    : beltTier === 3
+                      ? palette.blue
+                      : beltTier === 2
+                        ? palette.teal
+                        : palette.orange;
+                ctx.save();
+                ctx.globalAlpha = 0.78;
+                ctx.strokeStyle = ugStroke;
+                ctx.lineWidth = Math.max(2.1, 1.4 / Math.max(zoom, 0.2));
+                ctx.setLineDash([7, 5]);
+                ctx.beginPath();
+                for (let p = 0; p < geom.points.length; p++) {
+                  const pt = geom.points[p];
+                  if (p === 0) ctx.moveTo(pt.x, pt.y);
+                  else ctx.lineTo(pt.x, pt.y);
+                }
+                ctx.stroke();
+                ctx.restore();
               }
+              if ((hasCargo || isBlocked) && zoom >= 0.14) {
+                const spacing = 46;
+                const offset = isBlocked
+                  ? 14
+                  : (elapsedSec * tierStyle.speedPxPerSec * 0.8 + eIdx * 11) %
+                    spacing;
+                const ugAlpha = isBlocked ? 0.75 : 0.65;
+                const ugColor = isBlocked ? palette.red : itemColor;
+                for (let d = offset; d < geom.totalLen - 8; d += spacing) {
+                  if (d < 8) continue;
+                  const pt = sampleGeometryAtDistance(geom, d);
+                  if ((stackLayers > 1 || sprayColor) && zoom >= 0.28) {
+                    drawStackedPulseSquare(
+                      ctx,
+                      pt.x,
+                      pt.y,
+                      ugColor,
+                      sprayColor,
+                      palette.beltBed,
+                      stackLayers,
+                      ugAlpha,
+                    );
+                  } else {
+                    ctx.fillStyle = ugColor;
+                    ctx.globalAlpha = ugAlpha;
+                    ctx.fillRect(pt.x - 2.5, pt.y - 2.5, 5, 5);
+                  }
+                }
+                ctx.globalAlpha = 1;
+              }
+              return;
+            }
 
-              // Compact bottom-right pip ticks marking x2 / x4 stacked layers
-              if (stackLayers > 1) {
-                ctx.fillStyle = palette.blue;
-                ctx.fillRect(pt.x + 5, pt.y + 5, 2.5, 2.5);
-                if (stackLayers === 4) {
-                  ctx.fillRect(pt.x + 1.5, pt.y + 5, 2.5, 2.5);
+            // Case B: Vein-to-extractor coupling
+            if (isVeinCoupling) {
+              if (!isMountedInDom) {
+                ctx.save();
+                ctx.globalAlpha = 0.65;
+                ctx.strokeStyle = isBlocked ? palette.red : palette.blue;
+                ctx.lineWidth = Math.max(1.8, 1.2 / Math.max(zoom, 0.2));
+                ctx.setLineDash([4, 3]);
+                ctx.beginPath();
+                for (let p = 0; p < geom.points.length; p++) {
+                  const pt = geom.points[p];
+                  if (p === 0) ctx.moveTo(pt.x, pt.y);
+                  else ctx.lineTo(pt.x, pt.y);
+                }
+                ctx.stroke();
+                ctx.restore();
+              }
+              if ((hasCargo || isBlocked) && zoom >= 0.16) {
+                const spacing = 34;
+                const offset = isBlocked
+                  ? 12
+                  : (elapsedSec * 52 + eIdx * 9) % spacing;
+                ctx.fillStyle = isBlocked ? palette.red : itemColor;
+                for (let d = offset; d < geom.totalLen - 6; d += spacing) {
+                  if (d < 6) continue;
+                  const pt = sampleGeometryAtDistance(geom, d);
+                  ctx.fillRect(pt.x - 2.5, pt.y - 2.5, 5, 5);
+                }
+              }
+              return;
+            }
+
+            // Case C: Surface Double-Rail Conveyor Belt (Scheme 2 LOD)
+            const isPreviewBlocked =
+              (edgeWpPreview?.edgeId === edge.id && edgeWpPreview.blocked) ||
+              interaction.conflictingEdgeIds.has(edge.id);
+            const railColor = isPreviewBlocked
+              ? palette.red
+              : isSelected
+                ? palette.teal
+                : isBlocked
+                  ? palette.red
+                  : isOverloaded
+                    ? palette.orange
+                    : tierStyle.rail;
+
+            // Extreme macro belt LOD (< 0.22): batch polylines by color so 30,000 belts take < 1ms
+            if (macroRailBuckets) {
+              let bucket = macroRailBuckets.get(railColor);
+              if (!bucket) {
+                bucket = [];
+                macroRailBuckets.set(railColor, bucket);
+              }
+              bucket.push(geom.points);
+              return;
+            }
+
+            const arrowColor = isBlocked
+              ? palette.redSoft
+              : isOverloaded
+                ? palette.orange
+                : tierStyle.arrow;
+
+            const chevronOffset =
+              isBlocked || speed === 0
+                ? 0
+                : elapsedSec *
+                  tierStyle.speedPxPerSec *
+                  (isActive ? 0.72 : 0.24);
+
+            const trackWidth = beltTier === 3 ? 13 : beltTier === 2 ? 12 : 11;
+            drawDoubleRailTrack(
+              ctx,
+              geom,
+              trackWidth,
+              railColor,
+              palette.beltBed,
+              arrowColor,
+              chevronOffset,
+              showChevrons,
+            );
+
+            // Draw square mechanical Sorter (claw) collars on sorter-gated endpoint ports
+            if (geom.totalLen >= 24 && zoom >= 0.35) {
+              const sorterEndpoints = countEdgeSorters({
+                sourceBuildingId: srcData?.buildingId,
+                targetBuildingId: tgtData?.buildingId,
+                sourceHandle: edge.sourceHandle,
+                targetHandle: edge.targetHandle,
+                sourceBlueprint: srcData?.blueprint,
+                targetBlueprint: tgtData?.blueprint,
+              });
+              if (sorterEndpoints.count > 0) {
+                const sorterTier: SorterTier =
+                  edgeMetric?.sorterTier ?? edgeData?.sorterTier ?? beltTier;
+                const sorterTone = SORTER_SPECS[sorterTier]?.tone ?? 'orange';
+                const clawColor = toneToColor(sorterTone, palette);
+                const isClawBottleneck = Boolean(
+                  edgeMetric?.sorterBottlenecked,
+                );
+                if (sorterEndpoints.srcNeedsSorter) {
+                  drawSorterCollar(
+                    ctx,
+                    geom,
+                    9,
+                    clawColor,
+                    isClawBottleneck,
+                    palette,
+                  );
+                }
+                if (sorterEndpoints.tgtNeedsSorter) {
+                  drawSorterCollar(
+                    ctx,
+                    geom,
+                    geom.totalLen - 9,
+                    clawColor,
+                    isClawBottleneck,
+                    palette,
+                  );
                 }
               }
             }
+
+            // Draw flowing cargo items / pulses along belt up to physical fillProgress front
+            const fillProgress =
+              edgeMetric?.fillProgress ?? (hasCargo || isBlocked ? 1 : 0);
+            if ((!hasCargo && !isBlocked) || fillProgress <= 0.01) return;
+
+            const spacing = isBlocked
+              ? 24
+              : Math.max(24, 42 - utilization * 14);
+            const speedMult = hasCargo ? 0.55 + utilization * 0.45 : 0;
+            const cargoOffset = isBlocked
+              ? 14
+              : (elapsedSec * tierStyle.speedPxPerSec * speedMult +
+                  eIdx * 13) %
+                spacing;
+
+            const icon =
+              iconAlpha > 0.01 && itemId ? getPredecodedItemIcon(itemId) : null;
+            const maxCargoDist = Math.min(
+              geom.totalLen - 10,
+              Math.max(10, geom.totalLen * fillProgress),
+            );
+
+            for (let d = cargoOffset; d < maxCargoDist; d += spacing) {
+              if (d < 10) continue;
+              const pt = sampleGeometryAtDistance(geom, d);
+
+              if (iconAlpha < 0.99 || !icon) {
+                const pulseAlpha = icon ? 1 - iconAlpha : 1;
+                drawStackedPulseSquare(
+                  ctx,
+                  pt.x,
+                  pt.y,
+                  itemColor,
+                  sprayColor,
+                  palette.beltBed,
+                  stackLayers,
+                  pulseAlpha,
+                );
+              }
+
+              if (iconAlpha > 0.01 && icon) {
+                if (stackLayers === 4) {
+                  ctx.globalAlpha = iconAlpha * 0.36;
+                  ctx.fillStyle = palette.beltTrayBg;
+                  ctx.fillRect(pt.x - 4, pt.y - 4, 16, 16);
+                  ctx.strokeStyle = sprayColor ?? palette.blue;
+                  ctx.lineWidth = 1;
+                  ctx.strokeRect(pt.x - 4, pt.y - 4, 16, 16);
+                }
+                if (stackLayers >= 2) {
+                  ctx.globalAlpha = iconAlpha * 0.62;
+                  ctx.fillStyle = palette.beltTrayBg;
+                  ctx.fillRect(pt.x - 6, pt.y - 6, 16, 16);
+                  ctx.strokeStyle = sprayColor ?? palette.blue;
+                  ctx.lineWidth = 1;
+                  ctx.strokeRect(pt.x - 6, pt.y - 6, 16, 16);
+                }
+
+                ctx.globalAlpha = iconAlpha;
+                ctx.fillStyle = palette.beltTrayBg;
+                ctx.fillRect(pt.x - 8, pt.y - 8, 16, 16);
+                ctx.strokeStyle = isBlocked
+                  ? palette.red
+                  : sprayColor
+                    ? sprayColor
+                    : isOverloaded
+                      ? palette.orange
+                      : palette.beltTrayBorder;
+                ctx.lineWidth = sprayColor ? 1.35 : 1;
+                ctx.strokeRect(pt.x - 8, pt.y - 8, 16, 16);
+                ctx.drawImage(icon, pt.x - 7, pt.y - 7, 14, 14);
+
+                if (sprayColor) {
+                  ctx.fillStyle = sprayColor;
+                  ctx.fillRect(pt.x + 4.5, pt.y - 7.5, 3, 3);
+                }
+
+                if (stackLayers > 1) {
+                  ctx.fillStyle = palette.blue;
+                  ctx.fillRect(pt.x + 5, pt.y + 5, 2.5, 2.5);
+                  if (stackLayers === 4) {
+                    ctx.fillRect(pt.x + 1.5, pt.y + 5, 2.5, 2.5);
+                  }
+                }
+              }
+            }
+            ctx.globalAlpha = 1;
+          },
+        );
+
+        // Flush extreme-macro batched belt polylines (<= 6 GPU stroke calls for 30,000+ belts)
+        if (macroRailBuckets && macroRailBuckets.size > 0) {
+          ctx.lineCap = 'butt';
+          ctx.lineJoin = 'round';
+          ctx.lineWidth = Math.max(10, 1.5 / Math.max(zoom, 0.06));
+          for (const [col, polylines] of macroRailBuckets) {
+            ctx.strokeStyle = col;
+            ctx.beginPath();
+            for (let i = 0; i < polylines.length; i++) {
+              const pts = polylines[i];
+              for (let p = 0; p < pts.length; p++) {
+                if (p === 0) ctx.moveTo(pts[p].x, pts[p].y);
+                else ctx.lineTo(pts[p].x, pts[p].y);
+              }
+            }
+            ctx.stroke();
           }
-          ctx.globalAlpha = 1;
         }
+      }
+
+      // Layer 2: Macro Schematic Factory Cards (drawn above belts, below flight overlay)
+      if (canvasRenderBridge.macroSchematicActive && nodeSpatial && zoom > 0.01) {
+        ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, dpr * vx, dpr * vy);
+        drawMacroSchematicNodes(
+          ctx,
+          nodeSpatial,
+          nodeLookup,
+          runtime.nodesById,
+          interaction.conflictingNodeIds,
+          viewMinX,
+          viewMinY,
+          viewMaxX,
+          viewMaxY,
+          zoom,
+          palette,
+        );
+      }
+
+      // Draw status pills for unmounted blocked/overloaded/underground edges on top canvas
+      if (edgeStatusPills.length > 0 && zoom >= 0.45) {
+        fCtx.save();
+        fCtx.setTransform(dpr * zoom, 0, 0, dpr * zoom, dpr * vx, dpr * vy);
+        fCtx.font =
+          '600 10px "JetBrains Mono", "SFMono-Regular", Consolas, "PingFang SC", monospace';
+        fCtx.textAlign = 'center';
+        fCtx.textBaseline = 'middle';
+        for (let i = 0; i < edgeStatusPills.length; i++) {
+          const pill = edgeStatusPills[i];
+          const tw = fCtx.measureText(pill.text).width;
+          const bw = Math.ceil(tw + 12);
+          const bh = 16;
+          const bx = Math.round(pill.x - bw / 2);
+          const by = Math.round(pill.y - bh / 2);
+          fCtx.globalAlpha = 0.94;
+          fCtx.fillStyle = palette.bgPanel;
+          fCtx.fillRect(bx, by, bw, bh);
+          fCtx.strokeStyle = pill.color;
+          fCtx.lineWidth = 1;
+          fCtx.strokeRect(bx, by, bw, bh);
+          fCtx.fillStyle = pill.color;
+          fCtx.fillText(pill.text, pill.x, pill.y + 0.5);
+        }
+        fCtx.restore();
       }
 
       // High-altitude logistics flight layer (drones + interstellar vessels)
       const flightMode = prefs.flightOverlayMode;
       const flights = runtime.global.logisticsFlights;
       if (flightMode !== 'off' && flights.length > 0 && zoom > 0.01) {
-        const activeBoardId = useGraphStore.getState().activeBoardId;
         fCtx.setTransform(dpr * zoom, 0, 0, dpr * zoom, dpr * vx, dpr * vy);
 
-        // Track per-station vessel lane index to fan multiple routes gracefully
         const vesselLaneCount = new Map<string, number>();
 
         for (let i = 0; i < flights.length; i++) {
@@ -1020,24 +1511,25 @@ export function ParticleFlowOverlay() {
 
           // 1. Planetary Drone Air Route (same board)
           if (flight.kind === 'drone' && flight.boardId === activeBoardId) {
-            const srcNode = nodeLookup.get(flight.sourceNodeId);
-            const tgtNode = nodeLookup.get(flight.targetNodeId);
-            if (!srcNode || !tgtNode) continue;
-            if (
-              flightMode === 'selected' &&
-              !srcNode.selected &&
-              !tgtNode.selected
-            ) {
+            const p0 = getVirtualOrDomNodeTopAnchor(
+              flight.sourceNodeId,
+              nodeLookup,
+              nodeSpatial,
+            );
+            const p2 = getVirtualOrDomNodeTopAnchor(
+              flight.targetNodeId,
+              nodeLookup,
+              nodeSpatial,
+            );
+            if (!p0 || !p2) continue;
+            if (flightMode === 'selected' && !p0.selected && !p2.selected) {
               continue;
             }
 
-            const p0 = getNodeTopAnchor(srcNode);
-            const p2 = getNodeTopAnchor(tgtNode);
             const dx = p2.x - p0.x;
             const dy = p2.y - p0.y;
             const dist = Math.max(1, Math.hypot(dx, dy));
 
-            // Arc gently upward + perpendicular offset so bidirectional lanes separate cleanly
             const lift = Math.min(150, Math.max(42, dist * 0.18));
             const nx = -dy / dist;
             const ny = dx / dist;
@@ -1060,7 +1552,6 @@ export function ParticleFlowOverlay() {
               continue;
             }
 
-            // Semi-transparent sky-blue dashed airlane arc
             fCtx.save();
             fCtx.strokeStyle = palette.blue;
             fCtx.globalAlpha = 0.44;
@@ -1073,71 +1564,74 @@ export function ParticleFlowOverlay() {
             fCtx.stroke();
             fCtx.setLineDash([]);
 
-            // Square station flight-pad anchor markers
             fCtx.globalAlpha = 0.72;
             fCtx.fillStyle = palette.blue;
             fCtx.fillRect(p0.x - 2.5, p0.y - 2.5, 5, 5);
             fCtx.fillRect(p2.x - 2.5, p2.y - 2.5, 5, 5);
             fCtx.restore();
 
-            // 1~4 round-trip delta-wing drones scaled by ratePerMin
-            const droneCount = Math.max(
-              1,
-              Math.min(4, Math.ceil(flight.ratePerMin / 96)),
-            );
-            const legDuration = Math.max(1.8, Math.min(6.4, dist / 240));
-
-            for (let d = 0; d < droneCount; d++) {
-              const phase =
-                (elapsedSec / legDuration + d / droneCount + routeSeed * 2) % 2;
-              const loaded = phase < 1;
-              const t = loaded ? phase : 2 - phase;
-              const pos = evalQuadBezier(p0, p1, p2, t);
-              const heading = Math.atan2(pos.ty, pos.tx) + (loaded ? 0 : Math.PI);
-
-              // Subtle glowing contrail
-              const tailT = loaded
-                ? Math.max(0, t - 0.075)
-                : Math.min(1, t + 0.075);
-              const tailPos = evalQuadBezier(p0, p1, p2, tailT);
-              fCtx.save();
-              fCtx.strokeStyle = loaded ? cargoColor : palette.fgMuted;
-              fCtx.globalAlpha = loaded ? 0.48 : 0.22;
-              fCtx.lineWidth = loaded ? 2.1 : 1.1;
-              fCtx.beginPath();
-              fCtx.moveTo(tailPos.x, tailPos.y);
-              fCtx.lineTo(pos.x, pos.y);
-              fCtx.stroke();
-              fCtx.restore();
-
-              drawDeltaDrone(
-                fCtx,
-                pos.x,
-                pos.y,
-                heading,
-                loaded,
-                cargoColor,
-                palette,
+            if (zoom >= 0.14) {
+              const droneCount = Math.max(
+                1,
+                Math.min(4, Math.ceil(flight.ratePerMin / 96)),
               );
+              const legDuration = Math.max(1.8, Math.min(6.4, dist / 240));
+
+              for (let d = 0; d < droneCount; d++) {
+                const phase =
+                  (elapsedSec / legDuration + d / droneCount + routeSeed * 2) %
+                  2;
+                const loaded = phase < 1;
+                const t = loaded ? phase : 2 - phase;
+                const pos = evalQuadBezier(p0, p1, p2, t);
+                const heading =
+                  Math.atan2(pos.ty, pos.tx) + (loaded ? 0 : Math.PI);
+
+                const tailT = loaded
+                  ? Math.max(0, t - 0.075)
+                  : Math.min(1, t + 0.075);
+                const tailPos = evalQuadBezier(p0, p1, p2, tailT);
+                fCtx.save();
+                fCtx.strokeStyle = loaded ? cargoColor : palette.fgMuted;
+                fCtx.globalAlpha = loaded ? 0.48 : 0.22;
+                fCtx.lineWidth = loaded ? 2.1 : 1.1;
+                fCtx.beginPath();
+                fCtx.moveTo(tailPos.x, tailPos.y);
+                fCtx.lineTo(pos.x, pos.y);
+                fCtx.stroke();
+                fCtx.restore();
+
+                drawDeltaDrone(
+                  fCtx,
+                  pos.x,
+                  pos.y,
+                  heading,
+                  loaded,
+                  cargoColor,
+                  palette,
+                );
+              }
             }
             continue;
           }
 
-          // 1b. Same-planet Box-to-Box Logistics Bot Flight (compact short-range arc)
+          // 1b. Same-planet Box-to-Box Logistics Bot Flight
           if (flight.kind === 'bot' && flight.boardId === activeBoardId) {
-            const srcNode = nodeLookup.get(flight.sourceNodeId);
-            const tgtNode = nodeLookup.get(flight.targetNodeId);
-            if (!srcNode || !tgtNode) continue;
-            if (
-              flightMode === 'selected' &&
-              !srcNode.selected &&
-              !tgtNode.selected
-            ) {
+            const p0 = getVirtualOrDomNodeTopAnchor(
+              flight.sourceNodeId,
+              nodeLookup,
+              nodeSpatial,
+            );
+            const p2 = getVirtualOrDomNodeTopAnchor(
+              flight.targetNodeId,
+              nodeLookup,
+              nodeSpatial,
+            );
+            if (!p0 || !p2) continue;
+            if (flightMode === 'selected' && !p0.selected && !p2.selected) {
               continue;
             }
 
-            const p0 = getNodeTopAnchor(srcNode);
-            const p2 = getNodeTopAnchor(tgtNode);
             const dx = p2.x - p0.x;
             const dy = p2.y - p0.y;
             const dist = Math.max(1, Math.hypot(dx, dy));
@@ -1164,7 +1658,6 @@ export function ParticleFlowOverlay() {
               continue;
             }
 
-            // Crisp teal dashed short-range courier track
             fCtx.save();
             fCtx.strokeStyle = palette.teal;
             fCtx.globalAlpha = 0.46;
@@ -1183,28 +1676,31 @@ export function ParticleFlowOverlay() {
             fCtx.fillRect(p2.x - 2, p2.y - 2, 4, 4);
             fCtx.restore();
 
-            const botCount = Math.max(
-              1,
-              Math.min(3, Math.ceil(flight.ratePerMin / 45)),
-            );
-            const legDuration = Math.max(1.4, Math.min(4.8, dist / 210));
-            for (let b = 0; b < botCount; b++) {
-              const phase =
-                (elapsedSec / legDuration + b / botCount + routeSeed * 2) % 2;
-              const loaded = phase < 1;
-              const t = loaded ? phase : 2 - phase;
-              const pos = evalQuadBezier(p0, p1, p2, t);
-              const heading = Math.atan2(pos.ty, pos.tx) + (loaded ? 0 : Math.PI);
-
-              drawLogisticsBot(
-                fCtx,
-                pos.x,
-                pos.y,
-                heading,
-                loaded,
-                cargoColor,
-                palette,
+            if (zoom >= 0.16) {
+              const botCount = Math.max(
+                1,
+                Math.min(3, Math.ceil(flight.ratePerMin / 45)),
               );
+              const legDuration = Math.max(1.4, Math.min(4.8, dist / 210));
+              for (let b = 0; b < botCount; b++) {
+                const phase =
+                  (elapsedSec / legDuration + b / botCount + routeSeed * 2) % 2;
+                const loaded = phase < 1;
+                const t = loaded ? phase : 2 - phase;
+                const pos = evalQuadBezier(p0, p1, p2, t);
+                const heading =
+                  Math.atan2(pos.ty, pos.tx) + (loaded ? 0 : Math.PI);
+
+                drawLogisticsBot(
+                  fCtx,
+                  pos.x,
+                  pos.y,
+                  heading,
+                  loaded,
+                  cargoColor,
+                  palette,
+                );
+              }
             }
             continue;
           }
@@ -1220,15 +1716,18 @@ export function ParticleFlowOverlay() {
             }
 
             for (const ep of endpoints) {
-              const stationNode = nodeLookup.get(ep.nodeId);
-              if (!stationNode) continue;
-              if (flightMode === 'selected' && !stationNode.selected) continue;
+              const base = getVirtualOrDomNodeTopAnchor(
+                ep.nodeId,
+                nodeLookup,
+                nodeSpatial,
+              );
+              if (!base) continue;
+              if (flightMode === 'selected' && !base.selected) continue;
 
               const laneKey = `${ep.nodeId}:${ep.departing ? 'out' : 'in'}`;
               const laneIdx = vesselLaneCount.get(laneKey) ?? 0;
               vesselLaneCount.set(laneKey, laneIdx + 1);
 
-              const base = getNodeTopAnchor(stationNode);
               const dirSign = ep.departing ? 1 : -1;
               const fan = (laneIdx % 3) * 32;
               const sky = {
@@ -1263,7 +1762,6 @@ export function ParticleFlowOverlay() {
                 ep.departing ? -elapsedSec * 34 : elapsedSec * 34,
               );
 
-              // Orbital docking ring at station top
               fCtx.save();
               fCtx.strokeStyle = railColor;
               fCtx.globalAlpha = 0.78;
@@ -1277,11 +1775,13 @@ export function ParticleFlowOverlay() {
               );
               for (let v = 0; v < vesselCount; v++) {
                 const u =
-                  (elapsedSec / 3.8 + v / vesselCount + routeSeed + laneIdx * 0.27) %
+                  (elapsedSec / 3.8 +
+                    v / vesselCount +
+                    routeSeed +
+                    laneIdx * 0.27) %
                   1;
 
                 if (ep.departing) {
-                  // Accelerate upward into high orbit and fade out
                   const curveT = u * u;
                   const alpha =
                     u < 0.1
@@ -1302,7 +1802,6 @@ export function ParticleFlowOverlay() {
                     palette,
                   );
                 } else {
-                  // Dive from high sky and decelerate into landing bay
                   const curveT = Math.pow(1 - u, 1.85);
                   const alpha =
                     u < 0.22
@@ -1330,24 +1829,32 @@ export function ParticleFlowOverlay() {
         fCtx.globalAlpha = 1;
       }
 
-      // Subtle engineering pulse alert frame on active traffic_monitor alarms
-      if (zoom > 0.01) {
+      // Subtle engineering pulse alert frame on active traffic_monitor alarms (O(M) via nodeSpatial.trafficMonitors)
+      if (zoom > 0.01 && nodeSpatial && nodeSpatial.trafficMonitors.length > 0) {
         let hasTransformedForAlarm = false;
         const alarmPulse = 0.38 + 0.48 * (0.5 + 0.5 * Math.sin(now * 0.0075));
-        for (const [nodeId, internal] of nodeLookup) {
-          const nData = internal.data as FactoryNodeData | undefined;
-          if (nData?.buildingId !== 'traffic_monitor') continue;
+        const monitors = nodeSpatial.trafficMonitors;
+        for (let mIdx = 0; mIdx < monitors.length; mIdx++) {
+          const monEntry = monitors[mIdx];
+          const nodeId = monEntry.node.id;
           const nMetric = runtime.nodesById[nodeId];
           if (!nMetric?.monitorAlarm) continue;
 
-          const abs = internal.internals.positionAbsolute;
-          const nw = internal.measured?.width ?? 200;
-          const nh = internal.measured?.height ?? 104;
+          const internal = nodeLookup.get(nodeId);
+          const ax = internal?.measured?.width
+            ? internal.internals.positionAbsolute.x
+            : monEntry.bounds.x;
+          const ay = internal?.measured?.width
+            ? internal.internals.positionAbsolute.y
+            : monEntry.bounds.y;
+          const nw = internal?.measured?.width ?? monEntry.bounds.width;
+          const nh = internal?.measured?.height ?? monEntry.bounds.height;
+
           if (
-            abs.x + nw < viewMinX ||
-            abs.x > viewMaxX ||
-            abs.y + nh < viewMinY ||
-            abs.y > viewMaxY
+            ax + nw < viewMinX ||
+            ax > viewMaxX ||
+            ay + nh < viewMinY ||
+            ay > viewMaxY
           ) {
             continue;
           }
@@ -1363,17 +1870,16 @@ export function ParticleFlowOverlay() {
           fCtx.strokeStyle = palette.red;
           fCtx.lineWidth = 1.8;
           fCtx.strokeRect(
-            abs.x - padOut,
-            abs.y - padOut,
+            ax - padOut,
+            ay - padOut,
             nw + padOut * 2,
             nh + padOut * 2,
           );
 
-          // Crisp 6px corner alert brackets
-          const bx1 = abs.x - padOut - 2;
-          const by1 = abs.y - padOut - 2;
-          const bx2 = abs.x + nw + padOut + 2;
-          const by2 = abs.y + nh + padOut + 2;
+          const bx1 = ax - padOut - 2;
+          const by1 = ay - padOut - 2;
+          const bx2 = ax + nw + padOut + 2;
+          const by2 = ay + nh + padOut + 2;
           const tick = 7;
           fCtx.globalAlpha = Math.min(1, alarmPulse + 0.2);
           fCtx.lineWidth = 2.2;
@@ -1397,16 +1903,17 @@ export function ParticleFlowOverlay() {
         }
       }
 
-      // Live manual conveyor belt routing preview (drawn on top flight canvas at 60fps)
-      const manualDraft = useCanvasInteractionStore.getState().manualBeltDraft;
+      // Live manual conveyor belt routing preview (virtualization-aware)
+      const manualDraft = interaction.manualBeltDraft;
       if (manualDraft && manualDraft.cursorPos) {
-        const srcInternal = rfState.nodeLookup.get(manualDraft.sourceNodeId);
-        if (srcInternal) {
-          const start = resolveHandlePosition(
-            srcInternal,
-            'source',
-            manualDraft.sourceHandle,
-          );
+        const start = resolveVirtualOrDomHandle(
+          manualDraft.sourceNodeId,
+          'source',
+          manualDraft.sourceHandle,
+          nodeLookup,
+          nodeSpatial,
+        );
+        if (start) {
           const activeTier = prefs.activeBeltTier;
           const previewStyle = getTierVisualStyle(activeTier, palette);
 
@@ -1427,7 +1934,6 @@ export function ParticleFlowOverlay() {
               cursorLanePos: manualDraft.cursorPos,
             });
 
-            // 1. Committed ground prefix up to entry portal
             if (manualDraft.waypoints.length > 0) {
               const prefixPts = buildManualBeltPreviewPoints({
                 start,
@@ -1451,7 +1957,6 @@ export function ParticleFlowOverlay() {
               }
             }
 
-            // 2. Dashed subterranean tunnel span (entry -> exit)
             const ugColor = manualDraft.blocked ? palette.red : palette.blue;
             fCtx.globalAlpha = 0.92;
             fCtx.strokeStyle = ugColor;
@@ -1464,7 +1969,6 @@ export function ParticleFlowOverlay() {
             fCtx.stroke();
             fCtx.setLineDash([]);
 
-            // 3. Entry & Exit 20x20 compact portal previews
             fCtx.fillStyle = palette.beltBed;
             fCtx.strokeStyle = ugColor;
             fCtx.lineWidth = 2;
@@ -1478,10 +1982,14 @@ export function ParticleFlowOverlay() {
             const snap = manualDraft.snappedTarget;
             let previewGeom: PolylineGeometry | null = null;
             if (snap) {
-              const tgtInternal = rfState.nodeLookup.get(snap.nodeId);
-              const tgtHandle = tgtInternal
-                ? resolveHandlePosition(tgtInternal, 'target', snap.handleId)
-                : { x: snap.x, y: snap.y, position: snap.position };
+              const tgtHandle =
+                resolveVirtualOrDomHandle(
+                  snap.nodeId,
+                  'target',
+                  snap.handleId,
+                  nodeLookup,
+                  nodeSpatial,
+                ) ?? { x: snap.x, y: snap.y, position: snap.position };
               previewGeom = buildBeltEdgeGeometry(
                 start,
                 tgtHandle,
@@ -1520,7 +2028,6 @@ export function ParticleFlowOverlay() {
                 zoom >= 0.35,
               );
 
-              // Committed 20px-grid corner markers (crisp CAD squares)
               fCtx.fillStyle = isError ? palette.red : palette.teal;
               fCtx.strokeStyle = palette.beltBed;
               fCtx.lineWidth = 1.5;
@@ -1544,7 +2051,6 @@ export function ParticleFlowOverlay() {
                 palette,
               );
             } else {
-              // Live cursor target crosshair square
               const cur = manualDraft.cursorPos;
               fCtx.strokeStyle = isError ? palette.red : palette.teal;
               fCtx.lineWidth = 1.6;

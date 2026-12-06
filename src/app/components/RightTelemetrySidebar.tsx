@@ -127,6 +127,7 @@ import {
   useEdgeRuntime,
   useGraphStore,
   useNodeRuntime,
+  usePreferencesStore,
   useRuntimeStore,
 } from '@/stores';
 import type {
@@ -167,37 +168,8 @@ const PROLIFERATOR_ROMAN: Record<1 | 2 | 3, string> = {
 
 const MAX_STATION_WARPERS = 200;
 
-interface CssCanvasPalette {
-  borderSubtle: string;
-  borderStrong: string;
-  teal: string;
-  tealSoft: string;
-  blue: string;
-  blueSoft: string;
-  orange: string;
-  orangeSoft: string;
-  red: string;
-  purple: string;
-  purpleSoft: string;
-}
-
-function readCssCanvasPalette(): CssCanvasPalette {
-  const styles = getComputedStyle(document.documentElement);
-  const read = (token: string) => styles.getPropertyValue(token).trim();
-  return {
-    borderSubtle: read('--border-subtle'),
-    borderStrong: read('--border-strong'),
-    teal: read('--accent-teal'),
-    tealSoft: read('--accent-teal-soft'),
-    blue: read('--accent-blue'),
-    blueSoft: read('--accent-blue-soft'),
-    orange: read('--accent-orange'),
-    orangeSoft: read('--accent-orange-soft'),
-    red: read('--accent-red'),
-    purple: read('--accent-purple'),
-    purpleSoft: read('--accent-purple-soft'),
-  };
-}
+import { getNodeSpatialIndex } from '@/canvas/layoutCollision';
+import { getCanvasPalette } from '@/styles/canvasPalette';
 
 const STORAGE_LIMIT_PRESETS: Array<{ ratio: number; label: string }> = [
   { ratio: 0.25, label: '25%' },
@@ -378,17 +350,24 @@ function DysonSphereCanvas({ starSystem }: { starSystem: StarSystemId }) {
     let rafId = 0;
     let angle = 0;
     let last = performance.now();
+    let lastDraw = 0;
 
     const draw = (now: number) => {
+      // Cap 112x112 decorative Dyson wireframe to smooth 30fps, zero getComputedStyle reflows
+      if (now - lastDraw < 30) {
+        rafId = requestAnimationFrame(draw);
+        return;
+      }
       const dt = Math.min((now - last) / 1000, 0.1);
       last = now;
+      lastDraw = now;
 
       const runtime = useRuntimeStore.getState();
       if (runtime.speed > 0) {
         angle += dt * 0.65 * Math.min(runtime.speed, 4);
       }
 
-      const palette = readCssCanvasPalette();
+      const palette = getCanvasPalette(usePreferencesStore.getState().resolvedTheme);
       const sysState = runtime.global.dysonBySystem?.[starSystem];
       const sails = sysState?.solarSails ?? runtime.global.dysonSolarSails;
       const structurePoints =
@@ -593,12 +572,17 @@ function PowerWaveformCanvas() {
     let width = 240;
     let dpr = Math.min(window.devicePixelRatio || 1, 2);
 
+    let lastHistoryRef: unknown = null;
+    let lastThemeRef: unknown = null;
+    let lastWidth = 0;
+
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
       width = Math.max(120, Math.floor(rect.width));
       dpr = Math.min(window.devicePixelRatio || 1, 2);
       canvas.width = Math.floor(width * dpr);
       canvas.height = Math.floor(height * dpr);
+      lastWidth = 0; // force redraw
     };
     resize();
 
@@ -609,8 +593,21 @@ function PowerWaveformCanvas() {
     const draw = () => {
       const runtime = useRuntimeStore.getState();
       const history = runtime.waveformHistory;
+      const resolvedTheme = usePreferencesStore.getState().resolvedTheme;
+      if (
+        history === lastHistoryRef &&
+        resolvedTheme === lastThemeRef &&
+        width === lastWidth
+      ) {
+        rafId = requestAnimationFrame(draw);
+        return;
+      }
+      lastHistoryRef = history;
+      lastThemeRef = resolvedTheme;
+      lastWidth = width;
+
       const sat = runtime.global.powerSatisfaction;
-      const palette = readCssCanvasPalette();
+      const palette = getCanvasPalette(resolvedTheme);
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
@@ -4457,11 +4454,15 @@ export function RightTelemetrySidebar() {
   const setSelectedNodeId = useGraphStore((s) => s.setSelectedNodeId);
   const boards = useGraphStore((s) => s.boards);
   const activeBoardId = useGraphStore((s) => s.activeBoardId);
+  const revision = useGraphStore((s) => s.revision);
   const activeBoard = useMemo(
     () => boards.find((b) => b.id === activeBoardId),
     [boards, activeBoardId],
   );
-  const activeGraph = useGraphStore((s) => s.graphs[s.activeBoardId]);
+  const activeGraph = useMemo(
+    () => useGraphStore.getState().graphs[activeBoardId],
+    [activeBoardId, revision, selectedNodeId, selectedEdgeId],
+  );
 
   const currentStarSystem = useMemo(
     () => getStarSystemForBoard(activeBoardId, boards),
@@ -4470,22 +4471,27 @@ export function RightTelemetrySidebar() {
   const currentDyson = global.dysonBySystem?.[currentStarSystem];
   const starBadge = STAR_SYSTEM_BADGE[currentStarSystem];
 
-  const selectedNode = selectedNodeId
-    ? activeGraph?.nodes.find((n) => n.id === selectedNodeId)
-    : undefined;
-  const selectedEdge = selectedEdgeId
-    ? activeGraph?.edges.find((e) => e.id === selectedEdgeId)
-    : undefined;
+  const selectedNode = useMemo(() => {
+    if (!selectedNodeId || !activeGraph) return undefined;
+    return getNodeSpatialIndex(activeGraph.nodes).nodeById.get(selectedNodeId);
+  }, [activeGraph, selectedNodeId]);
+  const selectedEdge = useMemo(() => {
+    if (!selectedEdgeId || !activeGraph) return undefined;
+    return activeGraph.edges.find((e) => e.id === selectedEdgeId);
+  }, [activeGraph, selectedEdgeId]);
 
   const bottlenecks = useMemo(() => {
-    if (!activeGraph) return [];
-    return activeGraph.nodes
-      .filter((n) => {
-        const st = nodesById[n.id]?.status;
-        return st === 'BLOCKED' || st === 'STARVED' || st === 'LOW_PWR';
-      })
-      .slice(0, 5);
-  }, [activeGraph, nodesById]);
+    if (selectedNode || selectedEdge || !activeGraph) return [];
+    const out: typeof activeGraph.nodes = [];
+    for (let i = 0; i < activeGraph.nodes.length && out.length < 5; i++) {
+      const n = activeGraph.nodes[i];
+      const st = nodesById[n.id]?.status;
+      if (st === 'BLOCKED' || st === 'STARVED' || st === 'LOW_PWR') {
+        out.push(n);
+      }
+    }
+    return out;
+  }, [activeGraph, nodesById, selectedEdge, selectedNode]);
 
   const satPct = Math.round(global.powerSatisfaction * 100);
   const boardPower = global.boardsPower?.[activeBoardId];

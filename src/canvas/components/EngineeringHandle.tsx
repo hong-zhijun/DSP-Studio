@@ -4,7 +4,7 @@ import {
   useNodeId,
   type HandleProps,
 } from '@xyflow/react';
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import { validateConnection } from '@/data/ports';
 import { cn } from '@/lib/cn';
 import { useGraphStore } from '@/stores';
@@ -43,7 +43,7 @@ const SIZE_CLASS: Record<'md' | 'sm', string> = {
   sm: "!h-[7px] !w-[7px] !rounded-[1px] !border before:absolute before:-inset-[4.5px] before:content-['']",
 };
 
-export function EngineeringHandle({
+export const EngineeringHandle = memo(function EngineeringHandle({
   nodeId,
   direction,
   position,
@@ -62,38 +62,41 @@ export function EngineeringHandle({
   const handleId = props.id ?? (isInput ? 'in-0' : 'out-0');
   const resolvedPosition = position ?? (isInput ? Position.Left : Position.Right);
 
-  const activeConnectSource = useCanvasInteractionStore(
-    (s) => s.activeConnectSource,
-  );
-  const snappedState = useCanvasInteractionStore((s) => {
-    if (
-      !resolvedNodeId ||
-      !s.snappedPortTarget ||
-      s.snappedPortTarget.nodeId !== resolvedNodeId ||
-      s.snappedPortTarget.handleId !== handleId
-    ) {
-      return null;
+  // Single primitive string selector: returns 'idle' immediately in O(1) when not connecting
+  const interactionKey = useCanvasInteractionStore((s) => {
+    const src = s.activeConnectSource;
+    if (!src || !resolvedNodeId) return 'idle';
+    if (!isInput && src.nodeId === resolvedNodeId && src.handleId === handleId) {
+      return 'source-active';
     }
-    const routeBlocked = Boolean(s.manualBeltDraft?.blocked);
-    return s.snappedPortTarget.valid && !routeBlocked ? 'valid' : 'invalid';
+    const snap = s.snappedPortTarget;
+    if (snap && snap.nodeId === resolvedNodeId && snap.handleId === handleId) {
+      const routeBlocked = Boolean(s.manualBeltDraft?.blocked);
+      return snap.valid && !routeBlocked ? 'snap-valid' : 'snap-invalid';
+    }
+    return `connect:${src.nodeId}:${src.handleId}`;
   });
 
-  const isSourceActive = Boolean(
-    !isInput &&
-      activeConnectSource &&
-      resolvedNodeId &&
-      activeConnectSource.nodeId === resolvedNodeId &&
-      activeConnectSource.handleId === handleId,
-  );
+  const isIdle = interactionKey === 'idle';
+  const isSourceActive = interactionKey === 'source-active';
+  const snappedState =
+    interactionKey === 'snap-valid'
+      ? 'valid'
+      : interactionKey === 'snap-invalid'
+        ? 'invalid'
+        : null;
 
   // Only validate port compatibility while a connection/manual-belt draft is actively in flight
   const targetCompatState = useMemo<'none' | 'compatible' | 'incompatible'>(
     () => {
-      if (!activeConnectSource || !resolvedNodeId) return 'none';
+      if (isIdle || !resolvedNodeId) return 'none';
+      if (isSourceActive || snappedState !== null) return 'none';
       if (!isInput) {
-        return isSourceActive ? 'none' : 'incompatible';
+        return 'incompatible';
       }
-      if (activeConnectSource.nodeId === resolvedNodeId) {
+      const activeSource = useCanvasInteractionStore.getState().activeConnectSource;
+      if (!activeSource) return 'none';
+      if (activeSource.nodeId === resolvedNodeId) {
         return 'incompatible';
       }
       const graphState = useGraphStore.getState();
@@ -101,8 +104,8 @@ export function EngineeringHandle({
       if (!activeGraph) return 'none';
       const check = validateConnection(
         {
-          source: activeConnectSource.nodeId,
-          sourceHandle: activeConnectSource.handleId,
+          source: activeSource.nodeId,
+          sourceHandle: activeSource.handleId,
           target: resolvedNodeId,
           targetHandle: handleId,
         },
@@ -111,7 +114,7 @@ export function EngineeringHandle({
       );
       return check.valid ? 'compatible' : 'incompatible';
     },
-    [activeConnectSource, handleId, isInput, isSourceActive, resolvedNodeId],
+    [handleId, isIdle, isInput, isSourceActive, interactionKey, resolvedNodeId, snappedState],
   );
 
   const isSnappedTarget = snappedState !== null;
@@ -125,8 +128,6 @@ export function EngineeringHandle({
 
   let axisStyle: { top?: string; left?: string };
   if (nodeWidthPx !== undefined) {
-    // Align handle center onto exact 20n+10 belt lane centerline, compensating for
-    // EngineeringNodeShell's 1px top border and 3px left accent border.
     const lanePx = getFactoryPortLaneOffsetPx(
       portIndex,
       portTotal,
@@ -150,14 +151,14 @@ export function EngineeringHandle({
       type={isInput ? 'target' : 'source'}
       position={resolvedPosition}
       title={title}
-      style={{ ...axisStyle, ...style }}
+      style={style ? { ...axisStyle, ...style } : axisStyle}
       className={cn(
         '!z-20 !bg-panel transition-[transform,scale,opacity,border-color,background-color] duration-100',
         SIZE_CLASS[size],
         isInput ? '!border-sky' : '!border-teal',
         POSITION_OFFSET_CLASS[resolvedPosition],
         className,
-        !activeConnectSource &&
+        isIdle &&
           (isInput
             ? 'hover:scale-150 hover:!border-teal'
             : 'hover:scale-150 hover:!bg-teal-soft'),
@@ -173,4 +174,4 @@ export function EngineeringHandle({
       )}
     />
   );
-}
+});

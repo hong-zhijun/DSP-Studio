@@ -24,7 +24,11 @@ import {
   resolveNodeHandlePositionFromGraph,
   validateSurfaceBeltRoute,
 } from '../beltGeometry';
-import { getNodeBounds, snapPointToBeltLane } from '../layoutCollision';
+import {
+  getNodeBounds,
+  getNodeSpatialIndex,
+  snapPointToBeltLane,
+} from '../layoutCollision';
 import { useCanvasInteractionStore } from '../useCanvasInteractionStore';
 
 const LABEL_TONE_TEXT: Record<SemanticTone, string> = {
@@ -99,12 +103,12 @@ export const EngineeringEdge = memo(function EngineeringEdge({
     graphStateForBounds.graphs[graphStateForBounds.activeBoardId];
   const srcInt = rfLookup.get(source);
   const tgtInt = rfLookup.get(target);
-  const srcGraphNode = !srcInt
-    ? activeGraphForBounds?.nodes.find((n) => n.id === source)
-    : undefined;
-  const tgtGraphNode = !tgtInt
-    ? activeGraphForBounds?.nodes.find((n) => n.id === target)
-    : undefined;
+  const nodeLookupMap =
+    (!srcInt || !tgtInt) && activeGraphForBounds
+      ? getNodeSpatialIndex(activeGraphForBounds.nodes).nodeById
+      : null;
+  const srcGraphNode = !srcInt ? nodeLookupMap?.get(source) : undefined;
+  const tgtGraphNode = !tgtInt ? nodeLookupMap?.get(target) : undefined;
   const srcBounds = srcInt
     ? {
         x: srcInt.internals.positionAbsolute.x,
@@ -228,8 +232,9 @@ export const EngineeringEdge = memo(function EngineeringEdge({
       const graphState = useGraphStore.getState();
       const activeGraph = graphState.graphs[graphState.activeBoardId];
       if (!activeGraph) return;
-      const srcNode = activeGraph.nodes.find((n) => n.id === source);
-      const tgtNode = activeGraph.nodes.find((n) => n.id === target);
+      const nodeById = getNodeSpatialIndex(activeGraph.nodes).nodeById;
+      const srcNode = nodeById.get(source);
+      const tgtNode = nodeById.get(target);
       if (!srcNode || !tgtNode) return;
 
       const startH = resolveNodeHandlePositionFromGraph(
@@ -329,7 +334,6 @@ export const EngineeringEdge = memo(function EngineeringEdge({
           strokeWidth,
           strokeDasharray,
           opacity: isUnderground && !selected ? 0.78 : isVeinCoupling && !selected ? 0.65 : 1,
-          transition: 'stroke 120ms ease, opacity 120ms ease',
         }}
       />
 

@@ -16,6 +16,7 @@ import {
   canPlaceSingleNodeAt,
   computeConvertedTunnelPlacement,
   findNearestFreeNodePosition,
+  getNodeSpatialIndex,
   getRotationUnitVector,
   snapPointToBeltLane,
   snapPointToCanvasGrid,
@@ -423,6 +424,8 @@ export interface GraphState {
   createdAt: number;
   lastSavedAt: number | null;
   revision: number;
+  skipSimPatchRevision: number;
+  selectionRevision: number;
 
   // Board actions
   setActiveBoard: (boardId: string) => void;
@@ -457,6 +460,10 @@ export interface GraphState {
   selectNodeIds: (nodeIds: readonly string[]) => void;
   toggleNodeSelection: (nodeId: string) => void;
   setSelectedEdgeId: (edgeId: string | null) => void;
+  translateNodesToPositions: (
+    positionsById: ReadonlyMap<string, { x: number; y: number }>,
+    dragging: boolean,
+  ) => void;
 
   // Node & Edge CRUD
   addBuildingNode: (
@@ -592,16 +599,31 @@ function normalizeBoardNodeTypes(graph: BoardGraphState): BoardGraphState {
         : n.data.buildingId === 'underground_tunnel'
           ? 'tunnelPortal'
           : 'factoryNode';
-    if (n.type !== desiredType) {
+    const isFixed = isFixedTerrainBuilding(n.data.buildingId);
+    const needsLock = isFixed && (n.draggable !== false || n.deletable !== false);
+    if (n.type !== desiredType || needsLock) {
       changed = true;
-      return { ...n, type: desiredType };
+      return {
+        ...n,
+        type: desiredType,
+        ...(isFixed ? { draggable: false, deletable: false } : {}),
+      };
     }
     return n;
   });
   return changed ? { ...graph, nodes: nextNodes } : graph;
 }
 
-const initial = createStarterPlanetWorkspace();
+const rawInitial = createStarterPlanetWorkspace();
+const initial = {
+  ...rawInitial,
+  graphs: Object.fromEntries(
+    Object.entries(rawInitial.graphs).map(([k, g]) => [
+      k,
+      normalizeBoardNodeTypes(g),
+    ]),
+  ),
+};
 
 function findFreeBuildSlot(
   existingNodes: readonly Node<FactoryNodeData>[],
@@ -647,6 +669,8 @@ export const useGraphStore = create<GraphState>((set, get) => ({
   createdAt: Date.now(),
   lastSavedAt: null,
   revision: 1,
+  skipSimPatchRevision: 0,
+  selectionRevision: 1,
 
   setActiveBoard: (boardId) => {
     const state = get();
@@ -720,12 +744,16 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const target = state.boards.find((b) => b.id === boardId);
     if (!target) return false;
     if (target.name === trimmed) return true;
-    set((s) => ({
-      boards: s.boards.map((b) =>
-        b.id === boardId ? { ...b, name: trimmed } : b,
-      ),
-      revision: s.revision + 1,
-    }));
+    set((s) => {
+      const nextRev = s.revision + 1;
+      return {
+        boards: s.boards.map((b) =>
+          b.id === boardId ? { ...b, name: trimmed } : b,
+        ),
+        revision: nextRev,
+        skipSimPatchRevision: nextRev,
+      };
+    });
     return true;
   },
 
@@ -874,23 +902,27 @@ export const useGraphStore = create<GraphState>((set, get) => ({
 
     const restoredNodes = applyLayoutSnapshotToNodes(current.nodes, target);
 
-    set((s) => ({
-      graphs: {
-        ...s.graphs,
-        [boardId]: {
-          ...current,
-          nodes: restoredNodes,
+    set((s) => {
+      const nextRev = s.revision + 1;
+      return {
+        graphs: {
+          ...s.graphs,
+          [boardId]: {
+            ...current,
+            nodes: restoredNodes,
+          },
         },
-      },
-      historyByBoard: {
-        ...s.historyByBoard,
-        [boardId]: {
-          past: nextPast,
-          future: nextFuture,
+        historyByBoard: {
+          ...s.historyByBoard,
+          [boardId]: {
+            past: nextPast,
+            future: nextFuture,
+          },
         },
-      },
-      revision: s.revision + 1,
-    }));
+        revision: nextRev,
+        skipSimPatchRevision: nextRev,
+      };
+    });
     return true;
   },
 
@@ -931,23 +963,27 @@ export const useGraphStore = create<GraphState>((set, get) => ({
 
     const restoredNodes = applyLayoutSnapshotToNodes(current.nodes, target);
 
-    set((s) => ({
-      graphs: {
-        ...s.graphs,
-        [boardId]: {
-          ...current,
-          nodes: restoredNodes,
+    set((s) => {
+      const nextRev = s.revision + 1;
+      return {
+        graphs: {
+          ...s.graphs,
+          [boardId]: {
+            ...current,
+            nodes: restoredNodes,
+          },
         },
-      },
-      historyByBoard: {
-        ...s.historyByBoard,
-        [boardId]: {
-          past: nextPast,
-          future: nextFuture,
+        historyByBoard: {
+          ...s.historyByBoard,
+          [boardId]: {
+            past: nextPast,
+            future: nextFuture,
+          },
         },
-      },
-      revision: s.revision + 1,
-    }));
+        revision: nextRev,
+        skipSimPatchRevision: nextRev,
+      };
+    });
     return true;
   },
 
@@ -955,17 +991,19 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const state = get();
     const boardId = state.activeBoardId;
     const current = state.graphs[boardId];
-    if (!current) return;
+    if (!current || changes.length === 0) return;
 
-    // Protect fixed terrain nodes (ore_vein, landing_pod) from removal and position dragging
+    const nodeById = getNodeSpatialIndex(current.nodes).nodeById;
+
+    // Protect fixed terrain nodes (ore_vein, landing_pod, magma_fissure) in O(K)
     const safeChanges = changes.filter((c) => {
       if (c.type === 'remove') {
-        const target = current.nodes.find((n) => n.id === c.id);
+        const target = nodeById.get(c.id);
         if (!target) return true;
         return BUILDINGS_BY_ID[target.data.buildingId]?.destructible !== false;
       }
       if (c.type === 'position') {
-        const target = current.nodes.find((n) => n.id === c.id);
+        const target = nodeById.get(c.id);
         if (target && isFixedTerrainBuilding(target.data.buildingId)) {
           return false;
         }
@@ -975,11 +1013,9 @@ export const useGraphStore = create<GraphState>((set, get) => ({
 
     if (safeChanges.length === 0) return;
 
-    const nextNodes = applyNodeChanges(safeChanges, current.nodes).map((n) =>
-      isFixedTerrainBuilding(n.data.buildingId) && n.draggable !== false
-        ? { ...n, draggable: false }
-        : n,
-    );
+    const hasSelectChange = safeChanges.some((c) => c.type === 'select');
+    const hasRemoveChange = safeChanges.some((c) => c.type === 'remove');
+    const hasAddChange = safeChanges.some((c) => c.type === 'add');
     const hasStructuralOrPositionEnd = safeChanges.some(
       (c) =>
         c.type === 'remove' ||
@@ -987,39 +1023,88 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         (c.type === 'position' && !c.dragging),
     );
 
-    const selectedNodes = nextNodes.filter((n) => n.selected);
-    const hasSelectChange = safeChanges.some((c) => c.type === 'select');
+    let nextNodes = applyNodeChanges(safeChanges, current.nodes);
+    if (hasAddChange) {
+      nextNodes = nextNodes.map((n) =>
+        isFixedTerrainBuilding(n.data.buildingId) &&
+        (n.draggable !== false || n.deletable !== false)
+          ? { ...n, draggable: false, deletable: false }
+          : n,
+      );
+    }
 
-    set((s) => ({
-      graphs: {
-        ...s.graphs,
-        [boardId]: {
-          ...current,
-          nodes: nextNodes,
+    const hasStructural = hasRemoveChange || hasAddChange;
+    if (!hasSelectChange && !hasRemoveChange) {
+      set((s) => {
+        const nextRev = hasStructuralOrPositionEnd ? s.revision + 1 : s.revision;
+        return {
+          graphs: {
+            ...s.graphs,
+            [boardId]: {
+              ...current,
+              nodes: nextNodes,
+            },
+          },
+          revision: nextRev,
+          skipSimPatchRevision:
+            hasStructuralOrPositionEnd && !hasStructural
+              ? nextRev
+              : s.skipSimPatchRevision,
+        };
+      });
+      return;
+    }
+
+    const selectedNodes = hasSelectChange
+      ? nextNodes.filter((n) => n.selected)
+      : [];
+    const nextNodeMap = hasRemoveChange
+      ? getNodeSpatialIndex(nextNodes).nodeById
+      : null;
+
+    set((s) => {
+      const nextRev = hasStructuralOrPositionEnd ? s.revision + 1 : s.revision;
+      return {
+        graphs: {
+          ...s.graphs,
+          [boardId]: {
+            ...current,
+            nodes: nextNodes,
+          },
         },
-      },
-      selectedNodeId: hasSelectChange
-        ? (selectedNodes.length === 1 ? selectedNodes[0].id : selectedNodes[0]?.id ?? null)
-        : s.selectedNodeId && nextNodes.some((n) => n.id === s.selectedNodeId)
-          ? s.selectedNodeId
-          : null,
-      selectedEdgeId: hasSelectChange && selectedNodes.length > 0 ? null : s.selectedEdgeId,
-      revision: hasStructuralOrPositionEnd ? s.revision + 1 : s.revision,
-    }));
+        selectedNodeId: hasSelectChange
+          ? (selectedNodes.length === 1
+              ? selectedNodes[0].id
+              : (selectedNodes[0]?.id ?? null))
+          : s.selectedNodeId && (!nextNodeMap || nextNodeMap.has(s.selectedNodeId))
+            ? s.selectedNodeId
+            : null,
+        selectedEdgeId:
+          hasSelectChange && selectedNodes.length > 0 ? null : s.selectedEdgeId,
+        revision: nextRev,
+        skipSimPatchRevision:
+          hasStructuralOrPositionEnd && !hasStructural
+            ? nextRev
+            : s.skipSimPatchRevision,
+        selectionRevision: hasSelectChange
+          ? s.selectionRevision + 1
+          : s.selectionRevision,
+      };
+    });
   },
 
   onEdgesChange: (changes) => {
     const state = get();
     const boardId = state.activeBoardId;
     const current = state.graphs[boardId];
-    if (!current) return;
+    if (!current || changes.length === 0) return;
 
     const nextEdges = applyEdgeChanges(changes, current.edges);
     const structural = changes.some(
       (c) => c.type === 'remove' || c.type === 'add',
     );
     const hasSelect = changes.some((c) => c.type === 'select');
-    const selectedEdge = nextEdges.find((e) => e.selected);
+    const selectedEdge = hasSelect ? nextEdges.find((e) => e.selected) : undefined;
 
     set((s) => ({
       graphs: {
@@ -1036,6 +1121,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           : null,
       selectedNodeId: hasSelect && selectedEdge ? null : s.selectedNodeId,
       revision: structural ? s.revision + 1 : s.revision,
+      selectionRevision: hasSelect ? s.selectionRevision + 1 : s.selectionRevision,
     }));
   },
 
@@ -1225,23 +1311,56 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const boardId = state.activeBoardId;
     const current = state.graphs[boardId];
     if (!current) {
-      set({ selectedNodeId, selectedEdgeId: null });
+      if (state.selectedNodeId === selectedNodeId && state.selectedEdgeId === null) {
+        return;
+      }
+      set((s) => ({
+        selectedNodeId,
+        selectedEdgeId: null,
+        selectionRevision: s.selectionRevision + 1,
+      }));
       return;
     }
+
+    let nodesChanged = false;
+    const nextNodes = current.nodes.map((n) => {
+      const want = n.id === selectedNodeId;
+      if (Boolean(n.selected) === want) return n;
+      nodesChanged = true;
+      return { ...n, selected: want };
+    });
+
+    let edgesChanged = false;
+    const nextEdges = current.edges.map((e) => {
+      if (!e.selected) return e;
+      edgesChanged = true;
+      return { ...e, selected: false };
+    });
+
+    if (
+      !nodesChanged &&
+      !edgesChanged &&
+      state.selectedNodeId === selectedNodeId &&
+      state.selectedEdgeId === null
+    ) {
+      return;
+    }
+
     set((s) => ({
       selectedNodeId,
       selectedEdgeId: null,
-      graphs: {
-        ...s.graphs,
-        [boardId]: {
-          ...current,
-          nodes: current.nodes.map((n) => ({
-            ...n,
-            selected: n.id === selectedNodeId,
-          })),
-          edges: current.edges.map((e) => ({ ...e, selected: false })),
-        },
-      },
+      selectionRevision: s.selectionRevision + 1,
+      graphs:
+        nodesChanged || edgesChanged
+          ? {
+              ...s.graphs,
+              [boardId]: {
+                ...current,
+                nodes: nodesChanged ? nextNodes : current.nodes,
+                edges: edgesChanged ? nextEdges : current.edges,
+              },
+            }
+          : s.graphs,
     }));
   },
 
@@ -1251,20 +1370,42 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const current = state.graphs[boardId];
     if (!current) return;
     const idSet = new Set(nodeIds);
-    const nextNodes = current.nodes.map((n) => ({
-      ...n,
-      selected: idSet.has(n.id),
-    }));
-    const firstSelected = nextNodes.find((n) => n.selected)?.id ?? null;
+    let nodesChanged = false;
+    let firstSelected: string | null = null;
+    const nextNodes = current.nodes.map((n) => {
+      const want = idSet.has(n.id);
+      if (want && firstSelected === null) firstSelected = n.id;
+      if (Boolean(n.selected) === want) return n;
+      nodesChanged = true;
+      return { ...n, selected: want };
+    });
+
+    let edgesChanged = false;
+    const nextEdges = current.edges.map((e) => {
+      if (!e.selected) return e;
+      edgesChanged = true;
+      return { ...e, selected: false };
+    });
+
+    if (
+      !nodesChanged &&
+      !edgesChanged &&
+      state.selectedNodeId === firstSelected &&
+      state.selectedEdgeId === null
+    ) {
+      return;
+    }
+
     set((s) => ({
       selectedNodeId: firstSelected,
       selectedEdgeId: null,
+      selectionRevision: s.selectionRevision + 1,
       graphs: {
         ...s.graphs,
         [boardId]: {
           ...current,
-          nodes: nextNodes,
-          edges: current.edges.map((e) => ({ ...e, selected: false })),
+          nodes: nodesChanged ? nextNodes : current.nodes,
+          edges: edgesChanged ? nextEdges : current.edges,
         },
       },
     }));
@@ -1275,19 +1416,30 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const boardId = state.activeBoardId;
     const current = state.graphs[boardId];
     if (!current) return;
-    const nextNodes = current.nodes.map((n) =>
-      n.id === nodeId ? { ...n, selected: !n.selected } : n,
-    );
-    const selectedNodes = nextNodes.filter((n) => n.selected);
+    let lastSelectedId: string | null = null;
+    const nextNodes = current.nodes.map((n) => {
+      const nextSel = n.id === nodeId ? !n.selected : Boolean(n.selected);
+      if (nextSel) lastSelectedId = n.id;
+      return Boolean(n.selected) === nextSel ? n : { ...n, selected: nextSel };
+    });
+
+    let edgesChanged = false;
+    const nextEdges = current.edges.map((e) => {
+      if (!e.selected) return e;
+      edgesChanged = true;
+      return { ...e, selected: false };
+    });
+
     set((s) => ({
-      selectedNodeId: selectedNodes[selectedNodes.length - 1]?.id ?? null,
+      selectedNodeId: lastSelectedId,
       selectedEdgeId: null,
+      selectionRevision: s.selectionRevision + 1,
       graphs: {
         ...s.graphs,
         [boardId]: {
           ...current,
           nodes: nextNodes,
-          edges: current.edges.map((e) => ({ ...e, selected: false })),
+          edges: edgesChanged ? nextEdges : current.edges,
         },
       },
     }));
@@ -1298,24 +1450,103 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const boardId = state.activeBoardId;
     const current = state.graphs[boardId];
     if (!current) {
-      set({ selectedEdgeId, selectedNodeId: null });
+      if (state.selectedEdgeId === selectedEdgeId && state.selectedNodeId === null) {
+        return;
+      }
+      set((s) => ({
+        selectedEdgeId,
+        selectedNodeId: null,
+        selectionRevision: s.selectionRevision + 1,
+      }));
       return;
     }
+
+    let nodesChanged = false;
+    const nextNodes = current.nodes.map((n) => {
+      if (!n.selected) return n;
+      nodesChanged = true;
+      return { ...n, selected: false };
+    });
+
+    let edgesChanged = false;
+    const nextEdges = current.edges.map((e) => {
+      const want = e.id === selectedEdgeId;
+      if (Boolean(e.selected) === want) return e;
+      edgesChanged = true;
+      return { ...e, selected: want };
+    });
+
+    if (
+      !nodesChanged &&
+      !edgesChanged &&
+      state.selectedEdgeId === selectedEdgeId &&
+      state.selectedNodeId === null
+    ) {
+      return;
+    }
+
     set((s) => ({
       selectedEdgeId,
       selectedNodeId: null,
-      graphs: {
-        ...s.graphs,
-        [boardId]: {
-          ...current,
-          nodes: current.nodes.map((n) => ({ ...n, selected: false })),
-          edges: current.edges.map((e) => ({
-            ...e,
-            selected: e.id === selectedEdgeId,
-          })),
-        },
-      },
+      selectionRevision: s.selectionRevision + 1,
+      graphs:
+        nodesChanged || edgesChanged
+          ? {
+              ...s.graphs,
+              [boardId]: {
+                ...current,
+                nodes: nodesChanged ? nextNodes : current.nodes,
+                edges: edgesChanged ? nextEdges : current.edges,
+              },
+            }
+          : s.graphs,
     }));
+  },
+
+  translateNodesToPositions: (positionsById, dragging) => {
+    if (positionsById.size === 0) return;
+    const state = get();
+    const boardId = state.activeBoardId;
+    const current = state.graphs[boardId];
+    if (!current) return;
+
+    let anyChanged = false;
+    const nextNodes = current.nodes.map((n) => {
+      const targetPos = positionsById.get(n.id);
+      if (!targetPos || isFixedTerrainBuilding(n.data.buildingId)) {
+        return n;
+      }
+      if (
+        n.position.x === targetPos.x &&
+        n.position.y === targetPos.y &&
+        Boolean(n.dragging) === dragging
+      ) {
+        return n;
+      }
+      anyChanged = true;
+      return {
+        ...n,
+        position: targetPos,
+        dragging,
+      };
+    });
+
+    if (!anyChanged && dragging) return;
+
+    set((s) => {
+      const nextRev = !dragging ? s.revision + 1 : s.revision;
+      return {
+        graphs: {
+          ...s.graphs,
+          [boardId]: {
+            ...current,
+            nodes: anyChanged ? nextNodes : current.nodes,
+          },
+        },
+        revision: nextRev,
+        skipSimPatchRevision: !dragging ? nextRev : s.skipSimPatchRevision,
+      };
+    });
   },
 
   addBuildingNode: (buildingId, position) => {
@@ -3086,16 +3317,20 @@ export const useGraphStore = create<GraphState>((set, get) => ({
 
     if (rotatedCount === 0) return 0;
 
-    set((s) => ({
-      graphs: {
-        ...s.graphs,
-        [boardId]: {
-          ...current,
-          nodes: nextNodes,
+    set((s) => {
+      const nextRev = s.revision + 1;
+      return {
+        graphs: {
+          ...s.graphs,
+          [boardId]: {
+            ...current,
+            nodes: nextNodes,
+          },
         },
-      },
-      revision: s.revision + 1,
-    }));
+        revision: nextRev,
+        skipSimPatchRevision: nextRev,
+      };
+    });
 
     return rotatedCount;
   },
@@ -3276,17 +3511,21 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       return { movedNodes: 0, resolvedOverlaps: 0, snappedEdges: 0 };
     }
 
-    set((s) => ({
-      graphs: {
-        ...s.graphs,
-        [boardId]: {
-          ...current,
-          nodes: nextNodes,
-          edges: nextEdges,
+    set((s) => {
+      const nextRev = s.revision + 1;
+      return {
+        graphs: {
+          ...s.graphs,
+          [boardId]: {
+            ...current,
+            nodes: nextNodes,
+            edges: nextEdges,
+          },
         },
-      },
-      revision: s.revision + 1,
-    }));
+        revision: nextRev,
+        skipSimPatchRevision: nextRev,
+      };
+    });
 
     return { movedNodes, resolvedOverlaps, snappedEdges };
   },

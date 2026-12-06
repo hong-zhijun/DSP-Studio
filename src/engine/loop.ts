@@ -7246,14 +7246,19 @@ export class FixedTimestepEngine {
         node.buildingId === 'orbital_collector' ||
         (node.buildingId === 'miner_mk2' && getStorageTotal(state.storage) > 0.05);
 
-      const storageSummary = hasStorage
-        ? (Object.entries(state.storage)
-            .filter(([, amt]) => typeof amt === 'number' && amt > 0.05)
-            .map(([itemId, amount]) => ({
+      let storageSummary: Array<{ itemId: ItemId; amount: number }> | undefined;
+      if (hasStorage) {
+        storageSummary = [];
+        for (const itemId in state.storage) {
+          const amt = state.storage[itemId as ItemId];
+          if (typeof amt === 'number' && amt > 0.05) {
+            storageSummary.push({
               itemId: itemId as ItemId,
-              amount: Number((amount ?? 0).toFixed(1)),
-            })) as Array<{ itemId: ItemId; amount: number }>)
-        : undefined;
+              amount: Number(amt.toFixed(1)),
+            });
+          }
+        }
+      }
 
       const isSlotStorage =
         node.buildingId === 'storage_mk1' ||
@@ -7272,16 +7277,20 @@ export class FixedTimestepEngine {
       const isStation =
         node.buildingId === 'planetary_logistics_station' ||
         node.buildingId === 'interstellar_logistics_station';
-      const logisticsStorage: Partial<Record<ItemId, number>> | undefined =
+      let logisticsStorage: Partial<Record<ItemId, number>> | undefined;
+      if (
         isStation ||
         node.buildingId === 'orbital_collector' ||
         (node.buildingId === 'miner_mk2' && getStorageTotal(state.storage) > 0.05)
-          ? Object.fromEntries(
-              Object.entries(state.storage)
-                .filter(([, amt]) => typeof amt === 'number' && amt > 0.05)
-                .map(([id, amt]) => [id, Number((amt ?? 0).toFixed(1))]),
-            )
-          : undefined;
+      ) {
+        logisticsStorage = {};
+        for (const itemId in state.storage) {
+          const amt = state.storage[itemId as ItemId];
+          if (typeof amt === 'number' && amt > 0.05) {
+            logisticsStorage[itemId as ItemId] = Number(amt.toFixed(1));
+          }
+        }
+      }
 
       const isAcc = node.buildingId === 'accumulator_node';
       const accCapKj = isAcc

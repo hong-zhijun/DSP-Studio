@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { canvasRenderBridge } from '@/canvas/CanvasLodContext';
 import {
   BACKPACK_SLOT_LIMIT,
   STARTER_MATERIALS,
@@ -38,6 +39,7 @@ export interface RuntimeState {
 
   setWorkerConnected: (connected: boolean) => void;
   applyTelemetry: (snapshot: EngineTelemetrySnapshot) => void;
+  flushPendingTelemetry: () => void;
   applyOptimisticMaterialDelta: (
     deltas: Partial<Record<ItemId, number>>,
   ) => void;
@@ -196,6 +198,234 @@ function arraysShallowEqual<T>(a: readonly T[], b: readonly T[]): boolean {
   return true;
 }
 
+function arePortBuffersEqual(
+  a: NodeRuntimeMetrics['inputBuffers'],
+  b: NodeRuntimeMetrics['inputBuffers'],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const pa = a[i];
+    const pb = b[i];
+    if (
+      pa.handleId !== pb.handleId ||
+      pa.itemId !== pb.itemId ||
+      pa.amount !== pb.amount ||
+      pa.capacity !== pb.capacity ||
+      pa.sprayLevel !== pb.sprayLevel
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function areStorageSummariesEqual(
+  a: NodeRuntimeMetrics['storageSummary'],
+  b: NodeRuntimeMetrics['storageSummary'],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return !a && !b;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].itemId !== b[i].itemId || a[i].amount !== b[i].amount) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function areRecordNumbersEqual(
+  a: Partial<Record<ItemId, number>> | undefined,
+  b: Partial<Record<ItemId, number>> | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return !a && !b;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const k = keysA[i] as ItemId;
+    if (a[k] !== b[k]) return false;
+  }
+  return true;
+}
+
+function areNodeMetricsVisuallyEqual(
+  prev: NodeRuntimeMetrics,
+  next: NodeRuntimeMetrics,
+): boolean {
+  return (
+    prev.status === next.status &&
+    prev.bufferRatio === next.bufferRatio &&
+    prev.loadRatio === next.loadRatio &&
+    prev.throughputPerMin === next.throughputPerMin &&
+    prev.powerKw === next.powerKw &&
+    prev.standby === next.standby &&
+    prev.sprayLevel === next.sprayLevel &&
+    prev.proliferatorCharges === next.proliferatorCharges &&
+    prev.proliferatorTier === next.proliferatorTier &&
+    prev.piledLayers === next.piledLayers &&
+    prev.monitorAlarm === next.monitorAlarm &&
+    prev.veinRemaining === next.veinRemaining &&
+    prev.veinInitial === next.veinInitial &&
+    prev.veinEffectiveYield === next.veinEffectiveYield &&
+    prev.activeItemId === next.activeItemId &&
+    prev.storageUsedSlots === next.storageUsedSlots &&
+    prev.storageSlotLimit === next.storageSlotLimit &&
+    prev.storageAutoLimitSlots === next.storageAutoLimitSlots &&
+    prev.accumulatorEnergyKj === next.accumulatorEnergyKj &&
+    prev.accumulatorCapacityKj === next.accumulatorCapacityKj &&
+    prev.botCount === next.botCount &&
+    prev.droneCount === next.droneCount &&
+    prev.vesselCount === next.vesselCount &&
+    prev.warperCount === next.warperCount &&
+    prev.warpStarved === next.warpStarved &&
+    prev.activeDrones === next.activeDrones &&
+    prev.activeVessels === next.activeVessels &&
+    arePortBuffersEqual(prev.inputBuffers, next.inputBuffers) &&
+    arePortBuffersEqual(prev.outputBuffers, next.outputBuffers) &&
+    areStorageSummariesEqual(prev.storageSummary, next.storageSummary) &&
+    areRecordNumbersEqual(prev.logisticsStorage, next.logisticsStorage) &&
+    arraysShallowEqual(
+      prev.missingResearchMatrices ?? [],
+      next.missingResearchMatrices ?? [],
+    )
+  );
+}
+
+function areEdgeMetricsEqual(
+  prev: EdgeRuntimeMetrics,
+  next: EdgeRuntimeMetrics,
+): boolean {
+  return (
+    prev.utilization === next.utilization &&
+    prev.flowRatePerMin === next.flowRatePerMin &&
+    prev.capacityPerMin === next.capacityPerMin &&
+    prev.flowSpeed === next.flowSpeed &&
+    prev.active === next.active &&
+    prev.blocked === next.blocked &&
+    prev.itemId === next.itemId &&
+    prev.itemTone === next.itemTone &&
+    prev.stackLayers === next.stackLayers &&
+    prev.sprayLevel === next.sprayLevel &&
+    prev.sorterTier === next.sorterTier &&
+    prev.sorterCount === next.sorterCount &&
+    prev.sorterCapPerMin === next.sorterCapPerMin &&
+    prev.sorterBottlenecked === next.sorterBottlenecked &&
+    prev.fillProgress === next.fillProgress &&
+    prev.inFlightAmount === next.inFlightAmount
+  );
+}
+
+function stabilizeNodesById(
+  prevMap: Record<string, NodeRuntimeMetrics>,
+  nextMap: Record<string, NodeRuntimeMetrics>,
+): Record<string, NodeRuntimeMetrics> {
+  const nextKeys = Object.keys(nextMap);
+  const prevKeys = Object.keys(prevMap);
+  let anyChanged = nextKeys.length !== prevKeys.length;
+  const stabilized: Record<string, NodeRuntimeMetrics> = {};
+
+  for (let i = 0; i < nextKeys.length; i++) {
+    const id = nextKeys[i];
+    const nextVal = nextMap[id];
+    const prevVal = prevMap[id];
+    if (prevVal && areNodeMetricsVisuallyEqual(prevVal, nextVal)) {
+      stabilized[id] = prevVal;
+    } else {
+      stabilized[id] = nextVal;
+      anyChanged = true;
+    }
+  }
+
+  return anyChanged ? stabilized : prevMap;
+}
+
+function stabilizeEdgesById(
+  prevMap: Record<string, EdgeRuntimeMetrics>,
+  nextMap: Record<string, EdgeRuntimeMetrics>,
+): Record<string, EdgeRuntimeMetrics> {
+  const nextKeys = Object.keys(nextMap);
+  const prevKeys = Object.keys(prevMap);
+  let anyChanged = nextKeys.length !== prevKeys.length;
+  const stabilized: Record<string, EdgeRuntimeMetrics> = {};
+
+  for (let i = 0; i < nextKeys.length; i++) {
+    const id = nextKeys[i];
+    const nextVal = nextMap[id];
+    const prevVal = prevMap[id];
+    if (prevVal && areEdgeMetricsEqual(prevVal, nextVal)) {
+      stabilized[id] = prevVal;
+    } else {
+      stabilized[id] = nextVal;
+      anyChanged = true;
+    }
+  }
+
+  return anyChanged ? stabilized : prevMap;
+}
+
+let pendingInteractionTelemetry: EngineTelemetrySnapshot | null = null;
+let lastInteractionTelemetryFlushMs = 0;
+
+function commitTelemetryToState(
+  state: RuntimeState,
+  snapshot: EngineTelemetrySnapshot,
+): Partial<RuntimeState> {
+  const point: PowerWavePoint = {
+    load: snapshot.global.waveformSample,
+    gen: snapshot.global.waveformGenRatio,
+  };
+  const boardSwitched =
+    state.activeBoardId !== null &&
+    state.activeBoardId !== snapshot.activeBoardId;
+  const baseWave = boardSwitched
+    ? createInitialWaveform()
+    : state.waveformHistory;
+  const nextWave =
+    baseWave.length >= MAX_WAVEFORM_POINTS
+      ? [...baseWave.slice(1), point]
+      : [...baseWave, point];
+
+  const stableUnlockedTechIds = arraysShallowEqual(
+    state.global.unlockedTechIds,
+    snapshot.global.unlockedTechIds,
+  )
+    ? state.global.unlockedTechIds
+    : snapshot.global.unlockedTechIds;
+
+  const stableResearchQueue = arraysShallowEqual(
+    state.global.researchQueue,
+    snapshot.global.researchQueue,
+  )
+    ? state.global.researchQueue
+    : snapshot.global.researchQueue;
+
+  const nextGlobal =
+    stableUnlockedTechIds === snapshot.global.unlockedTechIds &&
+    stableResearchQueue === snapshot.global.researchQueue
+      ? snapshot.global
+      : {
+          ...snapshot.global,
+          unlockedTechIds: stableUnlockedTechIds,
+          researchQueue: stableResearchQueue,
+        };
+
+  return {
+    activeBoardId: snapshot.activeBoardId,
+    tickCount: snapshot.tickCount,
+    simTimeSec: snapshot.simTimeSec,
+    tickRateHz: snapshot.tickRateHz,
+    lastTickDurationMs: snapshot.lastTickDurationMs,
+    speed: snapshot.speed,
+    nodesById: stabilizeNodesById(state.nodesById, snapshot.nodes),
+    edgesById: stabilizeEdgesById(state.edgesById, snapshot.edges),
+    global: nextGlobal,
+    waveformHistory: nextWave,
+  };
+}
+
 export const useRuntimeStore = create<RuntimeState>((set) => ({
   workerConnected: false,
   activeBoardId: null,
@@ -212,60 +442,27 @@ export const useRuntimeStore = create<RuntimeState>((set) => ({
 
   setWorkerConnected: (workerConnected) => set({ workerConnected }),
 
-  applyTelemetry: (snapshot) =>
-    set((state) => {
-      const point: PowerWavePoint = {
-        load: snapshot.global.waveformSample,
-        gen: snapshot.global.waveformGenRatio,
-      };
-      const boardSwitched =
-        state.activeBoardId !== null &&
-        state.activeBoardId !== snapshot.activeBoardId;
-      const baseWave = boardSwitched
-        ? createInitialWaveform()
-        : state.waveformHistory;
-      const nextWave =
-        baseWave.length >= MAX_WAVEFORM_POINTS
-          ? [...baseWave.slice(1), point]
-          : [...baseWave, point];
+  applyTelemetry: (snapshot) => {
+    // Coalesce 20Hz worker snapshots while user is actively panning/zooming/dragging so React never steals frame budget from 60Hz input
+    if (canvasRenderBridge.interacting) {
+      const now =
+        typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (now - lastInteractionTelemetryFlushMs < 360) {
+        pendingInteractionTelemetry = snapshot;
+        return;
+      }
+      lastInteractionTelemetryFlushMs = now;
+    }
+    pendingInteractionTelemetry = null;
+    set((state) => commitTelemetryToState(state, snapshot));
+  },
 
-      const stableUnlockedTechIds = arraysShallowEqual(
-        state.global.unlockedTechIds,
-        snapshot.global.unlockedTechIds,
-      )
-        ? state.global.unlockedTechIds
-        : snapshot.global.unlockedTechIds;
-
-      const stableResearchQueue = arraysShallowEqual(
-        state.global.researchQueue,
-        snapshot.global.researchQueue,
-      )
-        ? state.global.researchQueue
-        : snapshot.global.researchQueue;
-
-      const nextGlobal =
-        stableUnlockedTechIds === snapshot.global.unlockedTechIds &&
-        stableResearchQueue === snapshot.global.researchQueue
-          ? snapshot.global
-          : {
-              ...snapshot.global,
-              unlockedTechIds: stableUnlockedTechIds,
-              researchQueue: stableResearchQueue,
-            };
-
-      return {
-        activeBoardId: snapshot.activeBoardId,
-        tickCount: snapshot.tickCount,
-        simTimeSec: snapshot.simTimeSec,
-        tickRateHz: snapshot.tickRateHz,
-        lastTickDurationMs: snapshot.lastTickDurationMs,
-        speed: snapshot.speed,
-        nodesById: snapshot.nodes,
-        edgesById: snapshot.edges,
-        global: nextGlobal,
-        waveformHistory: nextWave,
-      };
-    }),
+  flushPendingTelemetry: () => {
+    const pending = pendingInteractionTelemetry;
+    if (!pending) return;
+    pendingInteractionTelemetry = null;
+    set((state) => commitTelemetryToState(state, pending));
+  },
 
   applyOptimisticMaterialDelta: (deltas) =>
     set((state) => {
@@ -424,7 +621,8 @@ export const useRuntimeStore = create<RuntimeState>((set) => ({
       };
     }),
 
-  resetRuntime: (options) =>
+  resetRuntime: (options) => {
+    pendingInteractionTelemetry = null;
     set((state) => ({
       workerConnected:
         options?.preserveWorkerConnected === false ? false : state.workerConnected,
@@ -437,7 +635,8 @@ export const useRuntimeStore = create<RuntimeState>((set) => ({
       global: createInitialGlobal(),
       waveformHistory: createInitialWaveform(),
       lastError: null,
-    })),
+    }));
+  },
 
   setEngineError: (lastError) => set({ lastError }),
 }));

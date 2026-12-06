@@ -1,12 +1,14 @@
 import * as ContextMenuPrimitive from '@radix-ui/react-context-menu';
 import { ChevronRight } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { cn } from '@/lib/cn';
 import type { AppMenuEntry } from './AppDropdownMenu';
 
 export interface AppContextMenuProps {
   children: ReactNode;
-  items: AppMenuEntry[];
+  items?: AppMenuEntry[];
+  /** Optional lazy builder invoked only when context menu actually opens (zero idle cost on thousands of nodes) */
+  getItems?: () => AppMenuEntry[];
   className?: string;
   onOpenChange?: (open: boolean) => void;
 }
@@ -98,24 +100,36 @@ function renderContextEntries(entries: AppMenuEntry[]) {
 export function AppContextMenu({
   children,
   items,
+  getItems,
   className,
   onOpenChange,
 }: AppContextMenuProps) {
+  const [open, setOpen] = useState(false);
+
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next);
+    onOpenChange?.(next);
+  };
+
+  const resolvedItems = open ? (getItems ? getItems() : (items ?? [])) : null;
+
   return (
-    <ContextMenuPrimitive.Root onOpenChange={onOpenChange}>
+    <ContextMenuPrimitive.Root onOpenChange={handleOpenChange}>
       <ContextMenuPrimitive.Trigger asChild>
         {children}
       </ContextMenuPrimitive.Trigger>
-      <ContextMenuPrimitive.Portal>
-        <ContextMenuPrimitive.Content
-          className={cn(
-            'z-[60] min-w-[212px] rounded-[4px] border border-strong bg-panel p-1 text-[12.5px] text-fg-primary shadow-panel',
-            className,
-          )}
-        >
-          {renderContextEntries(items)}
-        </ContextMenuPrimitive.Content>
-      </ContextMenuPrimitive.Portal>
+      {open && resolvedItems ? (
+        <ContextMenuPrimitive.Portal>
+          <ContextMenuPrimitive.Content
+            className={cn(
+              'z-[60] min-w-[212px] rounded-[4px] border border-strong bg-panel p-1 text-[12.5px] text-fg-primary shadow-panel',
+              className,
+            )}
+          >
+            {renderContextEntries(resolvedItems)}
+          </ContextMenuPrimitive.Content>
+        </ContextMenuPrimitive.Portal>
+      ) : null}
     </ContextMenuPrimitive.Root>
   );
 }

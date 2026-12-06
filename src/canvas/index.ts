@@ -1,3 +1,10 @@
+export {
+  CanvasLodContext,
+  canvasRenderBridge,
+  useCanvasNodeLod,
+  type CanvasRenderBridgeState,
+  type NodeDomLod,
+} from './CanvasLodContext';
 export { CanvasToolbar } from './components/CanvasToolbar';
 export {
   EngineeringHandle,
@@ -28,6 +35,8 @@ export {
   findNearestFreeNodePosition,
   getFactoryPortLaneOffsetPx,
   getNodeBounds,
+  getNodeSpatialIndex,
+  isCompactBeltNode,
   isTunnelPairAligned,
   segmentIntersectsRect,
   segmentsCrossOrOverlap,
@@ -36,6 +45,8 @@ export {
   snapToBeltLane,
   snapToCanvasGrid,
   validateNodesPlacement,
+  type IndexedNodeEntry,
+  type NodeSpatialIndex,
 } from './layoutCollision';
 export { BeltJunctionNode } from './nodes/BeltJunctionNode';
 export { FactoryNode } from './nodes/FactoryNode';

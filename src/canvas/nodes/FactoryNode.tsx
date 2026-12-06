@@ -4,6 +4,7 @@ import {
   ArrowRight,
   ArrowUpCircle,
   ArrowUpFromLine,
+  ChevronDown,
   Copy,
   LayoutGrid,
   PackageOpen,
@@ -14,7 +15,7 @@ import {
   RotateCw,
   Trash2,
 } from 'lucide-react';
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { StorageContentsDialog } from '@/app/components/StorageContentsDialog';
 import { StorageTransferDialog } from '@/app/components/StorageTransferDialog';
 import { RecipePickerPopover } from '@/components/RecipePickerPopover';
@@ -76,12 +77,15 @@ import type {
   ProliferatorTier,
   SemanticTone,
 } from '@/types';
+import { useCanvasNodeLod } from '../CanvasLodContext';
+import { getEdgeTopologyIndex } from '../beltGeometry';
 import { EngineeringHandle } from '../components/EngineeringHandle';
 import {
   EngineeringNodeShell,
   NODE_TIER_SPECS,
   getBuildingSizeTier,
 } from '../components/EngineeringNodeShell';
+import { estimateNodeSize } from '../layoutCollision';
 import {
   getRotationSpec,
   normalizeNodeRotation,
@@ -267,6 +271,7 @@ export const FactoryNode = memo(function FactoryNode({
   data,
   selected,
 }: NodeProps<Node<FactoryNodeData>>) {
+  const nodeLod = useCanvasNodeLod();
   const runtime = useNodeRuntime(id);
   const isDragConflicting = useCanvasInteractionStore((s) =>
     s.conflictingNodeIds.has(id),
@@ -287,31 +292,34 @@ export const FactoryNode = memo(function FactoryNode({
   >('withdraw');
   const [minePulse, setMinePulse] = useState(0);
 
-  const hasInputConnected = useGraphStore((s) => {
+  const connMask = useGraphStore((s) => {
     const edges = s.graphs[s.activeBoardId]?.edges;
-    if (!edges) return false;
-    return edges.some((e) => e.target === id);
+    if (!edges || edges.length === 0) return 0;
+    return getEdgeTopologyIndex(edges).connectedMaskByNodeId.get(id) ?? 0;
   });
-  const hasOutputConnected = useGraphStore((s) => {
-    const edges = s.graphs[s.activeBoardId]?.edges;
-    if (!edges) return false;
-    return edges.some((e) => e.source === id);
-  });
+  const hasInputConnected = (connMask & 1) !== 0;
+  const hasOutputConnected = (connMask & 2) !== 0;
 
   const buildingDef = BUILDINGS_BY_ID[data.buildingId];
   const sizeTier = getBuildingSizeTier(data.buildingId);
   const tierSpec = NODE_TIER_SPECS[sizeTier];
-  const ports = useMemo(() => getNodePorts(data), [data]);
+  const ports = getNodePorts(data);
   const rotation = normalizeNodeRotation(data.rotation);
   const rotationSpec = getRotationSpec(rotation);
   const canRotate = ports.inputs.length > 0 || ports.outputs.length > 0;
 
-  const inputPortSig = ports.inputs.map((p) => p.id).join(',');
-  const outputPortSig = ports.outputs.map((p) => p.id).join(',');
+  const portLayoutSig = `${data.buildingId}|${rotation}|${ports.inputs.length}|${ports.outputs.length}|${ports.inputs[0]?.id ?? ''}|${ports.outputs[0]?.id ?? ''}`;
+  const prevPortSigRef = useRef<string | null>(null);
 
   useEffect(() => {
-    updateNodeInternals(id);
-  }, [id, data.buildingId, rotation, inputPortSig, outputPortSig, updateNodeInternals]);
+    if (
+      prevPortSigRef.current !== null &&
+      prevPortSigRef.current !== portLayoutSig
+    ) {
+      updateNodeInternals(id);
+    }
+    prevPortSigRef.current = portLayoutSig;
+  }, [id, portLayoutSig, updateNodeInternals]);
 
   const status: EngineNodeStatus =
     runtime?.status ?? (data.enabled ? 'IDLE' : 'HALT');
@@ -393,12 +401,8 @@ export const FactoryNode = memo(function FactoryNode({
     [data.buildingId],
   );
   const unlockedRecipes = useMemo(
-    () => getUnlockedRecipes(unlockedTechIds),
-    [unlockedTechIds],
-  );
-  const unlockedBuildings = useMemo(
-    () => getUnlockedBuildings(unlockedTechIds),
-    [unlockedTechIds],
+    () => (recipePickerOpen ? getUnlockedRecipes(unlockedTechIds) : null),
+    [recipePickerOpen, unlockedTechIds],
   );
 
   const isMatrixLab =
@@ -419,7 +423,8 @@ export const FactoryNode = memo(function FactoryNode({
     ? 'speedup'
     : (data.proliferatorMode ?? 'extra');
 
-  const menuItems = useMemo<AppMenuEntry[]>(() => {
+  const getMenuItems = useCallback((): AppMenuEntry[] => {
+    const unlockedBuildings = getUnlockedBuildings(unlockedTechIds);
     const code =
       data.buildingId === 'blueprint_module'
         ? (data.blueprint?.code ?? 'MOD')
@@ -615,7 +620,7 @@ export const FactoryNode = memo(function FactoryNode({
     id,
     isVisitor,
     rotationSpec.shortLabel,
-    unlockedBuildings,
+    unlockedTechIds,
   ]);
 
   const handles = (
@@ -934,7 +939,7 @@ export const FactoryNode = memo(function FactoryNode({
         >
           {modeLabel}
         </span>
-      ) : (
+      ) : prolifPopoverOpen ? (
         <AppPopover
           open={prolifPopoverOpen}
           onOpenChange={setProlifPopoverOpen}
@@ -988,6 +993,18 @@ export const FactoryNode = memo(function FactoryNode({
             </AppButton>
           </div>
         </AppPopover>
+      ) : (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setProlifPopoverOpen(true);
+          }}
+          className="nodrag nopan inline-flex cursor-pointer items-center gap-1 rounded-[2px] border border-subtle bg-cell px-1.5 py-[1px] text-[10.5px] font-semibold text-fg-primary transition-colors hover:border-teal hover:bg-hover hover:text-teal"
+          title="点击快捷切换增产模式（额外产出 / 生产加速）"
+        >
+          <span>{modeLabel}</span>
+        </button>
       );
 
     return (
@@ -2667,7 +2684,7 @@ export const FactoryNode = memo(function FactoryNode({
                 <span className="truncate text-[11.5px] font-semibold leading-tight text-fg-primary">
                   {activeRecipe?.name ?? '未选配方'}
                 </span>
-              ) : (
+              ) : recipePickerOpen && unlockedRecipes ? (
                 <RecipePickerPopover
                   recipes={buildingRecipes}
                   activeRecipeId={data.recipeId}
@@ -2684,6 +2701,18 @@ export const FactoryNode = memo(function FactoryNode({
                     }
                   }}
                 />
+              ) : (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setRecipePickerOpen(true);
+                  }}
+                  className="nodrag nopan flex w-full cursor-pointer items-center justify-between gap-1 rounded-[2px] border border-subtle bg-cell px-1.5 py-[3px] text-[12px] font-semibold leading-tight text-fg-primary transition-colors hover:border-teal hover:bg-hover"
+                >
+                  <span className="truncate">{activeRecipe?.name ?? '选择配方'}</span>
+                  <ChevronDown className="h-3 w-3 shrink-0 text-fg-muted" />
+                </button>
               )}
 
               {activeRecipe && activeRecipe.inputs.length > 3 ? (
@@ -3016,16 +3045,16 @@ export const FactoryNode = memo(function FactoryNode({
     hasInputConnected &&
     hasOutputConnected;
 
-  const recipeIoTooltip = useMemo(() => {
-    if (
-      !isRecipeMachine ||
-      !activeRecipe ||
-      isRecipeFlowing ||
-      recipePickerOpen ||
-      prolifPopoverOpen
-    ) {
-      return null;
-    }
+  const hasRecipeIoTooltip = Boolean(
+    isRecipeMachine &&
+      activeRecipe &&
+      !isRecipeFlowing &&
+      !recipePickerOpen &&
+      !prolifPopoverOpen,
+  );
+
+  const renderRecipeIoTooltip = useCallback(() => {
+    if (!activeRecipe) return null;
 
     const rateScale = (60 / activeRecipe.durationSec) * buildingDef.speedMultiplier * stackCount;
     let hintBadge = '产线未接通';
@@ -3138,10 +3167,6 @@ export const FactoryNode = memo(function FactoryNode({
     data.enabled,
     hasInputConnected,
     hasOutputConnected,
-    isRecipeFlowing,
-    isRecipeMachine,
-    prolifPopoverOpen,
-    recipePickerOpen,
     rotationSpec.inputSideLabel,
     rotationSpec.outputSideLabel,
     runtime?.inputBuffers,
@@ -3149,9 +3174,92 @@ export const FactoryNode = memo(function FactoryNode({
     status,
   ]);
 
+  if (nodeLod === 'compact') {
+    const estSize = estimateNodeSize(data);
+    const stripeClass =
+      isDragConflicting || faultTone === 'red'
+        ? 'border-l-danger'
+        : faultTone === 'orange'
+          ? 'border-l-amber'
+          : buildingDef.accent === 'blue'
+            ? 'border-l-sky'
+            : buildingDef.accent === 'orange'
+              ? 'border-l-amber'
+              : buildingDef.accent === 'red'
+                ? 'border-l-danger'
+                : buildingDef.accent === 'purple'
+                  ? 'border-l-quantum'
+                  : 'border-l-teal';
+    const compactMetric =
+      data.buildingId === 'ore_vein'
+        ? ITEMS_BY_ID[data.veinResource ?? 'iron_ore']?.name ?? data.label
+        : buildingDef.powerKw > 0 ||
+            data.buildingId === 'thermal_power_plant' ||
+            data.buildingId === 'mini_fusion_plant' ||
+            data.buildingId === 'artificial_star' ||
+            data.buildingId === 'geothermal_power_plant' ||
+            (data.buildingId === 'ray_receiver' && !rayReceiverIsPhoton)
+          ? formatPowerKw(powerKw)
+          : isSlotStorageNode
+            ? `${formatCompactStock(storedCount)}`
+            : `${throughput.toFixed(1)}/m`;
+
+    return (
+      <AppContextMenu getItems={getMenuItems}>
+        <div
+          style={{ minHeight: estSize.height }}
+          onContextMenu={(e) => {
+            e.stopPropagation();
+            useGraphStore.getState().setSelectedNodeId(id);
+          }}
+          className={cn(
+            'relative flex flex-col justify-between rounded-[4px] border border-l-[3px] bg-panel px-2.5 py-2 font-mono text-fg-primary select-none',
+            tierSpec.widthClass,
+            stripeClass,
+            isLockedTerrain && 'cursor-default',
+            isDragConflicting
+              ? 'border-danger ring-2 ring-danger/55'
+              : selected
+                ? 'border-teal shadow-node-selected'
+                : faultTone === 'red'
+                  ? 'border-danger'
+                  : faultTone === 'orange'
+                    ? 'border-amber'
+                    : 'border-strong',
+            !data.enabled && 'opacity-70',
+          )}
+        >
+          {handles}
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="truncate text-[13px] font-bold leading-tight text-fg-primary">
+              [{shellCode}
+              {stackCount > 1 ? `×${stackCount}` : ''}] {displayTitle}
+            </span>
+            <StateTag tone={statusTone} className="shrink-0">
+              {displayStatusLabel}
+            </StateTag>
+          </div>
+          <div className="flex items-baseline justify-between gap-1.5 border-t border-subtle pt-1.5 tabular-nums">
+            <span className="truncate text-[11.5px] font-semibold text-fg-secondary">
+              {activeRecipe?.name ?? headerMeta}
+            </span>
+            <span
+              className={cn(
+                'shrink-0 text-[15px] font-extrabold leading-tight',
+                TONE_TEXT_CLASS[statusTone],
+              )}
+            >
+              {compactMetric}
+            </span>
+          </div>
+        </div>
+      </AppContextMenu>
+    );
+  }
+
   return (
     <>
-      <AppContextMenu items={menuItems}>
+      <AppContextMenu getItems={getMenuItems}>
         <div
           className={isLockedTerrain ? 'cursor-default' : undefined}
           onContextMenu={(e) => {
@@ -3160,7 +3268,7 @@ export const FactoryNode = memo(function FactoryNode({
           }}
         >
           <AppTooltip
-            content={recipeIoTooltip}
+            content={hasRecipeIoTooltip ? renderRecipeIoTooltip : null}
             side="top"
             className="max-w-none px-2.5 py-2"
           >

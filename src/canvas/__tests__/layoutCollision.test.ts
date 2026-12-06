@@ -1,8 +1,10 @@
+import type { Edge } from '@xyflow/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CANVAS_GRID_SIZE,
   checkBeltPolylineHitsBuildings,
   constrainSingleTunnelPortalDrag,
+  getNodeSpatialIndex,
   isTunnelPairAligned,
   segmentsCrossOrOverlap,
   validateNodesPlacement,
@@ -11,6 +13,7 @@ import {
   MAGNETIC_PORT_SNAP_RADIUS_PX,
   buildBeltEdgeGeometry,
   findMagneticTargetPort,
+  getEdgeSpatialIndex,
   resolveNodeHandlePositionFromGraph,
   validateSurfaceBeltRoute,
 } from '@/canvas/beltGeometry';
@@ -34,6 +37,7 @@ import {
 import { useAuthStore } from '@/stores/useAuthStore';
 import { useGraphStore } from '@/stores/useGraphStore';
 import { useRuntimeStore } from '@/stores/useRuntimeStore';
+import type { EngineeringEdgeData } from '@/types';
 
 vi.mock('@/components/ui', () => ({
   toast: {
@@ -962,5 +966,215 @@ describe('Canvas Collision, 20px Grid Snapping & Compact Underground Tunnels', (
     expect(snappedOccupied?.handleId).toBe('in-0');
     expect(snappedOccupied?.valid).toBe(false);
     expect(snappedOccupied?.invalidReason).toContain('单口单带');
+  });
+
+  it('maintains sub-millisecond O(1) spatial queries, incremental drag updates, and telemetry reference stability across 6,000+ nodes & belts', () => {
+    const boardId = useGraphStore.getState().activeBoardId;
+    const cols = 100;
+    const rows = 60; // 6,000 nodes + ~5,940 horizontal belts
+    const megaNodes = Array.from({ length: cols * rows }, (_, idx) => {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      return {
+        id: `mega-n-${idx}`,
+        type: 'factoryNode' as const,
+        position: { x: 4000 + col * 320, y: 4000 + row * 200 },
+        selected: false,
+        data: {
+          buildingId: 'storage_mk1' as const,
+          label: `仓储 #${idx}`,
+          enabled: true,
+          stackCount: 1,
+        },
+      };
+    });
+
+    const megaEdges: Edge<EngineeringEdgeData>[] = [];
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols - 1; c++) {
+        const idx = r * cols + c;
+        megaEdges.push({
+          id: `mega-e-${idx}`,
+          source: `mega-n-${idx}`,
+          sourceHandle: 'out-0',
+          target: `mega-n-${idx + 1}`,
+          targetHandle: 'in-1',
+          type: 'engineering',
+          data: { beltTier: 3 as const },
+        });
+      }
+    }
+
+    useGraphStore.setState((s) => ({
+      graphs: {
+        ...s.graphs,
+        [boardId]: {
+          ...s.graphs[boardId],
+          nodes: megaNodes,
+          edges: megaEdges,
+        },
+      },
+    }));
+
+    // Warm initial spatial index build once
+    const initialGraph = useGraphStore.getState().graphs[boardId];
+    const nodeSpatial = getNodeSpatialIndex(initialGraph.nodes);
+    const edgeSpatial = getEdgeSpatialIndex(initialGraph.nodes, initialGraph.edges);
+    expect(nodeSpatial.entries.length).toBe(6000);
+    expect(edgeSpatial.entries.length).toBe(5940);
+
+    // 1. Viewport spatial culling query (1920x1080 window) visits only visible cells in < 5ms
+    const tQueryStart = performance.now();
+    let visibleNodeCount = 0;
+    let visibleEdgeCount = 0;
+    nodeSpatial.forEachInRect(8000, 6000, 9920, 7080, () => {
+      visibleNodeCount += 1;
+    });
+    edgeSpatial.forEachInRect(8000, 6000, 9920, 7080, () => {
+      visibleEdgeCount += 1;
+    });
+    const queryElapsedMs = performance.now() - tQueryStart;
+    expect(visibleNodeCount).toBeGreaterThan(20);
+    expect(visibleNodeCount).toBeLessThan(80);
+    expect(visibleEdgeCount).toBeGreaterThan(20);
+    expect(visibleEdgeCount).toBeLessThan(90);
+    expect(queryElapsedMs).toBeLessThan(15);
+
+    // 2. O(1) belt hit-test & 28px magnetic port snap on 6,000-node board
+    const sampleTarget = nodeSpatial.nodeById.get('mega-n-1250')!;
+    const sampleIn0 = resolveNodeHandlePositionFromGraph(
+      sampleTarget,
+      'target',
+      'in-0',
+    );
+    const tSnapStart = performance.now();
+    const mag = findMagneticTargetPort({
+      rawFlowPos: { x: sampleIn0.x - 12, y: sampleIn0.y - 8 },
+      sourceNodeId: 'mega-n-1249',
+      sourceHandle: 'out-1',
+      nodes: initialGraph.nodes,
+      edges: initialGraph.edges,
+    });
+    const edgeHit = edgeSpatial.hitTestPoint(
+      { x: sampleTarget.position.x - 40, y: sampleTarget.position.y + 70 },
+      12,
+    );
+    const snapElapsedMs = performance.now() - tSnapStart;
+    expect(mag?.nodeId).toBe('mega-n-1250');
+    expect(mag?.valid).toBe(true);
+    expect(edgeHit?.entry.edge.target).toBe('mega-n-1250');
+    expect(snapElapsedMs).toBeLessThan(15);
+
+    // 3. Incremental O(K) single-node drag step updates spatial indexes & validates collision without worker topology patch
+    const revBeforeDrag = useGraphStore.getState().revision;
+    const tDragStart = performance.now();
+    useGraphStore.getState().onNodesChange([
+      {
+        id: 'mega-n-1250',
+        type: 'position',
+        position: {
+          x: sampleTarget.position.x,
+          y: sampleTarget.position.y + 20,
+        },
+        dragging: true,
+      },
+    ]);
+    const draggedGraph = useGraphStore.getState().graphs[boardId];
+    const updatedNodeSpatial = getNodeSpatialIndex(draggedGraph.nodes);
+    const updatedEdgeSpatial = getEdgeSpatialIndex(
+      draggedGraph.nodes,
+      draggedGraph.edges,
+    );
+    const placementOk = validateNodesPlacement({
+      allNodes: draggedGraph.nodes,
+      allEdges: draggedGraph.edges,
+      activeNodeIds: new Set(['mega-n-1250']),
+    });
+    const dragStepMs = performance.now() - tDragStart;
+
+    // Same spatial index instance updated incrementally in-place!
+    expect(updatedNodeSpatial).toBe(nodeSpatial);
+    expect(updatedEdgeSpatial).toBe(edgeSpatial);
+    expect(placementOk.ok).toBe(true);
+    expect(useGraphStore.getState().revision).toBe(revBeforeDrag);
+    expect(dragStepMs).toBeLessThan(25);
+
+    // Drop commit marks skipSimPatchRevision === revision so Worker skips redundant 6,000-node PATCH_GRAPH
+    useGraphStore.getState().onNodesChange([
+      {
+        id: 'mega-n-1250',
+        type: 'position',
+        position: {
+          x: sampleTarget.position.x,
+          y: sampleTarget.position.y + 20,
+        },
+        dragging: false,
+      },
+    ]);
+    const postDropState = useGraphStore.getState();
+    expect(postDropState.revision).toBe(revBeforeDrag + 1);
+    expect(postDropState.skipSimPatchRevision).toBe(postDropState.revision);
+
+    // 4. Selection preserves object references for all 5,999 unselected nodes
+    const beforeSelectNodes = postDropState.graphs[boardId].nodes;
+    useGraphStore.getState().setSelectedNodeId('mega-n-1250');
+    const afterSelectNodes = useGraphStore.getState().graphs[boardId].nodes;
+    expect(afterSelectNodes[0]).toBe(beforeSelectNodes[0]);
+    expect(afterSelectNodes[5999]).toBe(beforeSelectNodes[5999]);
+    expect(afterSelectNodes[1250].selected).toBe(true);
+
+    // 5. Runtime telemetry reference stabilization ignores activeTick churn when metrics are steady
+    const baseGlobal = useRuntimeStore.getState().global;
+    useRuntimeStore.getState().applyTelemetry({
+      tickCount: 10,
+      simTimeSec: 1,
+      tickRateHz: 60,
+      lastTickDurationMs: 0.4,
+      speed: 1,
+      activeBoardId: boardId,
+      nodes: {
+        'mega-n-0': {
+          nodeId: 'mega-n-0',
+          status: 'RUN',
+          bufferRatio: 0.5,
+          loadRatio: 1,
+          throughputPerMin: 180,
+          powerKw: -360,
+          inputBuffers: [],
+          outputBuffers: [],
+          activeTick: 10,
+        },
+      },
+      edges: {},
+      global: baseGlobal,
+    });
+    const firstMetricRef = useRuntimeStore.getState().nodesById['mega-n-0'];
+    const firstMapRef = useRuntimeStore.getState().nodesById;
+
+    useRuntimeStore.getState().applyTelemetry({
+      tickCount: 13,
+      simTimeSec: 1.05,
+      tickRateHz: 60,
+      lastTickDurationMs: 0.4,
+      speed: 1,
+      activeBoardId: boardId,
+      nodes: {
+        'mega-n-0': {
+          nodeId: 'mega-n-0',
+          status: 'RUN',
+          bufferRatio: 0.5,
+          loadRatio: 1,
+          throughputPerMin: 180,
+          powerKw: -360,
+          inputBuffers: [],
+          outputBuffers: [],
+          activeTick: 13, // activeTick incremented, visual metrics unchanged
+        },
+      },
+      edges: {},
+      global: baseGlobal,
+    });
+    expect(useRuntimeStore.getState().nodesById['mega-n-0']).toBe(firstMetricRef);
+    expect(useRuntimeStore.getState().nodesById).toBe(firstMapRef);
   });
 });

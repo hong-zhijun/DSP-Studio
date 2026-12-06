@@ -9,7 +9,7 @@ import {
   RotateCw,
   Trash2,
 } from 'lucide-react';
-import { memo, useEffect, useMemo } from 'react';
+import { memo, useCallback, useEffect, useRef } from 'react';
 import {
   AppContextMenu,
   toast,
@@ -48,12 +48,17 @@ export const TunnelPortalNode = memo(function TunnelPortalNode({
   const rotationSpec = getRotationSpec(rotation);
   const isExit = data.tunnelRole === 'exit';
   const tunnelCode = data.tunnelCode ?? 'TUN';
+  const portSig = `${rotation}|${isExit ? 1 : 0}`;
+  const prevSigRef = useRef<string | null>(null);
 
   useEffect(() => {
-    updateNodeInternals(id);
-  }, [id, rotation, isExit, updateNodeInternals]);
+    if (prevSigRef.current !== null && prevSigRef.current !== portSig) {
+      updateNodeInternals(id);
+    }
+    prevSigRef.current = portSig;
+  }, [id, portSig, updateNodeInternals]);
 
-  const menuItems = useMemo<AppMenuEntry[]>(() => {
+  const getMenuItems = useCallback((): AppMenuEntry[] => {
     const roleLabel = isExit ? '出地口' : '入地口';
     if (isVisitor) {
       return [
@@ -135,7 +140,7 @@ export const TunnelPortalNode = memo(function TunnelPortalNode({
   const throughput = runtime?.throughputPerMin ?? 0;
 
   return (
-    <AppContextMenu items={menuItems}>
+    <AppContextMenu getItems={getMenuItems}>
       <div
         onContextMenu={(e) => {
           e.stopPropagation();

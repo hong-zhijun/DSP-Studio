@@ -1,4 +1,4 @@
-import type { HTMLAttributes } from 'react';
+import { memo, type HTMLAttributes } from 'react';
 import { cn } from '@/lib/cn';
 import type { SemanticTone } from '@/types';
 
@@ -16,7 +16,7 @@ export interface StateTagProps extends HTMLAttributes<HTMLSpanElement> {
   bordered?: boolean;
 }
 
-export function StateTag({
+export const StateTag = memo(function StateTag({
   tone = 'teal',
   bordered = false,
   className,
@@ -36,4 +36,4 @@ export function StateTag({
       {children}
     </span>
   );
-}
+});

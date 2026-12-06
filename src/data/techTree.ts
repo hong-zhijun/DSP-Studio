@@ -802,75 +802,114 @@ export const TECH_BY_ID: Record<TechId, TechDef> = Object.fromEntries(
 
 export const INITIAL_UNLOCKED_TECHS: TechId[] = ['basic_industry'];
 
-export function getUnlockedBuildings(unlockedTechIds: readonly TechId[]): Set<BuildingId> {
-  const set = new Set<BuildingId>([
+interface DerivedTechSummary {
+  len: number;
+  last: TechId | undefined;
+  buildings: Set<BuildingId>;
+  recipes: Set<RecipeId>;
+  maxBeltTier: BeltTier;
+  maxSorterTier: SorterTier;
+  maxBeltStack: 1 | 2 | 4;
+}
+
+const derivedTechCache = new WeakMap<readonly TechId[], DerivedTechSummary>();
+
+function getDerivedTechSummary(
+  unlockedTechIds: readonly TechId[],
+): DerivedTechSummary {
+  const len = unlockedTechIds.length;
+  const last = len > 0 ? unlockedTechIds[len - 1] : undefined;
+  const cached = derivedTechCache.get(unlockedTechIds);
+  if (cached && cached.len === len && cached.last === last) {
+    return cached;
+  }
+
+  const buildings = new Set<BuildingId>([
     'ore_vein',
     'magma_fissure',
     'landing_pod',
     'blueprint_module',
     'belt_junction',
   ]);
-  for (const techId of unlockedTechIds) {
-    const tech = TECH_BY_ID[techId];
+  const recipes = new Set<RecipeId>();
+  let maxBeltTier: BeltTier = 1;
+  let maxSorterTier: SorterTier = 1;
+  let maxBeltStack: 1 | 2 | 4 = 1;
+
+  for (let i = 0; i < len; i++) {
+    const tech = TECH_BY_ID[unlockedTechIds[i]];
     if (!tech) continue;
-    for (const b of tech.unlockBuildings) {
-      set.add(b);
+    for (let b = 0; b < tech.unlockBuildings.length; b++) {
+      buildings.add(tech.unlockBuildings[b]);
+    }
+    for (let r = 0; r < tech.unlockRecipes.length; r++) {
+      recipes.add(tech.unlockRecipes[r]);
+    }
+    if (tech.unlockBeltTier && tech.unlockBeltTier > maxBeltTier) {
+      maxBeltTier = tech.unlockBeltTier;
+    }
+    if (tech.unlockSorterTier && tech.unlockSorterTier > maxSorterTier) {
+      maxSorterTier = tech.unlockSorterTier;
+    }
+    if (tech.beltStackCap && tech.beltStackCap > maxBeltStack) {
+      maxBeltStack = tech.beltStackCap;
     }
   }
-  return set;
+
+  const summary: DerivedTechSummary = {
+    len,
+    last,
+    buildings,
+    recipes,
+    maxBeltTier,
+    maxSorterTier,
+    maxBeltStack,
+  };
+  derivedTechCache.set(unlockedTechIds, summary);
+  return summary;
+}
+
+const REQUIRED_TECH_BY_BUILDING = new Map<BuildingId, TechDef>();
+const REQUIRED_TECH_BY_RECIPE = new Map<RecipeId, TechDef>();
+for (const tech of TECH_TREE_LIST) {
+  for (const b of tech.unlockBuildings) {
+    if (!REQUIRED_TECH_BY_BUILDING.has(b)) {
+      REQUIRED_TECH_BY_BUILDING.set(b, tech);
+    }
+  }
+  for (const r of tech.unlockRecipes) {
+    if (!REQUIRED_TECH_BY_RECIPE.has(r)) {
+      REQUIRED_TECH_BY_RECIPE.set(r, tech);
+    }
+  }
+}
+
+export function getUnlockedBuildings(unlockedTechIds: readonly TechId[]): Set<BuildingId> {
+  return getDerivedTechSummary(unlockedTechIds).buildings;
 }
 
 export function getUnlockedRecipes(unlockedTechIds: readonly TechId[]): Set<RecipeId> {
-  const set = new Set<RecipeId>();
-  for (const techId of unlockedTechIds) {
-    const tech = TECH_BY_ID[techId];
-    if (!tech) continue;
-    for (const r of tech.unlockRecipes) {
-      set.add(r);
-    }
-  }
-  return set;
+  return getDerivedTechSummary(unlockedTechIds).recipes;
 }
 
 export function getRequiredTechForBuilding(buildingId: BuildingId): TechDef | undefined {
-  return TECH_TREE_LIST.find((t) => t.unlockBuildings.includes(buildingId));
+  return REQUIRED_TECH_BY_BUILDING.get(buildingId);
 }
 
 export function getRequiredTechForRecipe(recipeId: RecipeId): TechDef | undefined {
-  return TECH_TREE_LIST.find((t) => t.unlockRecipes.includes(recipeId));
+  return REQUIRED_TECH_BY_RECIPE.get(recipeId);
 }
 
 export function getMaxBeltTier(unlockedTechIds: readonly TechId[]): BeltTier {
-  let maxTier: BeltTier = 1;
-  for (const techId of unlockedTechIds) {
-    const tier = TECH_BY_ID[techId]?.unlockBeltTier;
-    if (tier && tier > maxTier) {
-      maxTier = tier;
-    }
-  }
-  return maxTier;
+  return getDerivedTechSummary(unlockedTechIds).maxBeltTier;
 }
 
 export function getMaxSorterTier(unlockedTechIds: readonly TechId[]): SorterTier {
-  let maxTier: SorterTier = 1;
-  for (const techId of unlockedTechIds) {
-    const tier = TECH_BY_ID[techId]?.unlockSorterTier;
-    if (tier && tier > maxTier) {
-      maxTier = tier;
-    }
-  }
-  return maxTier;
+  return getDerivedTechSummary(unlockedTechIds).maxSorterTier;
 }
 
 export function getMaxBeltStack(unlockedTechIds: readonly TechId[]): 1 | 2 | 4 {
-  let cap: 1 | 2 | 4 = 1;
-  for (const techId of unlockedTechIds) {
-    const nextCap = TECH_BY_ID[techId]?.beltStackCap;
-    if (nextCap && nextCap > cap) {
-      cap = nextCap;
-    }
-  }
-  return cap;
+  return getDerivedTechSummary(unlockedTechIds).maxBeltStack;
 }
 
 export function getInfiniteTechLevel(

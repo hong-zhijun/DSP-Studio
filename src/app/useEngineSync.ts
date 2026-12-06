@@ -490,23 +490,28 @@ export function useEngineSync(): void {
       ) {
         return;
       }
-      if (
-        state.revision !== prev.revision ||
-        state.activeBoardId !== prev.activeBoardId
-      ) {
+      const revChanged = state.revision !== prev.revision;
+      const boardChanged = state.activeBoardId !== prev.activeBoardId;
+      if (revChanged || boardChanged) {
         const isVisitor = useAuthStore.getState().visitorMode.active;
-        const snapshot = state.toEngineSnapshot();
-        engineClient.send({
-          type: 'PATCH_GRAPH',
-          activeBoardId: snapshot.activeBoardId,
-          boards: snapshot.boards,
-          boardStarSystems: snapshot.boardStarSystems,
-          nodes: snapshot.nodes,
-          edges: snapshot.edges,
-          refundRemovedNodes: !isVisitor,
-        });
+        const needsWorkerPatch =
+          boardChanged ||
+          (revChanged && state.skipSimPatchRevision !== state.revision);
 
-        if (state.revision !== prev.revision && !isVisitor) {
+        if (needsWorkerPatch) {
+          const snapshot = state.toEngineSnapshot();
+          engineClient.send({
+            type: 'PATCH_GRAPH',
+            activeBoardId: snapshot.activeBoardId,
+            boards: snapshot.boards,
+            boardStarSystems: snapshot.boardStarSystems,
+            nodes: snapshot.nodes,
+            edges: snapshot.edges,
+            refundRemovedNodes: !isVisitor,
+          });
+        }
+
+        if (revChanged && !isVisitor) {
           if (!cloudOverwriteProtectedRef.current) {
             dirtyForCloudRef.current = true;
           }

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import { cn } from '@/lib/cn';
 import type { SemanticTone } from '@/types';
 
@@ -19,7 +19,7 @@ export interface KvRowProps {
   className?: string;
 }
 
-export function KvRow({
+export const KvRow = memo(function KvRow({
   label,
   value,
   tone = 'default',
@@ -43,4 +43,4 @@ export function KvRow({
       </span>
     </div>
   );
-}
+});

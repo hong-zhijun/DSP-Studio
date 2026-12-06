@@ -102,7 +102,7 @@ export function RecipePickerPopover({
       trigger={trigger}
     >
       <div className="max-h-[360px] space-y-1.5 overflow-y-auto pr-0.5">
-        {recipes.map((recipe) => {
+        {open ? recipes.map((recipe) => {
           const locked = !unlockedRecipeIds.has(recipe.id);
           const isSelected = activeRecipeId === recipe.id;
           const reqTech = locked ? getRequiredTechForRecipe(recipe.id) : undefined;
@@ -242,7 +242,7 @@ export function RecipePickerPopover({
               ) : null}
             </button>
           );
-        })}
+        }) : null}
       </div>
     </AppPopover>
   );

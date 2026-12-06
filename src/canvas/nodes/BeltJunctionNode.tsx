@@ -5,7 +5,7 @@ import {
   type NodeProps,
 } from '@xyflow/react';
 import { RotateCw, Trash2 } from 'lucide-react';
-import { memo, useEffect, useMemo } from 'react';
+import { memo, useCallback, useEffect, useRef } from 'react';
 import {
   AppContextMenu,
   toast,
@@ -79,12 +79,16 @@ export const BeltJunctionNode = memo(function BeltJunctionNode({
   const rotation = normalizeNodeRotation(data.rotation);
   const rotationSpec = getRotationSpec(rotation);
   const dirs = getJunctionHandles(rotation);
+  const prevRotRef = useRef<number | null>(null);
 
   useEffect(() => {
-    updateNodeInternals(id);
+    if (prevRotRef.current !== null && prevRotRef.current !== rotation) {
+      updateNodeInternals(id);
+    }
+    prevRotRef.current = rotation;
   }, [id, rotation, updateNodeInternals]);
 
-  const menuItems = useMemo<AppMenuEntry[]>(() => {
+  const getMenuItems = useCallback((): AppMenuEntry[] => {
     if (isVisitor) {
       return [
         { type: 'label', id: 'jnc-ro', label: 'READ-ONLY // JNC' },
@@ -128,7 +132,7 @@ export const BeltJunctionNode = memo(function BeltJunctionNode({
   const isFlowing = status === 'SYNC' || status === 'RUN';
 
   return (
-    <AppContextMenu items={menuItems}>
+    <AppContextMenu getItems={getMenuItems}>
       <div
         onContextMenu={(e) => {
           e.stopPropagation();

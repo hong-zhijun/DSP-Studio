@@ -14,6 +14,7 @@ import {
   canPlaceTunnelPairAt,
   findNearestFreeGroupOffset,
   findNearestFreeNodePosition,
+  getNodeSpatialIndex,
   getRotationUnitVector,
   snapPointToBeltLane,
   snapPointToCanvasGrid,
@@ -1343,8 +1344,9 @@ export function resolveEdgeSorterEndpoints(
   edge: Edge<EngineeringEdgeData>,
   nodes: readonly Node<FactoryNodeData>[],
 ) {
-  const srcNode = nodes.find((n) => n.id === edge.source);
-  const tgtNode = nodes.find((n) => n.id === edge.target);
+  const nodeById = getNodeSpatialIndex(nodes).nodeById;
+  const srcNode = nodeById.get(edge.source);
+  const tgtNode = nodeById.get(edge.target);
   return countEdgeSorters({
     sourceBuildingId: srcNode?.data.buildingId,
     targetBuildingId: tgtNode?.data.buildingId,
@@ -3227,6 +3229,18 @@ function collectBatchUpgradeCandidates(
   const belts: BatchBeltCandidate[] = [];
   const sorters: BatchSorterCandidate[] = [];
 
+  const hasAnyEdgeSelected =
+    selectedEdgeId !== null || edges.some((e) => Boolean(e.selected));
+  if (selectedNodeIdSet.size === 0 && !hasAnyEdgeSelected) {
+    return {
+      beltTargetTier: maxBeltTier,
+      belts,
+      sorterTargetTier: maxSorterTier,
+      sorters,
+      buildings: [],
+    };
+  }
+
   for (const edge of edges) {
     if (edge.data?.isVeinCoupling) continue;
     const edgeSelected =
@@ -3234,6 +3248,10 @@ function collectBatchUpgradeCandidates(
       (selectedEdgeId !== null && edge.id === selectedEdgeId);
     const srcSelected = selectedNodeIdSet.has(edge.source);
     const tgtSelected = selectedNodeIdSet.has(edge.target);
+
+    if (!edgeSelected && !srcSelected && !tgtSelected) {
+      continue;
+    }
 
     const inBeltScope = edgeSelected || (srcSelected && tgtSelected);
     if (inBeltScope) {

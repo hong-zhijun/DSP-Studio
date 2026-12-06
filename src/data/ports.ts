@@ -60,7 +60,30 @@ export function getStoragePortOutFilter(
   return null;
 }
 
-export function getNodePorts(data: FactoryNodeData): NodePortsResult {
+const portCacheByKey = new Map<string, NodePortsResult>();
+const blueprintPortCache = new WeakMap<
+  NonNullable<FactoryNodeData['blueprint']>,
+  NodePortsResult
+>();
+
+function buildPortFiltersKey(
+  filters: FactoryNodeData['portOutFilters'],
+): string {
+  if (!filters) return '';
+  let out = '';
+  for (let i = 0; i < 6; i++) {
+    const v = filters[`out-${i}`];
+    if (v) out += `${i}:${v},`;
+  }
+  return out;
+}
+
+function getNodePortsCacheKey(data: FactoryNodeData): string | null {
+  if (data.buildingId === 'blueprint_module') return null;
+  return `${data.buildingId}|${data.recipeId ?? ''}|${data.labMode ?? ''}|${data.receiverMode ?? ''}|${data.exchangerMode ?? ''}|${data.tunnelRole ?? ''}|${data.veinPorts ?? ''}|${data.veinResource ?? ''}|${data.splitterFilterItem ?? ''}|${data.storageOutFilter ?? ''}|${buildPortFiltersKey(data.portOutFilters)}`;
+}
+
+function computeNodePortsUncached(data: FactoryNodeData): NodePortsResult {
   switch (data.buildingId) {
     case 'ore_vein': {
       const count = Math.max(1, Math.min(3, data.veinPorts ?? 1));
@@ -633,6 +656,30 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
   }
 }
 
+export function getNodePorts(data: FactoryNodeData): NodePortsResult {
+  if (data.buildingId === 'blueprint_module') {
+    const bp = data.blueprint;
+    if (!bp) return { inputs: [], outputs: [] };
+    let cached = blueprintPortCache.get(bp);
+    if (!cached) {
+      cached = computeNodePortsUncached(data);
+      blueprintPortCache.set(bp, cached);
+    }
+    return cached;
+  }
+
+  const key = getNodePortsCacheKey(data)!;
+  let cached = portCacheByKey.get(key);
+  if (!cached) {
+    if (portCacheByKey.size > 4096) {
+      portCacheByKey.clear();
+    }
+    cached = computeNodePortsUncached(data);
+    portCacheByKey.set(key, cached);
+  }
+  return cached;
+}
+
 export interface ConnectionCandidate {
   source: string;
   sourceHandle?: string | null;
@@ -665,6 +712,61 @@ export interface ConnectionValidationResult {
  * 3. Vein <-> Extractor type matching (ore_vein only connects to matching extractor; extractor in-0 only accepts matching ore_vein)
  * 4. Known item type compatibility when both source output and target input specify concrete items
  */
+const validationNodeLookupCache = new WeakMap<
+  readonly MinimalNodeForValidation[],
+  Map<string, MinimalNodeForValidation>
+>();
+
+interface EdgeOccupancyLookup {
+  occupiedSrc: Set<string>;
+  occupiedTgt: Set<string>;
+  incomingByTarget: Map<string, MinimalEdgeForValidation[]>;
+}
+
+const validationEdgeLookupCache = new WeakMap<
+  readonly MinimalEdgeForValidation[],
+  EdgeOccupancyLookup
+>();
+
+function getValidationNodeLookup(
+  nodes: readonly MinimalNodeForValidation[],
+): Map<string, MinimalNodeForValidation> {
+  let map = validationNodeLookupCache.get(nodes);
+  if (!map) {
+    map = new Map();
+    for (let i = 0; i < nodes.length; i++) {
+      map.set(nodes[i].id, nodes[i]);
+    }
+    validationNodeLookupCache.set(nodes, map);
+  }
+  return map;
+}
+
+function getValidationEdgeLookup(
+  edges: readonly MinimalEdgeForValidation[],
+): EdgeOccupancyLookup {
+  let lookup = validationEdgeLookupCache.get(edges);
+  if (!lookup) {
+    const occupiedSrc = new Set<string>();
+    const occupiedTgt = new Set<string>();
+    const incomingByTarget = new Map<string, MinimalEdgeForValidation[]>();
+    for (let i = 0; i < edges.length; i++) {
+      const e = edges[i];
+      occupiedSrc.add(`${e.source}::${e.sourceHandle ?? 'out-0'}`);
+      occupiedTgt.add(`${e.target}::${e.targetHandle ?? 'in-0'}`);
+      let arr = incomingByTarget.get(e.target);
+      if (!arr) {
+        arr = [];
+        incomingByTarget.set(e.target, arr);
+      }
+      arr.push(e);
+    }
+    lookup = { occupiedSrc, occupiedTgt, incomingByTarget };
+    validationEdgeLookupCache.set(edges, lookup);
+  }
+  return lookup;
+}
+
 export function validateConnection(
   candidate: ConnectionCandidate,
   nodes: readonly MinimalNodeForValidation[],
@@ -677,8 +779,16 @@ export function validateConnection(
     return { valid: false, reason: '节点不能连接到自身。' };
   }
 
-  const sourceNode = nodes.find((n) => n.id === candidate.source);
-  const targetNode = nodes.find((n) => n.id === candidate.target);
+  const useFastIndex = nodes.length >= 16 || edges.length >= 16;
+  const nodeMap = useFastIndex ? getValidationNodeLookup(nodes) : null;
+  const edgeLookup = useFastIndex ? getValidationEdgeLookup(edges) : null;
+
+  const sourceNode = nodeMap
+    ? nodeMap.get(candidate.source)
+    : nodes.find((n) => n.id === candidate.source);
+  const targetNode = nodeMap
+    ? nodeMap.get(candidate.target)
+    : nodes.find((n) => n.id === candidate.target);
   if (!sourceNode || !targetNode) {
     return { valid: false, reason: '连接目标节点不存在。' };
   }
@@ -688,9 +798,14 @@ export function validateConnection(
     sourceNode.data.buildingId === 'orbital_collector' &&
     sourceNode.data.veinResource !== 'fire_ice'
   ) {
-    const coupledFireIce = edges.some((e) => {
+    const incoming = edgeLookup
+      ? (edgeLookup.incomingByTarget.get(sourceNode.id) ?? [])
+      : edges;
+    const coupledFireIce = incoming.some((e) => {
       if (e.target !== sourceNode.id) return false;
-      const vein = nodes.find((n) => n.id === e.source);
+      const vein = nodeMap
+        ? nodeMap.get(e.source)
+        : nodes.find((n) => n.id === e.source);
       return vein?.data.buildingId === 'ore_vein' && vein.data.veinResource === 'fire_ice';
     });
     if (coupledFireIce) {
@@ -712,16 +827,20 @@ export function validateConnection(
   }
 
   // Rule 2: Single port, single belt
-  const srcOccupied = edges.some(
-    (e) => e.source === candidate.source && (e.sourceHandle ?? 'out-0') === srcPort.id,
-  );
+  const srcOccupied = edgeLookup
+    ? edgeLookup.occupiedSrc.has(`${candidate.source}::${srcPort.id}`)
+    : edges.some(
+        (e) => e.source === candidate.source && (e.sourceHandle ?? 'out-0') === srcPort.id,
+      );
   if (srcOccupied) {
     return { valid: false, reason: '单口单带：该输出口已连接传送带，请使用四向分流器分流。' };
   }
 
-  const tgtOccupied = edges.some(
-    (e) => e.target === candidate.target && (e.targetHandle ?? 'in-0') === tgtPort.id,
-  );
+  const tgtOccupied = edgeLookup
+    ? edgeLookup.occupiedTgt.has(`${candidate.target}::${tgtPort.id}`)
+    : edges.some(
+        (e) => e.target === candidate.target && (e.targetHandle ?? 'in-0') === tgtPort.id,
+      );
   if (tgtOccupied) {
     return { valid: false, reason: '单口单带：该输入口已连接传送带，请先拆除旧连线。' };
   }

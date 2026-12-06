@@ -78,33 +78,35 @@ export function AppPopover({
       <PopoverPrimitive.Trigger asChild data-dsp-popover-trigger={popoverId}>
         {trigger}
       </PopoverPrimitive.Trigger>
-      <PopoverPrimitive.Portal>
-        <PopoverPrimitive.Content
-          ref={contentRef}
-          side={side}
-          align={align}
-          sideOffset={6}
-          className={cn(
-            'z-50 min-w-[220px] rounded-[4px] border border-strong bg-panel p-2.5 text-[13px] text-fg-primary shadow-panel focus:outline-none',
-            className,
-          )}
-        >
-          {title ? (
-            <div className="mb-2 flex items-center justify-between gap-2 border-b border-subtle pb-1.5">
-              <span className="truncate text-[12px] font-bold tracking-wider text-fg-secondary uppercase">
-                {title}
-              </span>
-              <PopoverPrimitive.Close
-                aria-label="关闭弹出层"
-                className="inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-[2px] text-fg-muted transition-colors hover:bg-hover hover:text-fg-primary"
-              >
-                <X className="h-3 w-3" />
-              </PopoverPrimitive.Close>
-            </div>
-          ) : null}
-          {children}
-        </PopoverPrimitive.Content>
-      </PopoverPrimitive.Portal>
+      {isOpen ? (
+        <PopoverPrimitive.Portal>
+          <PopoverPrimitive.Content
+            ref={contentRef}
+            side={side}
+            align={align}
+            sideOffset={6}
+            className={cn(
+              'z-50 min-w-[220px] rounded-[4px] border border-strong bg-panel p-2.5 text-[13px] text-fg-primary shadow-panel focus:outline-none',
+              className,
+            )}
+          >
+            {title ? (
+              <div className="mb-2 flex items-center justify-between gap-2 border-b border-subtle pb-1.5">
+                <span className="truncate text-[12px] font-bold tracking-wider text-fg-secondary uppercase">
+                  {title}
+                </span>
+                <PopoverPrimitive.Close
+                  aria-label="关闭弹出层"
+                  className="inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-[2px] text-fg-muted transition-colors hover:bg-hover hover:text-fg-primary"
+                >
+                  <X className="h-3 w-3" />
+                </PopoverPrimitive.Close>
+              </div>
+            ) : null}
+            {children}
+          </PopoverPrimitive.Content>
+        </PopoverPrimitive.Portal>
+      ) : null}
     </PopoverPrimitive.Root>
   );
 }

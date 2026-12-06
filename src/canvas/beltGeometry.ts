@@ -26,11 +26,14 @@ import {
   estimateNodeSize,
   getFactoryPortLaneOffsetPx,
   getNodeBounds,
+  getNodeSpatialIndex,
+  packSpatialCellKey,
   segmentIntersectsRect,
   segmentsCrossOrOverlap,
   snapPointToBeltLane,
   snapPointToCanvasGrid,
   snapToBeltLane,
+  toSpatialCellCoord,
   type Rect2D,
 } from './layoutCollision';
 import { getRotationSpec, normalizeNodeRotation } from './rotation';
@@ -671,7 +674,15 @@ export function buildCustomOrthogonalPoints(
  * Unified belt edge geometry builder used by EngineeringEdge, ParticleFlowOverlay,
  * collision checks, and T-junction splicing.
  */
-export function buildBeltEdgeGeometry(
+const beltEdgeGeometryCache = new Map<string, BeltEdgeGeometry>();
+const MAX_BELT_GEOMETRY_CACHE = 32768;
+
+function formatBoundsCacheKey(b?: Rect2D): string {
+  if (!b) return '';
+  return `${b.x},${b.y},${b.width},${b.height}`;
+}
+
+function computeBeltEdgeGeometryUncached(
   start: ResolvedHandle,
   end: ResolvedHandle,
   waypoints?: readonly BeltWaypoint[],
@@ -787,6 +798,32 @@ export function buildBeltEdgeGeometry(
     labelX: mid.x,
     labelY: mid.y,
   };
+}
+
+export function buildBeltEdgeGeometry(
+  start: ResolvedHandle,
+  end: ResolvedHandle,
+  waypoints?: readonly BeltWaypoint[],
+): BeltEdgeGeometry {
+  const wpSig = waypointSignature(waypoints);
+  const key = `${start.x},${start.y},${start.position},${formatBoundsCacheKey(start.nodeBounds)}|${end.x},${end.y},${end.position},${formatBoundsCacheKey(end.nodeBounds)}|${wpSig}`;
+  const cached = beltEdgeGeometryCache.get(key);
+  if (cached) return cached;
+
+  if (beltEdgeGeometryCache.size >= MAX_BELT_GEOMETRY_CACHE) {
+    // Evict oldest ~25% entries to preserve warm working set without full thrash
+    let count = 0;
+    const evictTarget = MAX_BELT_GEOMETRY_CACHE >> 2;
+    for (const k of beltEdgeGeometryCache.keys()) {
+      beltEdgeGeometryCache.delete(k);
+      count += 1;
+      if (count >= evictTarget) break;
+    }
+  }
+
+  const computed = computeBeltEdgeGeometryUncached(start, end, waypoints);
+  beltEdgeGeometryCache.set(key, computed);
+  return computed;
 }
 
 /**
@@ -963,6 +1000,386 @@ export interface BeltSurfaceCollisionResult {
  * - Overlapping the same lane or X-crossing another surface belt is strictly forbidden
  *   (underground tunnels & vein coupling lines are exempt so tunnels can cross surface belts).
  */
+export interface EdgeTopologyIndex {
+  readonly edgeById: Map<string, Edge<EngineeringEdgeData>>;
+  /** Bitmask per nodeId: 1 = has incoming target edge, 2 = has outgoing source edge */
+  readonly connectedMaskByNodeId: Map<string, number>;
+}
+
+const edgeTopologyCache = new WeakMap<
+  readonly Edge<EngineeringEdgeData>[],
+  { len: number; index: EdgeTopologyIndex }
+>();
+
+export function getEdgeTopologyIndex(
+  edges: readonly Edge<EngineeringEdgeData>[],
+): EdgeTopologyIndex {
+  const cached = edgeTopologyCache.get(edges);
+  if (cached && cached.len === edges.length) {
+    return cached.index;
+  }
+  const edgeById = new Map<string, Edge<EngineeringEdgeData>>();
+  const connectedMaskByNodeId = new Map<string, number>();
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i];
+    edgeById.set(e.id, e);
+    connectedMaskByNodeId.set(
+      e.target,
+      (connectedMaskByNodeId.get(e.target) ?? 0) | 1,
+    );
+    connectedMaskByNodeId.set(
+      e.source,
+      (connectedMaskByNodeId.get(e.source) ?? 0) | 2,
+    );
+  }
+  const index: EdgeTopologyIndex = { edgeById, connectedMaskByNodeId };
+  edgeTopologyCache.set(edges, { len: edges.length, index });
+  return index;
+}
+
+export interface IndexedEdgeEntry {
+  index: number;
+  edge: Edge<EngineeringEdgeData>;
+  srcNode: Node<FactoryNodeData>;
+  tgtNode: Node<FactoryNodeData>;
+  geom: BeltEdgeGeometry;
+  isUnderground: boolean;
+  isVeinCoupling: boolean;
+}
+
+export class EdgeSpatialIndex {
+  readonly entries: IndexedEdgeEntry[] = [];
+  readonly entryById = new Map<string, IndexedEdgeEntry>();
+  private readonly edgeIndicesByNodeId = new Map<string, number[]>();
+  private readonly grid = new Map<number, IndexedEdgeEntry[]>();
+  private readonly seenStamp: Int32Array;
+  private stamp = 0;
+  private minX = Infinity;
+  private minY = Infinity;
+  private maxX = -Infinity;
+  private maxY = -Infinity;
+
+  constructor(
+    nodes: readonly Node<FactoryNodeData>[],
+    edges: readonly Edge<EngineeringEdgeData>[],
+  ) {
+    this.seenStamp = new Int32Array(Math.max(64, edges.length + 16));
+    const nodeSpatial = getNodeSpatialIndex(nodes);
+    const nodeById = nodeSpatial.nodeById;
+
+    for (let i = 0; i < edges.length; i++) {
+      const edge = edges[i];
+      const srcNode = nodeById.get(edge.source);
+      const tgtNode = nodeById.get(edge.target);
+      if (!srcNode || !tgtNode) continue;
+
+      const isUnderground =
+        edge.data?.isUnderground === true ||
+        (edge.sourceHandle === 'ug-out' && edge.targetHandle === 'ug-in');
+      const isVeinCoupling =
+        edge.data?.isVeinCoupling === true ||
+        isVeinCouplingBuildingPair(srcNode.data.buildingId, tgtNode.data.buildingId);
+
+      const start = resolveNodeHandlePositionFromGraph(
+        srcNode,
+        'source',
+        edge.sourceHandle,
+      );
+      const end = resolveNodeHandlePositionFromGraph(
+        tgtNode,
+        'target',
+        edge.targetHandle,
+      );
+      const geom = buildBeltEdgeGeometry(
+        start,
+        end,
+        !isUnderground && !isVeinCoupling ? edge.data?.waypoints : undefined,
+      );
+
+      const entryIdx = this.entries.length;
+      const entry: IndexedEdgeEntry = {
+        index: entryIdx,
+        edge,
+        srcNode,
+        tgtNode,
+        geom,
+        isUnderground,
+        isVeinCoupling,
+      };
+      this.entries.push(entry);
+      this.entryById.set(edge.id, entry);
+
+      let srcAdj = this.edgeIndicesByNodeId.get(edge.source);
+      if (!srcAdj) {
+        srcAdj = [];
+        this.edgeIndicesByNodeId.set(edge.source, srcAdj);
+      }
+      srcAdj.push(entryIdx);
+      if (edge.target !== edge.source) {
+        let tgtAdj = this.edgeIndicesByNodeId.get(edge.target);
+        if (!tgtAdj) {
+          tgtAdj = [];
+          this.edgeIndicesByNodeId.set(edge.target, tgtAdj);
+        }
+        tgtAdj.push(entryIdx);
+      }
+
+      this.insertEntryIntoGrid(entry);
+    }
+  }
+
+  private insertEntryIntoGrid(entry: IndexedEdgeEntry): void {
+    const geom = entry.geom;
+    if (geom.minX < this.minX) this.minX = geom.minX;
+    if (geom.minY < this.minY) this.minY = geom.minY;
+    if (geom.maxX > this.maxX) this.maxX = geom.maxX;
+    if (geom.maxY > this.maxY) this.maxY = geom.maxY;
+
+    const minCx = toSpatialCellCoord(geom.minX);
+    const maxCx = toSpatialCellCoord(geom.maxX);
+    const minCy = toSpatialCellCoord(geom.minY);
+    const maxCy = toSpatialCellCoord(geom.maxY);
+
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cy = minCy; cy <= maxCy; cy++) {
+        const key = packSpatialCellKey(cx, cy);
+        let bucket = this.grid.get(key);
+        if (!bucket) {
+          bucket = [];
+          this.grid.set(key, bucket);
+        }
+        bucket.push(entry);
+      }
+    }
+  }
+
+  private removeEntryFromGrid(entry: IndexedEdgeEntry): void {
+    const geom = entry.geom;
+    const minCx = toSpatialCellCoord(geom.minX);
+    const maxCx = toSpatialCellCoord(geom.maxX);
+    const minCy = toSpatialCellCoord(geom.minY);
+    const maxCy = toSpatialCellCoord(geom.maxY);
+
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cy = minCy; cy <= maxCy; cy++) {
+        const bucket = this.grid.get(packSpatialCellKey(cx, cy));
+        if (!bucket) continue;
+        const pos = bucket.indexOf(entry);
+        if (pos !== -1) bucket.splice(pos, 1);
+      }
+    }
+  }
+
+  tryUpdateMovedNodes(
+    prevNodes: readonly Node<FactoryNodeData>[],
+    nextNodes: readonly Node<FactoryNodeData>[],
+  ): boolean {
+    const len = nextNodes.length;
+    if (len !== prevNodes.length) return false;
+    const maxMovedNodes = Math.min(256, Math.max(32, len >> 2));
+    const affectedEdgeIndices = new Set<number>();
+    let movedCount = 0;
+
+    for (let i = 0; i < len; i++) {
+      const prev = prevNodes[i];
+      const next = nextNodes[i];
+      if (prev === next) continue;
+      if (prev.id !== next.id || prev.data.buildingId !== next.data.buildingId) {
+        return false;
+      }
+      movedCount += 1;
+      if (movedCount > maxMovedNodes) return false;
+      const adj = this.edgeIndicesByNodeId.get(next.id);
+      if (adj) {
+        for (let k = 0; k < adj.length; k++) {
+          affectedEdgeIndices.add(adj[k]);
+        }
+      }
+    }
+
+    if (affectedEdgeIndices.size === 0) return true;
+    const maxAffectedEdges = Math.min(
+      512,
+      Math.max(64, this.entries.length >> 2),
+    );
+    if (affectedEdgeIndices.size > maxAffectedEdges) return false;
+
+    const nodeById = getNodeSpatialIndex(nextNodes).nodeById;
+    for (const entryIdx of affectedEdgeIndices) {
+      const entry = this.entries[entryIdx];
+      const srcNode = nodeById.get(entry.edge.source);
+      const tgtNode = nodeById.get(entry.edge.target);
+      if (!srcNode || !tgtNode) return false;
+
+      this.removeEntryFromGrid(entry);
+      const start = resolveNodeHandlePositionFromGraph(
+        srcNode,
+        'source',
+        entry.edge.sourceHandle,
+      );
+      const end = resolveNodeHandlePositionFromGraph(
+        tgtNode,
+        'target',
+        entry.edge.targetHandle,
+      );
+      entry.srcNode = srcNode;
+      entry.tgtNode = tgtNode;
+      entry.geom = buildBeltEdgeGeometry(
+        start,
+        end,
+        !entry.isUnderground && !entry.isVeinCoupling
+          ? entry.edge.data?.waypoints
+          : undefined,
+      );
+      this.insertEntryIntoGrid(entry);
+    }
+
+    return true;
+  }
+
+  private nextStamp(): number {
+    this.stamp += 1;
+    if (this.stamp >= 0x7ffffff0) {
+      this.seenStamp.fill(0);
+      this.stamp = 1;
+    }
+    return this.stamp;
+  }
+
+  forEachInRect(
+    minX: number,
+    minY: number,
+    maxX: number,
+    maxY: number,
+    visitor: (entry: IndexedEdgeEntry) => boolean | void,
+  ): void {
+    if (this.entries.length === 0) return;
+    if (!Number.isFinite(minX) || !Number.isFinite(maxX) || !Number.isFinite(minY) || !Number.isFinite(maxY)) {
+      for (let i = 0; i < this.entries.length; i++) {
+        if (visitor(this.entries[i]) === true) return;
+      }
+      return;
+    }
+
+    const clampedMinX = Math.max(minX, this.minX - 64);
+    const clampedMaxX = Math.min(maxX, this.maxX + 64);
+    const clampedMinY = Math.max(minY, this.minY - 64);
+    const clampedMaxY = Math.min(maxY, this.maxY + 64);
+    if (clampedMinX > clampedMaxX || clampedMinY > clampedMaxY) return;
+
+    const minCx = toSpatialCellCoord(clampedMinX);
+    const maxCx = toSpatialCellCoord(clampedMaxX);
+    const minCy = toSpatialCellCoord(clampedMinY);
+    const maxCy = toSpatialCellCoord(clampedMaxY);
+
+    const cellSpan = (maxCx - minCx + 1) * (maxCy - minCy + 1);
+    if (cellSpan > this.entries.length * 2) {
+      for (let i = 0; i < this.entries.length; i++) {
+        const entry = this.entries[i];
+        const g = entry.geom;
+        if (g.maxX >= minX && g.minX <= maxX && g.maxY >= minY && g.minY <= maxY) {
+          if (visitor(entry) === true) return;
+        }
+      }
+      return;
+    }
+
+    if (minCx === maxCx && minCy === maxCy) {
+      const bucket = this.grid.get(packSpatialCellKey(minCx, minCy));
+      if (!bucket) return;
+      for (let i = 0; i < bucket.length; i++) {
+        const entry = bucket[i];
+        const g = entry.geom;
+        if (g.maxX >= minX && g.minX <= maxX && g.maxY >= minY && g.minY <= maxY) {
+          if (visitor(entry) === true) return;
+        }
+      }
+      return;
+    }
+
+    const s = this.nextStamp();
+    const seen = this.seenStamp;
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cy = minCy; cy <= maxCy; cy++) {
+        const bucket = this.grid.get(packSpatialCellKey(cx, cy));
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const entry = bucket[i];
+          if (seen[entry.index] === s) continue;
+          seen[entry.index] = s;
+          const g = entry.geom;
+          if (g.maxX >= minX && g.minX <= maxX && g.maxY >= minY && g.minY <= maxY) {
+            if (visitor(entry) === true) return;
+          }
+        }
+      }
+    }
+  }
+
+  hitTestPoint(
+    target: Point2D,
+    radiusPx: number,
+    predicate?: (entry: IndexedEdgeEntry) => boolean,
+  ): { entry: IndexedEdgeEntry; projection: PolylineProjection } | null {
+    let best: { entry: IndexedEdgeEntry; projection: PolylineProjection } | null = null;
+    this.forEachInRect(
+      target.x - radiusPx,
+      target.y - radiusPx,
+      target.x + radiusPx,
+      target.y + radiusPx,
+      (entry) => {
+        if (predicate && !predicate(entry)) return;
+        const proj = projectPointOntoPolyline(entry.geom, target);
+        if (
+          proj.distance <= radiusPx &&
+          (!best || proj.distance < best.projection.distance)
+        ) {
+          best = { entry, projection: proj };
+        }
+      },
+    );
+    return best;
+  }
+}
+
+const edgeSpatialCache = new WeakMap<
+  readonly Edge<EngineeringEdgeData>[],
+  {
+    nodesRef: readonly Node<FactoryNodeData>[];
+    nodesLen: number;
+    edgesLen: number;
+    index: EdgeSpatialIndex;
+  }
+>();
+
+export function getEdgeSpatialIndex(
+  nodes: readonly Node<FactoryNodeData>[],
+  edges: readonly Edge<EngineeringEdgeData>[],
+): EdgeSpatialIndex {
+  const cached = edgeSpatialCache.get(edges);
+  if (cached && cached.edgesLen === edges.length) {
+    if (cached.nodesRef === nodes && cached.nodesLen === nodes.length) {
+      return cached.index;
+    }
+    if (
+      nodes.length >= 64 &&
+      cached.nodesLen === nodes.length &&
+      cached.index.tryUpdateMovedNodes(cached.nodesRef, nodes)
+    ) {
+      cached.nodesRef = nodes;
+      return cached.index;
+    }
+  }
+  const index = new EdgeSpatialIndex(nodes, edges);
+  edgeSpatialCache.set(edges, {
+    nodesRef: nodes,
+    nodesLen: nodes.length,
+    edgesLen: edges.length,
+    index,
+  });
+  return index;
+}
+
 export function checkBeltPolylineHitsSurfaceBelts(params: {
   points: readonly Point2D[];
   nodes: readonly Node<FactoryNodeData>[];
@@ -976,93 +1393,98 @@ export function checkBeltPolylineHitsSurfaceBelts(params: {
     return { ok: true, hitEdgeIds: [] };
   }
 
-  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  let polyMinX = Infinity;
+  let polyMinY = Infinity;
+  let polyMaxX = -Infinity;
+  let polyMaxY = -Infinity;
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (p.x < polyMinX) polyMinX = p.x;
+    if (p.y < polyMinY) polyMinY = p.y;
+    if (p.x > polyMaxX) polyMaxX = p.x;
+    if (p.y > polyMaxY) polyMaxY = p.y;
+  }
+
+  const nodeById = getNodeSpatialIndex(nodes).nodeById;
+  const edgeSpatial = getEdgeSpatialIndex(nodes, edges);
   const hitEdgeIds: string[] = [];
 
-  for (const edge of edges) {
-    if (edge.id === ignoreEdgeId) continue;
-    const isUnderground =
-      edge.data?.isUnderground === true ||
-      (edge.sourceHandle === 'ug-out' && edge.targetHandle === 'ug-in');
-    if (isUnderground) continue;
+  const srcIsJunction =
+    sourceNodeId !== undefined &&
+    nodeById.get(sourceNodeId)?.data.buildingId === 'belt_junction';
+  const tgtIsJunction =
+    targetNodeId !== undefined &&
+    nodeById.get(targetNodeId)?.data.buildingId === 'belt_junction';
 
-    const srcNode = nodeById.get(edge.source);
-    const tgtNode = nodeById.get(edge.target);
-    if (!srcNode || !tgtNode) continue;
+  edgeSpatial.forEachInRect(
+    polyMinX - BELT_TRACK_CLEARANCE_PX - 2,
+    polyMinY - BELT_TRACK_CLEARANCE_PX - 2,
+    polyMaxX + BELT_TRACK_CLEARANCE_PX + 2,
+    polyMaxY + BELT_TRACK_CLEARANCE_PX + 2,
+    (entry) => {
+      const edge = entry.edge;
+      if (edge.id === ignoreEdgeId || entry.isUnderground || entry.isVeinCoupling) {
+        return;
+      }
 
-    const isVein =
-      edge.data?.isVeinCoupling === true ||
-      isVeinCouplingBuildingPair(
-        srcNode.data.buildingId,
-        tgtNode.data.buildingId,
-      );
-    if (isVein) continue;
+      const otherPts = entry.geom.points;
+      if (otherPts.length < 2) return;
 
-    const otherGeom = buildBeltEdgeGeometry(
-      resolveNodeHandlePositionFromGraph(srcNode, 'source', edge.sourceHandle),
-      resolveNodeHandlePositionFromGraph(tgtNode, 'target', edge.targetHandle),
-      edge.data?.waypoints,
-    );
-    const otherPts = otherGeom.points;
-    if (otherPts.length < 2) continue;
+      const sharedStartJunction =
+        srcIsJunction &&
+        (edge.source === sourceNodeId || edge.target === sourceNodeId);
+      const sharedEndJunction =
+        tgtIsJunction &&
+        (edge.source === targetNodeId || edge.target === targetNodeId);
 
-    // If both edges meet at the same 20x20 belt_junction, allow a small 14px weld zone at that end
-    const sharedStartJunction =
-      sourceNodeId !== undefined &&
-      (edge.source === sourceNodeId || edge.target === sourceNodeId) &&
-      nodeById.get(sourceNodeId)?.data.buildingId === 'belt_junction';
-    const sharedEndJunction =
-      targetNodeId !== undefined &&
-      (edge.source === targetNodeId || edge.target === targetNodeId) &&
-      nodeById.get(targetNodeId)?.data.buildingId === 'belt_junction';
+      let hit = false;
+      for (let i = 0; i < points.length - 1 && !hit; i++) {
+        const trimAStart = i === 0 && sharedStartJunction ? 14 : 0;
+        const trimAEnd = i === points.length - 2 && sharedEndJunction ? 14 : 0;
+        const segA = trimSegmentEnds(points[i], points[i + 1], trimAStart, trimAEnd);
+        if (!segA) continue;
 
-    let hit = false;
-    for (let i = 0; i < points.length - 1 && !hit; i++) {
-      const trimAStart = i === 0 && sharedStartJunction ? 14 : 0;
-      const trimAEnd = i === points.length - 2 && sharedEndJunction ? 14 : 0;
-      const segA = trimSegmentEnds(points[i], points[i + 1], trimAStart, trimAEnd);
-      if (!segA) continue;
+        for (let j = 0; j < otherPts.length - 1; j++) {
+          const trimBStart =
+            j === 0 &&
+            ((sharedStartJunction && edge.source === sourceNodeId) ||
+              (sharedEndJunction && edge.source === targetNodeId))
+              ? 14
+              : 0;
+          const trimBEnd =
+            j === otherPts.length - 2 &&
+            ((sharedStartJunction && edge.target === sourceNodeId) ||
+              (sharedEndJunction && edge.target === targetNodeId))
+              ? 14
+              : 0;
+          const segB = trimSegmentEnds(
+            otherPts[j],
+            otherPts[j + 1],
+            trimBStart,
+            trimBEnd,
+          );
+          if (!segB) continue;
 
-      for (let j = 0; j < otherPts.length - 1; j++) {
-        const trimBStart =
-          j === 0 &&
-          ((sharedStartJunction && edge.source === sourceNodeId) ||
-            (sharedEndJunction && edge.source === targetNodeId))
-            ? 14
-            : 0;
-        const trimBEnd =
-          j === otherPts.length - 2 &&
-          ((sharedStartJunction && edge.target === sourceNodeId) ||
-            (sharedEndJunction && edge.target === targetNodeId))
-            ? 14
-            : 0;
-        const segB = trimSegmentEnds(
-          otherPts[j],
-          otherPts[j + 1],
-          trimBStart,
-          trimBEnd,
-        );
-        if (!segB) continue;
-
-        if (
-          segmentsCrossOrOverlap(
-            segA[0],
-            segA[1],
-            segB[0],
-            segB[1],
-            BELT_TRACK_CLEARANCE_PX,
-          )
-        ) {
-          hit = true;
-          break;
+          if (
+            segmentsCrossOrOverlap(
+              segA[0],
+              segA[1],
+              segB[0],
+              segB[1],
+              BELT_TRACK_CLEARANCE_PX,
+            )
+          ) {
+            hit = true;
+            break;
+          }
         }
       }
-    }
 
-    if (hit) {
-      hitEdgeIds.push(edge.id);
-    }
-  }
+      if (hit) {
+        hitEdgeIds.push(edge.id);
+      }
+    },
+  );
 
   if (hitEdgeIds.length > 0) {
     return {
@@ -1665,93 +2087,96 @@ export function findMagneticTargetPort(params: {
   } = params;
 
   const isSourceUnderground = sourceHandle === 'ug-out';
-  let bestValid: MagneticTargetPortMatch | null = null;
-  let bestInvalid: MagneticTargetPortMatch | null = null;
+  let bestValid = null as MagneticTargetPortMatch | null;
+  let bestInvalid = null as MagneticTargetPortMatch | null;
 
-  for (const node of nodes) {
-    if (node.id === sourceNodeId) continue;
+  const expand = radiusPx + 24;
+  const nodeSpatial = getNodeSpatialIndex(nodes);
+  nodeSpatial.forEachInRect(
+    rawFlowPos.x - expand,
+    rawFlowPos.y - expand,
+    rawFlowPos.x + expand,
+    rawFlowPos.y + expand,
+    (entry) => {
+      const node = entry.node;
+      if (node.id === sourceNodeId) return;
 
-    const internal = nodeLookup?.get(node.id);
-    const bounds = internal
-      ? {
-          x: internal.internals.positionAbsolute.x,
-          y: internal.internals.positionAbsolute.y,
-          width:
-            node.data.buildingId === 'belt_junction' ||
-            node.data.buildingId === 'underground_tunnel'
+      const internal = nodeLookup?.get(node.id);
+      const bounds = internal
+        ? {
+            x: internal.internals.positionAbsolute.x,
+            y: internal.internals.positionAbsolute.y,
+            width: entry.isCompact
               ? (internal.measured?.width ?? 20)
-              : (internal.measured?.width ?? estimateNodeSize(node.data).width),
-          height:
-            node.data.buildingId === 'belt_junction' ||
-            node.data.buildingId === 'underground_tunnel'
+              : (internal.measured?.width ?? entry.bounds.width),
+            height: entry.isCompact
               ? (internal.measured?.height ?? 20)
-              : (internal.measured?.height ?? estimateNodeSize(node.data).height),
-        }
-      : getNodeBounds(node);
+              : (internal.measured?.height ?? entry.bounds.height),
+          }
+        : entry.bounds;
 
-    // Fast AABB reject before scanning individual ports
-    const expand = radiusPx + 12;
-    if (
-      rawFlowPos.x < bounds.x - expand ||
-      rawFlowPos.x > bounds.x + bounds.width + expand ||
-      rawFlowPos.y < bounds.y - expand ||
-      rawFlowPos.y > bounds.y + bounds.height + expand
-    ) {
-      continue;
-    }
+      if (
+        rawFlowPos.x < bounds.x - expand ||
+        rawFlowPos.x > bounds.x + bounds.width + expand ||
+        rawFlowPos.y < bounds.y - expand ||
+        rawFlowPos.y > bounds.y + bounds.height + expand
+      ) {
+        return;
+      }
 
-    const inputPorts = getNodePorts(node.data).inputs;
-    if (inputPorts.length === 0) continue;
+      const inputPorts = getNodePorts(node.data).inputs;
+      if (inputPorts.length === 0) return;
 
-    for (const port of inputPorts) {
-      // Surface belts should not snap to subterranean ug-in tunnel ports
-      if (!isSourceUnderground && port.kind === 'underground') continue;
+      for (let pIdx = 0; pIdx < inputPorts.length; pIdx++) {
+        const port = inputPorts[pIdx];
+        if (!isSourceUnderground && port.kind === 'underground') continue;
 
-      const resolved = internal
-        ? resolveHandlePosition(internal, 'target', port.id)
-        : resolveNodeHandlePositionFromGraph(node, 'target', port.id);
-      const distance = Math.hypot(
-        rawFlowPos.x - resolved.x,
-        rawFlowPos.y - resolved.y,
-      );
-      if (distance > radiusPx) continue;
+        const resolved = internal
+          ? resolveHandlePosition(internal, 'target', port.id)
+          : resolveNodeHandlePositionFromGraph(node, 'target', port.id);
+        const distance = Math.hypot(
+          rawFlowPos.x - resolved.x,
+          rawFlowPos.y - resolved.y,
+        );
+        if (distance > radiusPx) continue;
 
-      const check = validateConnection(
-        {
-          source: sourceNodeId,
-          sourceHandle,
-          target: node.id,
-          targetHandle: port.id,
-        },
-        nodes,
-        edges,
-      );
+        const check = validateConnection(
+          {
+            source: sourceNodeId,
+            sourceHandle,
+            target: node.id,
+            targetHandle: port.id,
+          },
+          nodes,
+          edges,
+        );
 
-      const candidate: MagneticTargetPortMatch = {
-        nodeId: node.id,
-        handleId: port.id,
-        buildingLabel: node.data.label,
-        portLabel: port.label,
-        x: resolved.x,
-        y: resolved.y,
-        position: resolved.position,
-        nodeBounds: resolved.nodeBounds ?? bounds,
-        distance,
-        valid: check.valid,
-        invalidReason: check.valid ? null : (check.reason ?? '端口不兼容'),
-      };
+        const candidate: MagneticTargetPortMatch = {
+          nodeId: node.id,
+          handleId: port.id,
+          buildingLabel: node.data.label,
+          portLabel: port.label,
+          x: resolved.x,
+          y: resolved.y,
+          position: resolved.position,
+          nodeBounds: resolved.nodeBounds ?? bounds,
+          distance,
+          valid: check.valid,
+          invalidReason: check.valid ? null : (check.reason ?? '端口不兼容'),
+        };
 
-      if (candidate.valid) {
-        if (!bestValid || candidate.distance < bestValid.distance) {
-          bestValid = candidate;
-        }
-      } else {
-        if (!bestInvalid || candidate.distance < bestInvalid.distance) {
-          bestInvalid = candidate;
+        if (candidate.valid) {
+          if (!bestValid || candidate.distance < bestValid.distance) {
+            bestValid = candidate;
+          }
+        } else {
+          if (!bestInvalid || candidate.distance < bestInvalid.distance) {
+            bestInvalid = candidate;
+          }
         }
       }
-    }
-  }
+    },
+  );
 
   // Prefer a valid port within snap radius unless cursor is directly centered on an invalid port (<= 7px)
   if (bestValid && bestInvalid) {
