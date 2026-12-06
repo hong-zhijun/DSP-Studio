@@ -4506,19 +4506,27 @@ export function updateDysonSphereConfig(
   const hasBlueGiant =
     runtime.global.unlockedTechIds.includes('deep_space_expedition') ||
     graphState.boards.some((b) => b.id === BLUE_GIANT_BOARD_ID);
+  const hasVolcanic =
+    runtime.global.unlockedTechIds.includes('lava_planet_expedition') ||
+    graphState.boards.some((b) => b.id === 'planet-5');
 
   let clampedLum: number | undefined;
   if (
     typeof luminosityMultiplier === 'number' &&
     Number.isFinite(luminosityMultiplier)
   ) {
-    if (luminosityMultiplier > 1.001 && !hasBlueGiant) {
-      toast.warning('高光度 O 型蓝巨星尚未解锁', {
-        description: '请先研究科技「深空星际远征」解锁蓝巨星系后再切换 2.4× 蓝巨星高光度戴森球。',
+    const maxAllowed = hasBlueGiant
+      ? 2.4
+      : starSystem === 'volcanic' && hasVolcanic
+        ? 1.35
+        : 1.0;
+    if (luminosityMultiplier > maxAllowed + 0.001) {
+      toast.warning('高光度恒星系尚未解锁', {
+        description: '请先研究对应外星系远征科技后再切换高光度戴森球。',
       });
-      clampedLum = 1;
+      clampedLum = maxAllowed;
     } else {
-      clampedLum = Math.max(1, Math.min(2.4, luminosityMultiplier));
+      clampedLum = Math.max(1, Math.min(maxAllowed, luminosityMultiplier));
     }
   }
 
