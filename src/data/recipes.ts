@@ -19,9 +19,12 @@ export type RecipeId =
   | 'craft_gear'
   | 'craft_magnetic_coil'
   | 'craft_circuit_board'
+  | 'craft_engine'
+  | 'craft_plasma_exciter'
   | 'craft_electric_motor'
   | 'craft_electromagnetic_turbine'
   | 'craft_super_magnetic_ring'
+  | 'craft_annihilation_sphere'
   | 'craft_prism'
   | 'craft_photon_combiner'
   | 'craft_solar_sail'
@@ -269,6 +272,30 @@ export const RECIPES_LIST: RecipeDef[] = [
     handCraftable: true,
   },
   {
+    id: 'craft_engine',
+    name: '引擎装配',
+    facility: 'assembler',
+    durationSec: 2.0,
+    inputs: [
+      { itemId: 'magnetic_coil', amount: 1 },
+      { itemId: 'copper_ingot', amount: 2 },
+    ],
+    outputs: [{ itemId: 'engine', amount: 1 }],
+    handCraftable: true,
+  },
+  {
+    id: 'craft_plasma_exciter',
+    name: '电浆激发器',
+    facility: 'assembler',
+    durationSec: 4.0,
+    inputs: [
+      { itemId: 'magnetic_coil', amount: 4 },
+      { itemId: 'prism', amount: 2 },
+    ],
+    outputs: [{ itemId: 'plasma_exciter', amount: 1 }],
+    handCraftable: true,
+  },
+  {
     id: 'craft_electric_motor',
     name: '电动机装配',
     facility: 'assembler',
@@ -304,6 +331,18 @@ export const RECIPES_LIST: RecipeDef[] = [
       { itemId: 'energetic_graphite', amount: 1 },
     ],
     outputs: [{ itemId: 'super_magnetic_ring', amount: 1 }],
+    handCraftable: true,
+  },
+  {
+    id: 'craft_annihilation_sphere',
+    name: '湮灭约束球',
+    facility: 'assembler',
+    durationSec: 40.0,
+    inputs: [
+      { itemId: 'particle_container', amount: 1 },
+      { itemId: 'processor', amount: 1 },
+    ],
+    outputs: [{ itemId: 'annihilation_constraint_sphere', amount: 1 }],
     handCraftable: true,
   },
   {
@@ -420,7 +459,7 @@ export const RECIPES_LIST: RecipeDef[] = [
     durationSec: 4.0,
     inputs: [
       { itemId: 'iron_ingot', amount: 2 },
-      { itemId: 'electric_motor', amount: 1 },
+      { itemId: 'engine', amount: 1 },
       { itemId: 'circuit_board', amount: 2 },
     ],
     outputs: [{ itemId: 'logistics_bot', amount: 1 }],
@@ -989,4 +1028,364 @@ export function getHandCraftRecipeForItem(itemId: ItemId): RecipeDef | undefined
       r.handCraftable === true &&
       r.outputs.some((slot) => slot.itemId === itemId),
   );
+}
+
+export interface RecursiveCraftStep {
+  recipeId: RecipeId;
+  count: number;
+  /** Inputs drawn directly from initial warehouse stock for this step */
+  stockInputs: Partial<Record<ItemId, number>>;
+  /** Outputs of this step earmarked for downstream steps within this batch */
+  reservedOutputs: Partial<Record<ItemId, number>>;
+  /** Net surplus outputs deposited to the backpack when this step completes */
+  netOutputs: Partial<Record<ItemId, number>>;
+}
+
+export interface RecursiveCraftPlan {
+  ok: boolean;
+  reason?:
+    | 'invalid_count'
+    | 'not_hand_craftable'
+    | 'locked'
+    | 'missing_materials'
+    | 'cycle';
+  steps: RecursiveCraftStep[];
+  leafInputs: Partial<Record<ItemId, number>>;
+  missing: Partial<Record<ItemId, number>>;
+  netOutputs: Partial<Record<ItemId, number>>;
+  expandedSubRecipes: boolean;
+}
+
+interface PlanWorkingState {
+  initialStock: Partial<Record<ItemId, number>>;
+  leafInputs: Partial<Record<ItemId, number>>;
+  missing: Partial<Record<ItemId, number>>;
+  steps: RecursiveCraftStep[];
+  surplusOwners: Partial<Record<ItemId, Array<{ stepIdx: number; remaining: number }>>>;
+  hadCycle: boolean;
+}
+
+function addCountMap(
+  map: Partial<Record<ItemId, number>>,
+  itemId: ItemId,
+  amount: number,
+): void {
+  if (amount <= 0) return;
+  map[itemId] = (map[itemId] ?? 0) + amount;
+}
+
+function clonePlanWorkingState(src: PlanWorkingState): PlanWorkingState {
+  const surplusOwners: PlanWorkingState['surplusOwners'] = {};
+  for (const [k, list] of Object.entries(src.surplusOwners)) {
+    if (list) {
+      surplusOwners[k as ItemId] = list.map((e) => ({ ...e }));
+    }
+  }
+  return {
+    initialStock: { ...src.initialStock },
+    leafInputs: { ...src.leafInputs },
+    missing: { ...src.missing },
+    steps: src.steps.map((s) => ({
+      recipeId: s.recipeId,
+      count: s.count,
+      stockInputs: { ...s.stockInputs },
+      reservedOutputs: { ...s.reservedOutputs },
+      netOutputs: { ...s.netOutputs },
+    })),
+    surplusOwners,
+    hadCycle: src.hadCycle,
+  };
+}
+
+/**
+ * Plans a recursive hand-craft sequence (vanilla DSP replicator behavior):
+ * uses existing backpack stock first, then recursively expands missing intermediates
+ * through unlocked `handCraftable` recipes in topological order.
+ */
+export function planRecursiveHandCraft(
+  recipeId: RecipeId,
+  rawCount: number,
+  warehouse: Partial<Record<ItemId, number>>,
+  unlockedRecipes: ReadonlySet<RecipeId>,
+): RecursiveCraftPlan {
+  const count = Math.min(100, Math.floor(rawCount));
+  if (!Number.isFinite(rawCount) || count <= 0) {
+    return {
+      ok: false,
+      reason: 'invalid_count',
+      steps: [],
+      leafInputs: {},
+      missing: {},
+      netOutputs: {},
+      expandedSubRecipes: false,
+    };
+  }
+
+  const rootRecipe = RECIPES_BY_ID[recipeId];
+  if (!rootRecipe || rootRecipe.handCraftable !== true) {
+    return {
+      ok: false,
+      reason: 'not_hand_craftable',
+      steps: [],
+      leafInputs: {},
+      missing: {},
+      netOutputs: {},
+      expandedSubRecipes: false,
+    };
+  }
+
+  if (!unlockedRecipes.has(recipeId)) {
+    return {
+      ok: false,
+      reason: 'locked',
+      steps: [],
+      leafInputs: {},
+      missing: {},
+      netOutputs: {},
+      expandedSubRecipes: false,
+    };
+  }
+
+  const state: PlanWorkingState = {
+    initialStock: {},
+    leafInputs: {},
+    missing: {},
+    steps: [],
+    surplusOwners: {},
+    hadCycle: false,
+  };
+
+  for (const [rawId, rawQty] of Object.entries(warehouse)) {
+    if (typeof rawQty === 'number' && Number.isFinite(rawQty) && rawQty > 0) {
+      const whole = Math.floor(rawQty + 1e-5);
+      if (whole > 0) {
+        state.initialStock[rawId as ItemId] = whole;
+      }
+    }
+  }
+
+  const findHandCraftCandidates = (itemId: ItemId): RecipeDef[] =>
+    RECIPES_LIST.filter(
+      (r) =>
+        r.handCraftable === true &&
+        unlockedRecipes.has(r.id) &&
+        r.outputs.some((o) => o.itemId === itemId && o.amount > 0),
+    );
+
+  const consumeFromSurplus = (
+    ws: PlanWorkingState,
+    itemId: ItemId,
+    qty: number,
+  ): number => {
+    const owners = ws.surplusOwners[itemId];
+    if (!owners || owners.length === 0 || qty <= 0) return 0;
+    let remainingNeed = qty;
+    let takenTotal = 0;
+    for (const owner of owners) {
+      if (remainingNeed <= 0) break;
+      if (owner.remaining <= 0) continue;
+      const take = Math.min(owner.remaining, remainingNeed);
+      owner.remaining -= take;
+      remainingNeed -= take;
+      takenTotal += take;
+      const step = ws.steps[owner.stepIdx];
+      if (step) {
+        addCountMap(step.reservedOutputs, itemId, take);
+        const nextNet = Math.max(0, (step.netOutputs[itemId] ?? 0) - take);
+        if (nextNet <= 0) {
+          delete step.netOutputs[itemId];
+        } else {
+          step.netOutputs[itemId] = nextNet;
+        }
+      }
+    }
+    return takenTotal;
+  };
+
+  const resolveInputNeed = (
+    ws: PlanWorkingState,
+    itemId: ItemId,
+    qtyNeeded: number,
+    consumerStockInputs: Partial<Record<ItemId, number>>,
+    visiting: Set<ItemId>,
+  ): boolean => {
+    if (qtyNeeded <= 0) return true;
+    let need = qtyNeeded;
+
+    // 1. Reuse batch surplus produced by earlier steps first
+    const fromSurplus = consumeFromSurplus(ws, itemId, need);
+    need -= fromSurplus;
+    if (need <= 0) return true;
+
+    // 2. Consume directly from initial backpack stock
+    const inStock = ws.initialStock[itemId] ?? 0;
+    const fromStock = Math.min(inStock, need);
+    if (fromStock > 0) {
+      ws.initialStock[itemId] = inStock - fromStock;
+      addCountMap(ws.leafInputs, itemId, fromStock);
+      addCountMap(consumerStockInputs, itemId, fromStock);
+      need -= fromStock;
+    }
+    if (need <= 0) return true;
+
+    // 3. Recursively expand via unlocked handCraftable recipe
+    if (visiting.has(itemId)) {
+      ws.hadCycle = true;
+      addCountMap(ws.missing, itemId, need);
+      return false;
+    }
+
+    const candidates = findHandCraftCandidates(itemId);
+    if (candidates.length === 0) {
+      addCountMap(ws.missing, itemId, need);
+      return false;
+    }
+
+    const tryCandidate = (wsLocal: PlanWorkingState, subRecipe: RecipeDef): boolean => {
+      const outSlot = subRecipe.outputs.find((o) => o.itemId === itemId);
+      if (!outSlot || outSlot.amount <= 0) return false;
+      const cycles = Math.ceil(need / outSlot.amount);
+      const subStockInputs: Partial<Record<ItemId, number>> = {};
+      const nextVisiting = new Set(visiting);
+      nextVisiting.add(itemId);
+
+      let allOk = true;
+      for (const subIn of subRecipe.inputs) {
+        const subOk = resolveInputNeed(
+          wsLocal,
+          subIn.itemId,
+          subIn.amount * cycles,
+          subStockInputs,
+          nextVisiting,
+        );
+        if (!subOk) allOk = false;
+      }
+
+      const reservedOutputs: Partial<Record<ItemId, number>> = {};
+      const netOutputs: Partial<Record<ItemId, number>> = {};
+      const stepIdx = wsLocal.steps.length;
+
+      for (const out of subRecipe.outputs) {
+        const totalOut = out.amount * cycles;
+        if (out.itemId === itemId) {
+          addCountMap(reservedOutputs, out.itemId, need);
+          const extra = totalOut - need;
+          if (extra > 0) {
+            addCountMap(netOutputs, out.itemId, extra);
+            const list = wsLocal.surplusOwners[out.itemId] ?? [];
+            list.push({ stepIdx, remaining: extra });
+            wsLocal.surplusOwners[out.itemId] = list;
+          }
+        } else if (totalOut > 0) {
+          addCountMap(netOutputs, out.itemId, totalOut);
+          const list = wsLocal.surplusOwners[out.itemId] ?? [];
+          list.push({ stepIdx, remaining: totalOut });
+          wsLocal.surplusOwners[out.itemId] = list;
+        }
+      }
+
+      wsLocal.steps.push({
+        recipeId: subRecipe.id,
+        count: cycles,
+        stockInputs: subStockInputs,
+        reservedOutputs,
+        netOutputs,
+      });
+
+      return allOk;
+    };
+
+    if (candidates.length === 1) {
+      return tryCandidate(state === ws ? ws : ws, candidates[0]);
+    }
+
+    let firstAttempt: PlanWorkingState | null = null;
+    for (const cand of candidates) {
+      const trial = clonePlanWorkingState(ws);
+      const ok = tryCandidate(trial, cand);
+      if (ok) {
+        ws.initialStock = trial.initialStock;
+        ws.leafInputs = trial.leafInputs;
+        ws.missing = trial.missing;
+        ws.steps = trial.steps;
+        ws.surplusOwners = trial.surplusOwners;
+        ws.hadCycle = trial.hadCycle;
+        return true;
+      }
+      if (!firstAttempt) {
+        firstAttempt = trial;
+      }
+    }
+
+    if (firstAttempt) {
+      ws.initialStock = firstAttempt.initialStock;
+      ws.leafInputs = firstAttempt.leafInputs;
+      ws.missing = firstAttempt.missing;
+      ws.steps = firstAttempt.steps;
+      ws.surplusOwners = firstAttempt.surplusOwners;
+      ws.hadCycle = firstAttempt.hadCycle;
+    }
+    return false;
+  };
+
+  const rootStockInputs: Partial<Record<ItemId, number>> = {};
+  const rootVisiting = new Set<ItemId>(rootRecipe.outputs.map((o) => o.itemId));
+  let allResolved = true;
+  for (const slot of rootRecipe.inputs) {
+    const ok = resolveInputNeed(
+      state,
+      slot.itemId,
+      slot.amount * count,
+      rootStockInputs,
+      rootVisiting,
+    );
+    if (!ok) allResolved = false;
+  }
+
+  const rootNetOutputs: Partial<Record<ItemId, number>> = {};
+  for (const out of rootRecipe.outputs) {
+    addCountMap(rootNetOutputs, out.itemId, out.amount * count);
+  }
+
+  state.steps.push({
+    recipeId: rootRecipe.id,
+    count,
+    stockInputs: rootStockInputs,
+    reservedOutputs: {},
+    netOutputs: rootNetOutputs,
+  });
+
+  // Aggregate total net outputs deposited into warehouse when entire plan finishes
+  const totalNetOutputs: Partial<Record<ItemId, number>> = {};
+  for (const step of state.steps) {
+    for (const [itemId, qty] of Object.entries(step.netOutputs)) {
+      if (typeof qty === 'number' && qty > 0) {
+        addCountMap(totalNetOutputs, itemId as ItemId, qty);
+      }
+    }
+  }
+
+  const hasMissing = Object.values(state.missing).some(
+    (v) => typeof v === 'number' && v > 0,
+  );
+  if (!allResolved || hasMissing) {
+    return {
+      ok: false,
+      reason: state.hadCycle ? 'cycle' : 'missing_materials',
+      steps: state.steps,
+      leafInputs: state.leafInputs,
+      missing: state.missing,
+      netOutputs: totalNetOutputs,
+      expandedSubRecipes: state.steps.length > 1,
+    };
+  }
+
+  return {
+    ok: true,
+    steps: state.steps,
+    leafInputs: state.leafInputs,
+    missing: {},
+    netOutputs: totalNetOutputs,
+    expandedSubRecipes: state.steps.length > 1,
+  };
 }

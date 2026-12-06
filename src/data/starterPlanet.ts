@@ -1,8 +1,9 @@
 import type { Edge, Node, Viewport } from '@xyflow/react';
 import { computeBeltBuildCost, computeBeltSegmentsFromLength } from '@/data/belts';
 import type { BuildingId } from '@/data/buildings';
+import { isMinableSolidVein } from '@/data/items';
 import { isVeinCouplingBuildingPair } from '@/data/ports';
-import { getMaxUnlockedPlanetSlot, type TechId } from '@/data/techTree';
+import { getUnlockedPlanetSlots, type TechId } from '@/data/techTree';
 import type {
   CanvasBoard,
   EngineeringEdgeData,
@@ -17,14 +18,16 @@ export const CRYO_BOARD_ID = 'board-cryo';
 export const GAS_GIANT_BOARD_ID = 'board-gas-giant';
 export const LAVA_ACID_BOARD_ID = 'planet-5';
 export const BLUE_GIANT_BOARD_ID = 'planet-6';
+export const ICE_GIANT_BOARD_ID = 'planet-7';
 
-export type PlanetSlot = 1 | 2 | 3 | 4 | 5 | 6;
+export type PlanetSlot = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
 export type PlanetIconId =
   | 'mediterranean'
   | 'desert'
   | 'cryo'
   | 'gas_giant'
+  | 'ice_giant'
   | 'lava_acid'
   | 'blue_giant_moon';
 
@@ -105,7 +108,18 @@ export const SOLAR_SYSTEM_PLANETS: readonly SolarSystemPlanetTemplate[] = [
     planetKind: 'blue_giant_moon',
     solarMultiplier: 1.8,
     starSystem: 'blue_giant',
-    description: 'O 型蓝巨星深空伴星 (1.8x 光照，解锁 2.4x 戴森球光度锚点)：单极磁石×2、分形硅石×2、金伯利、硅/钛/铁/铜矿。',
+    description: 'O 型蓝巨星深空伴星 (1.8x 光照，所属蓝巨星系戴森球 2.4x 光度)：单极磁石×2、分形硅石×2、金伯利、硅/钛/铁/铜矿。',
+  },
+  {
+    slot: 7,
+    id: ICE_GIANT_BOARD_ID,
+    iconId: 'ice_giant',
+    code: '07',
+    name: '环带冰巨星',
+    planetKind: 'ice_giant',
+    solarMultiplier: 0.55,
+    starSystem: 'home',
+    description: '冰巨星赤道采集带：6 座赤道轨道锚点，仅允许部署免电轨道采集器开采可燃冰 (120/m) 与氢 (60/m)。',
   },
 ] as const;
 
@@ -132,6 +146,8 @@ export function getPlanetIconId(
       return 'cryo';
     case 'gas_giant':
       return 'gas_giant';
+    case 'ice_giant':
+      return 'ice_giant';
     case 'lava_acid':
       return 'lava_acid';
     case 'blue_giant_moon':
@@ -186,7 +202,11 @@ const MIN_ORIGIN_DX = TERRAIN_NODE_BOX_WIDTH + MIN_TERRAIN_GAP_X; // 1026px
 const MIN_ORIGIN_DY = TERRAIN_NODE_BOX_HEIGHT + MIN_TERRAIN_GAP_Y; // 650px
 
 export function isFixedTerrainBuilding(buildingId: BuildingId): boolean {
-  return buildingId === 'ore_vein' || buildingId === 'landing_pod';
+  return (
+    buildingId === 'ore_vein' ||
+    buildingId === 'magma_fissure' ||
+    buildingId === 'landing_pod'
+  );
 }
 
 export interface BoardGraphSnapshot {
@@ -818,6 +838,132 @@ const LAVA_ACID_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
       veinPorts: 3,
     },
   },
+  {
+    id: `${LAVA_ACID_BOARD_ID}-magma-01`,
+    anchor: { x: 2880, y: 2120 },
+    jitterX: 160,
+    jitterY: 120,
+    data: {
+      buildingId: 'magma_fissure',
+      label: '岩浆裂缝 #01',
+      enabled: true,
+      stackCount: 1,
+      geothermalStrength: 1.0,
+    },
+  },
+  {
+    id: `${LAVA_ACID_BOARD_ID}-magma-02`,
+    anchor: { x: 6420, y: 3120 },
+    jitterX: 180,
+    jitterY: 140,
+    data: {
+      buildingId: 'magma_fissure',
+      label: '岩浆裂缝 #02',
+      enabled: true,
+      stackCount: 1,
+      geothermalStrength: 1.2,
+    },
+  },
+  {
+    id: `${LAVA_ACID_BOARD_ID}-magma-03`,
+    anchor: { x: 6180, y: 5380 },
+    jitterX: 180,
+    jitterY: 140,
+    data: {
+      buildingId: 'magma_fissure',
+      label: '岩浆裂缝 #03',
+      enabled: true,
+      stackCount: 1,
+      geothermalStrength: 1.4,
+    },
+  },
+];
+
+const ICE_GIANT_ORBIT_BLUEPRINTS: TerrainNodeBlueprint[] = [
+  {
+    id: `${ICE_GIANT_BOARD_ID}-orbit-01`,
+    anchor: { x: 680, y: 740 },
+    jitterX: 160,
+    jitterY: 120,
+    data: {
+      buildingId: 'ore_vein',
+      label: '赤道冰巨轨道 #01',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'fire_ice',
+      veinPorts: 1,
+    },
+  },
+  {
+    id: `${ICE_GIANT_BOARD_ID}-orbit-02`,
+    anchor: { x: 2140, y: 1580 },
+    jitterX: 260,
+    jitterY: 180,
+    data: {
+      buildingId: 'ore_vein',
+      label: '赤道冰巨轨道 #02',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'fire_ice',
+      veinPorts: 1,
+    },
+  },
+  {
+    id: `${ICE_GIANT_BOARD_ID}-orbit-03`,
+    anchor: { x: 3920, y: 580 },
+    jitterX: 300,
+    jitterY: 200,
+    data: {
+      buildingId: 'ore_vein',
+      label: '赤道冰巨轨道 #03',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'fire_ice',
+      veinPorts: 1,
+    },
+  },
+  {
+    id: `${ICE_GIANT_BOARD_ID}-orbit-04`,
+    anchor: { x: 5460, y: 2340 },
+    jitterX: 320,
+    jitterY: 220,
+    data: {
+      buildingId: 'ore_vein',
+      label: '赤道冰巨轨道 #04',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'fire_ice',
+      veinPorts: 1,
+    },
+  },
+  {
+    id: `${ICE_GIANT_BOARD_ID}-orbit-05`,
+    anchor: { x: 7320, y: 1120 },
+    jitterX: 340,
+    jitterY: 240,
+    data: {
+      buildingId: 'ore_vein',
+      label: '赤道冰巨轨道 #05',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'fire_ice',
+      veinPorts: 1,
+    },
+  },
+  {
+    id: `${ICE_GIANT_BOARD_ID}-orbit-06`,
+    anchor: { x: 3240, y: 3420 },
+    jitterX: 320,
+    jitterY: 240,
+    data: {
+      buildingId: 'ore_vein',
+      label: '赤道冰巨轨道 #06',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'fire_ice',
+      veinPorts: 1,
+    },
+  },
 ];
 
 const BLUE_GIANT_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
@@ -1026,8 +1172,14 @@ export function createPlanetBoard(
   };
 }
 
+function getDefaultSolidVeinReserveForSlot(slot: PlanetSlot): number {
+  if (slot === 1) return 360_000;
+  if (slot === 2 || slot === 3) return 900_000;
+  return 600_000;
+}
+
 /**
- * Generates the terrain graph snapshot for one of the 6 fixed star-cluster planets.
+ * Generates the terrain graph snapshot for one of the 7 fixed star-cluster planets.
  */
 export function createPlanetBoardGraph(
   slot: PlanetSlot,
@@ -1044,19 +1196,36 @@ export function createPlanetBoardGraph(
             ? GAS_GIANT_ORBIT_BLUEPRINTS
             : slot === 5
               ? LAVA_ACID_TERRAIN_BLUEPRINTS
-              : BLUE_GIANT_TERRAIN_BLUEPRINTS;
+              : slot === 6
+                ? BLUE_GIANT_TERRAIN_BLUEPRINTS
+                : ICE_GIANT_ORBIT_BLUEPRINTS;
+
+  const isOrbitalGiant = slot === 4 || slot === 7;
+  const defaultReserve = getDefaultSolidVeinReserveForSlot(slot);
 
   const layoutSeed =
     seed ?? (((Date.now() + slot * 7919) ^ 0x5f3759df) >>> 0);
   const positions = resolveOrganicPositions(blueprints, layoutSeed);
 
-  const nodes: Node<FactoryNodeData>[] = blueprints.map((bp) => ({
-    id: bp.id,
-    type: 'factoryNode',
-    draggable: false,
-    position: positions[bp.id] ?? { ...bp.anchor },
-    data: { ...bp.data },
-  }));
+  const nodes: Node<FactoryNodeData>[] = blueprints.map((bp) => {
+    const isSolidSurfaceVein =
+      !isOrbitalGiant &&
+      bp.data.buildingId === 'ore_vein' &&
+      bp.data.veinResource !== undefined &&
+      isMinableSolidVein(bp.data.veinResource);
+    return {
+      id: bp.id,
+      type: 'factoryNode',
+      draggable: false,
+      position: positions[bp.id] ?? { ...bp.anchor },
+      data: {
+        ...bp.data,
+        ...(isSolidSurfaceVein && bp.data.veinReserve === undefined
+          ? { veinReserve: defaultReserve }
+          : {}),
+      },
+    };
+  });
 
   return {
     nodes,
@@ -1065,9 +1234,15 @@ export function createPlanetBoardGraph(
   };
 }
 
+const LAVA_MAGMA_BLUEPRINTS = LAVA_ACID_TERRAIN_BLUEPRINTS.filter(
+  (bp) => bp.data.buildingId === 'magma_fissure',
+);
+
+const ALL_PLANET_SLOTS: readonly PlanetSlot[] = [1, 2, 3, 4, 5, 6, 7];
+
 /**
  * Ensures all fixed star-cluster planets unlocked by `unlockedTechIds` exist in
- * `boards` & `graphs` (and backfills V2/V5 planet metadata onto legacy boards).
+ * `boards` & `graphs` (and backfills V2/V5/V6 planet metadata & lava magma fissures onto legacy boards).
  */
 export function ensureUnlockedPlanetBoards(
   boards: readonly CanvasBoard[],
@@ -1079,7 +1254,7 @@ export function ensureUnlockedPlanetBoards(
   graphs: Record<string, BoardGraphSnapshot>;
   addedBoardIds: string[];
 } {
-  const maxSlot = getMaxUnlockedPlanetSlot(unlockedTechIds);
+  const unlockedSlots = getUnlockedPlanetSlots(unlockedTechIds);
   const now = Date.now();
   const nextBoards: CanvasBoard[] = boards.map((b) => {
     const tpl = getSolarSystemPlanetById(b.id);
@@ -1103,7 +1278,8 @@ export function ensureUnlockedPlanetBoards(
   const nextGraphs: Record<string, BoardGraphSnapshot> = { ...graphs };
   const addedBoardIds: string[] = [];
 
-  for (let slot = 1 as PlanetSlot; slot <= maxSlot; slot = (slot + 1) as PlanetSlot) {
+  for (const slot of ALL_PLANET_SLOTS) {
+    if (!unlockedSlots.has(slot)) continue;
     const tpl = getSolarSystemPlanetTemplate(slot);
     const exists = nextBoards.some(
       (b) => b.planetSlot === slot || b.id === tpl.id,
@@ -1120,6 +1296,55 @@ export function ensureUnlockedPlanetBoards(
         slot,
         seed !== undefined ? seed + slot * 131 : undefined,
       );
+    }
+  }
+
+  // Backfill missing magma_fissure nodes onto existing legacy planet-5 (熔岩硫酸星) saves
+  const lavaGraph = nextGraphs[LAVA_ACID_BOARD_ID];
+  if (lavaGraph) {
+    const existingIds = new Set(lavaGraph.nodes.map((n) => n.id));
+    const missingFissures = LAVA_MAGMA_BLUEPRINTS.filter(
+      (bp) => !existingIds.has(bp.id),
+    );
+    if (missingFissures.length > 0) {
+      const existingPositions = lavaGraph.nodes.map((n) => n.position);
+      const addedNodes: Node<FactoryNodeData>[] = missingFissures.map((bp) => {
+        let pos = { x: snapToGrid(bp.anchor.x), y: snapToGrid(bp.anchor.y) };
+        if (
+          existingPositions.some(
+            (p) => Math.abs(p.x - pos.x) < 300 && Math.abs(p.y - pos.y) < 180,
+          )
+        ) {
+          for (let step = 1; step <= 20; step++) {
+            const candidate = {
+              x: snapToGrid(bp.anchor.x + step * 320),
+              y: snapToGrid(bp.anchor.y),
+            };
+            if (
+              !existingPositions.some(
+                (p) =>
+                  Math.abs(p.x - candidate.x) < 300 &&
+                  Math.abs(p.y - candidate.y) < 180,
+              )
+            ) {
+              pos = candidate;
+              break;
+            }
+          }
+        }
+        existingPositions.push(pos);
+        return {
+          id: bp.id,
+          type: 'factoryNode',
+          draggable: false,
+          position: pos,
+          data: { ...bp.data },
+        };
+      });
+      nextGraphs[LAVA_ACID_BOARD_ID] = {
+        ...lavaGraph,
+        nodes: [...lavaGraph.nodes, ...addedNodes],
+      };
     }
   }
 

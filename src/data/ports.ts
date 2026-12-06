@@ -20,12 +20,14 @@ export function isVeinCouplingBuildingPair(
   targetBuildingId?: BuildingId,
 ): boolean {
   return (
-    sourceBuildingId === 'ore_vein' &&
-    (targetBuildingId === 'miner_mk1' ||
-      targetBuildingId === 'miner_mk2' ||
-      targetBuildingId === 'water_pump' ||
-      targetBuildingId === 'oil_extractor' ||
-      targetBuildingId === 'orbital_collector')
+    (sourceBuildingId === 'ore_vein' &&
+      (targetBuildingId === 'miner_mk1' ||
+        targetBuildingId === 'miner_mk2' ||
+        targetBuildingId === 'water_pump' ||
+        targetBuildingId === 'oil_extractor' ||
+        targetBuildingId === 'orbital_collector')) ||
+    (sourceBuildingId === 'magma_fissure' &&
+      targetBuildingId === 'geothermal_power_plant')
   );
 }
 
@@ -76,6 +78,32 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
       };
     }
 
+    case 'magma_fissure':
+      return {
+        inputs: [],
+        outputs: [
+          {
+            id: 'out-0',
+            direction: 'out',
+            label: '地热裂口',
+            kind: 'vein_geothermal',
+          },
+        ],
+      };
+
+    case 'geothermal_power_plant':
+      return {
+        inputs: [
+          {
+            id: 'in-0',
+            direction: 'in',
+            label: '岩浆裂缝接入',
+            kind: 'vein_geothermal',
+          },
+        ],
+        outputs: [],
+      };
+
     case 'landing_pod':
       return {
         inputs: [
@@ -124,15 +152,30 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
         ],
       };
 
-    case 'orbital_collector':
+    case 'orbital_collector': {
+      if (data.veinResource === 'fire_ice') {
+        return {
+          inputs: [
+            {
+              id: 'in-0',
+              direction: 'in',
+              label: '冰巨轨道接入',
+              kind: 'vein_orbital',
+            },
+          ],
+          outputs: [
+            { id: 'out-0', direction: 'out', label: '可燃冰输出', kind: 'item', itemId: 'fire_ice' },
+            { id: 'out-1', direction: 'out', label: '氢输出', kind: 'item', itemId: 'hydrogen' },
+          ],
+        };
+      }
       return {
         inputs: [
           {
             id: 'in-0',
             direction: 'in',
-            label: '气巨轨道接入',
+            label: '巨星轨道接入',
             kind: 'vein_orbital',
-            itemId: 'deuterium',
           },
         ],
         outputs: [
@@ -140,6 +183,7 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
           { id: 'out-1', direction: 'out', label: '重氢输出', kind: 'item', itemId: 'deuterium' },
         ],
       };
+    }
 
     case 'arc_smelter':
     case 'plane_smelter':
@@ -254,6 +298,16 @@ export function getNodePorts(data: FactoryNodeData): NodePortsResult {
         ],
         outputs: [
           { id: 'out-0', direction: 'out', label: '集装输出', kind: 'any' },
+        ],
+      };
+
+    case 'traffic_monitor':
+      return {
+        inputs: [
+          { id: 'in-0', direction: 'in', label: '监测输入', kind: 'any' },
+        ],
+        outputs: [
+          { id: 'out-0', direction: 'out', label: '监测输出', kind: 'any' },
         ],
       };
 
@@ -629,7 +683,22 @@ export function validateConnection(
     return { valid: false, reason: '连接目标节点不存在。' };
   }
 
-  const srcPorts = getNodePorts(sourceNode.data).outputs;
+  let effectiveSourceData = sourceNode.data;
+  if (
+    sourceNode.data.buildingId === 'orbital_collector' &&
+    sourceNode.data.veinResource !== 'fire_ice'
+  ) {
+    const coupledFireIce = edges.some((e) => {
+      if (e.target !== sourceNode.id) return false;
+      const vein = nodes.find((n) => n.id === e.source);
+      return vein?.data.buildingId === 'ore_vein' && vein.data.veinResource === 'fire_ice';
+    });
+    if (coupledFireIce) {
+      effectiveSourceData = { ...sourceNode.data, veinResource: 'fire_ice' };
+    }
+  }
+
+  const srcPorts = getNodePorts(effectiveSourceData).outputs;
   const tgtPorts = getNodePorts(targetNode.data).inputs;
 
   const srcHandle = candidate.sourceHandle ?? srcPorts[0]?.id;
@@ -657,7 +726,26 @@ export function validateConnection(
     return { valid: false, reason: '单口单带：该输入口已连接传送带，请先拆除旧连线。' };
   }
 
-  // Rule 3: Vein <-> Extractor matching
+  // Rule 3: Geothermal fissure <-> Geothermal Power Plant coupling
+  const isSrcGeo = srcPort.kind === 'vein_geothermal';
+  const isTgtGeo = tgtPort.kind === 'vein_geothermal';
+  if (isSrcGeo && !isTgtGeo) {
+    return {
+      valid: false,
+      reason: '岩浆裂缝只能直连地热发电站的左口，不能连接传送带或其他设备。',
+    };
+  }
+  if (!isSrcGeo && isTgtGeo) {
+    return {
+      valid: false,
+      reason: '地热发电站只能直连熔岩行星的岩浆裂缝。',
+    };
+  }
+  if (isSrcGeo && isTgtGeo) {
+    return { valid: true };
+  }
+
+  // Rule 3b: Vein <-> Extractor matching
   const isSourceVein = srcPort.kind === 'vein';
   const isTargetExtractorInput =
     tgtPort.kind === 'vein_solid' ||
@@ -674,7 +762,7 @@ export function validateConnection(
   if (!isSourceVein && isTargetExtractorInput) {
     return {
       valid: false,
-      reason: '采集设备的输入口只能连接对应的天然矿脉 / 水源 / 油井 / 气巨轨道点。',
+      reason: '采集设备的输入口只能连接对应的天然矿脉 / 水源 / 油井 / 巨星轨道点。',
     };
   }
   if (isSourceVein && isTargetExtractorInput) {
@@ -691,8 +779,8 @@ export function validateConnection(
     if (tgtPort.kind === 'vein_oil' && res !== 'crude_oil') {
       return { valid: false, reason: '原油萃取站只能连接原油渗出点。' };
     }
-    if (tgtPort.kind === 'vein_orbital' && res !== 'deuterium') {
-      return { valid: false, reason: '轨道采集器只能连接气态巨星赤道轨道采集锚点。' };
+    if (tgtPort.kind === 'vein_orbital' && res !== 'deuterium' && res !== 'fire_ice') {
+      return { valid: false, reason: '轨道采集器只能连接气态巨星或冰巨星赤道轨道采集锚点。' };
     }
     return { valid: true };
   }

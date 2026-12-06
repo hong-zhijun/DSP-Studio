@@ -44,6 +44,7 @@ import {
   type SorterTier,
 } from '@/data/sorters';
 import {
+  ICE_GIANT_BOARD_ID,
   createExpansionPlanetGraph,
   createStarterPlanetWorkspace,
   ensureUnlockedPlanetBoards,
@@ -221,13 +222,32 @@ export function computeSaveSummary(
     boardPowerEntries.length > 0
       ? boardPowerEntries.reduce((sum, bp) => sum + (bp?.powerReqKw ?? 0), 0)
       : global.powerReqKw;
+  const dysonSystems = global.dysonBySystem
+    ? Object.values(global.dysonBySystem)
+    : [];
+  const totalSolarSails =
+    dysonSystems.length > 0
+      ? dysonSystems.reduce((sum, s) => sum + (s?.solarSails ?? 0), 0)
+      : global.dysonSolarSails;
+  const totalDysonPowerKw =
+    dysonSystems.length > 0
+      ? dysonSystems.reduce((sum, s) => sum + (s?.orbitPowerKw ?? 0), 0)
+      : global.dysonOrbitPowerKw;
+  const totalStructurePoints =
+    dysonSystems.length > 0
+      ? dysonSystems.reduce((sum, s) => sum + (s?.structurePoints ?? 0), 0)
+      : (global.dysonStructurePoints ?? 0);
+  const totalCellSails =
+    dysonSystems.length > 0
+      ? dysonSystems.reduce((sum, s) => sum + (s?.cellSails ?? 0), 0)
+      : (global.dysonCellSails ?? 0);
   return {
     powerGenMW: Number((totalPowerGenKw / 1000).toFixed(2)),
     powerReqMW: Number((totalPowerReqKw / 1000).toFixed(2)),
-    solarSails: Math.floor(global.dysonSolarSails),
-    dysonPowerMW: Number((global.dysonOrbitPowerKw / 1000).toFixed(2)),
-    dysonStructurePoints: Math.floor(global.dysonStructurePoints ?? 0),
-    dysonCellSails: Math.floor(global.dysonCellSails ?? 0),
+    solarSails: Math.floor(totalSolarSails),
+    dysonPowerMW: Number((totalDysonPowerKw / 1000).toFixed(2)),
+    dysonStructurePoints: Math.floor(totalStructurePoints),
+    dysonCellSails: Math.floor(totalCellSails),
     blueRate: Number(global.blueRatePerMin.toFixed(1)),
     redRate: Number(global.redRatePerMin.toFixed(1)),
     yellowRate: Number((global.yellowRatePerMin ?? 0).toFixed(1)),
@@ -1290,6 +1310,10 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           preferredPos: { x: 400, y: 140 },
         }) ?? snapPointToCanvasGrid(findFreeBuildSlot(current.nodes, 400, 140)));
 
+    const activeBoardMeta = state.boards.find((b) => b.id === boardId);
+    const isIceGiantBoard =
+      activeBoardMeta?.planetKind === 'ice_giant' || boardId === ICE_GIANT_BOARD_ID;
+
     const newNode: Node<FactoryNodeData> = {
       id: nextId('node'),
       type: 'factoryNode',
@@ -1301,6 +1325,15 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         enabled: true,
         stackCount: 1,
         ...(defaultRecipe ? { recipeId: defaultRecipe } : {}),
+        ...(buildingId === 'orbital_collector' && isIceGiantBoard
+          ? { veinResource: 'fire_ice' as const }
+          : {}),
+        ...(buildingId === 'miner_mk2'
+          ? { minerOverclockRatio: 1, minerDirectSupply: true }
+          : {}),
+        ...(buildingId === 'traffic_monitor'
+          ? { monitorTargetRate: 60, monitorCondition: 'below' as const }
+          : {}),
         ...(buildingId === 'matrix_lab' || buildingId === 'matrix_lab_mk2'
           ? { labMode: 'craft' as const }
           : {}),
@@ -1334,6 +1367,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
               })),
               portOutFilters: {},
               droneCount: 0,
+              minLoadPercent: 10 as const,
             }
           : {}),
         ...(buildingId === 'interstellar_logistics_station'
@@ -1348,6 +1382,8 @@ export const useGraphStore = create<GraphState>((set, get) => ({
               droneCount: 0,
               vesselCount: 0,
               warperCount: 0,
+              minLoadPercent: 10 as const,
+              collectFromOrbital: true,
             }
           : {}),
         ...(buildingId === 'energy_exchanger'
@@ -3766,17 +3802,28 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           veinResource: n.data.veinResource,
           veinPorts: n.data.veinPorts,
           veinYieldRate: n.data.veinYieldRate,
+          veinReserve: n.data.veinReserve,
+          geothermalStrength: n.data.geothermalStrength,
+          minerOverclockRatio: n.data.minerOverclockRatio,
+          minerDirectSupply: n.data.minerDirectSupply,
           recipeId: n.data.recipeId,
           proliferatorMode: n.data.proliferatorMode,
           labMode: n.data.labMode,
           splitterMode: n.data.splitterMode,
           splitterInputPriority: n.data.splitterInputPriority,
           splitterFilterItem: n.data.splitterFilterItem,
+          monitorTargetRate: n.data.monitorTargetRate,
+          monitorCondition: n.data.monitorCondition,
           storageSyncMaterials: n.data.storageSyncMaterials,
+          storageRecycleOverflow: n.data.storageRecycleOverflow,
+          boxLogisticsMode: n.data.boxLogisticsMode,
+          boxLogisticsItem: n.data.boxLogisticsItem,
           storageLimitRatio: n.data.storageLimitRatio,
           storageOutFilter: n.data.storageOutFilter,
           portOutFilters: n.data.portOutFilters,
           logisticsSlots: n.data.logisticsSlots,
+          minLoadPercent: n.data.minLoadPercent,
+          collectFromOrbital: n.data.collectFromOrbital,
           botCount: n.data.botCount,
           droneCount: n.data.droneCount,
           vesselCount: n.data.vesselCount,

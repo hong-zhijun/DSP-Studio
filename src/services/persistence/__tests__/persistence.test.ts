@@ -601,19 +601,20 @@ describe('Force cache purge & planet icon mapping', () => {
     expect(unregisterSw).toHaveBeenCalledTimes(1);
   });
 
-  it('assigns distinct icon ids to all 6 solar system planets', () => {
-    expect(SOLAR_SYSTEM_PLANETS).toHaveLength(6);
+  it('assigns distinct icon ids to all 7 solar system planets', () => {
+    expect(SOLAR_SYSTEM_PLANETS).toHaveLength(7);
     const iconIds = SOLAR_SYSTEM_PLANETS.map((p) => getPlanetIconId(p));
-    expect(new Set(iconIds).size).toBe(6);
+    expect(new Set(iconIds).size).toBe(7);
     expect(getPlanetIconId({ id: 'board-mediterranean' })).toBe('mediterranean');
     expect(getPlanetIconId({ id: 'board-desert' })).toBe('desert');
     expect(getPlanetIconId({ id: 'board-cryo' })).toBe('cryo');
     expect(getPlanetIconId({ id: 'board-gas-giant' })).toBe('gas_giant');
     expect(getPlanetIconId({ id: 'planet-5' })).toBe('lava_acid');
     expect(getPlanetIconId({ id: 'planet-6' })).toBe('blue_giant_moon');
+    expect(getPlanetIconId({ id: 'planet-7' })).toBe('ice_giant');
   });
 
-  it('places starter iron/copper #01 near the landing zone and scatters other resources far & irregularly across all 6 planets', () => {
+  it('places starter iron/copper #01 near the landing zone and scatters other resources far & irregularly across all 7 planets', () => {
     const starter = createStarterPlanetWorkspace(20261205);
     const nodes = starter.graphs[starter.activeBoardId].nodes;
 
@@ -635,7 +636,7 @@ describe('Force cache purge & planet icon mapping', () => {
     expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(6500);
     expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(4500);
 
-    for (const slot of [1, 2, 3, 4, 5, 6] as PlanetSlot[]) {
+    for (const slot of [1, 2, 3, 4, 5, 6, 7] as PlanetSlot[]) {
       const g = createPlanetBoardGraph(slot, 20261205 + slot);
       expect(g.nodes.length).toBeGreaterThanOrEqual(6);
       for (let i = 0; i < g.nodes.length; i++) {

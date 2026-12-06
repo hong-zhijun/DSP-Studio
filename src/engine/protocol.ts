@@ -11,10 +11,13 @@ import type { SorterTier } from '@/data/sorters';
 import type { TechId } from '@/data/techTree';
 import type {
   BlueprintModuleSpec,
+  BoxLogisticsMode,
   DysonShellLayerConfig,
   ExchangerMode,
   LabMode,
+  LogisticsMinLoadPercent,
   LogisticsSlotConfig,
+  MonitorCondition,
   PlanetKind,
   ProliferatorMode,
   ProliferatorTier,
@@ -22,9 +25,12 @@ import type {
   SemanticTone,
   SplitterInputPriority,
   SplitterMode,
+  StarDysonState,
   StarSystemId,
   TunnelRole,
 } from '@/types';
+
+export type { StarDysonState };
 
 export type EngineNodeStatus =
   | 'RUN'
@@ -52,17 +58,28 @@ export interface EngineNodeDescriptor {
   veinResource?: ItemId;
   veinPorts?: number;
   veinYieldRate?: number;
+  veinReserve?: number;
+  geothermalStrength?: number;
+  minerOverclockRatio?: number;
+  minerDirectSupply?: boolean;
   recipeId?: RecipeId;
   proliferatorMode?: ProliferatorMode;
   labMode?: LabMode;
   splitterMode?: SplitterMode;
   splitterInputPriority?: SplitterInputPriority;
   splitterFilterItem?: ItemId | null;
+  monitorTargetRate?: number;
+  monitorCondition?: MonitorCondition;
   storageSyncMaterials?: boolean;
+  storageRecycleOverflow?: boolean;
+  boxLogisticsMode?: BoxLogisticsMode;
+  boxLogisticsItem?: ItemId | null;
   storageLimitRatio?: number;
   storageOutFilter?: ItemId | null;
   portOutFilters?: Record<string, ItemId | null>;
   logisticsSlots?: LogisticsSlotConfig[];
+  minLoadPercent?: LogisticsMinLoadPercent;
+  collectFromOrbital?: boolean;
   botCount?: number;
   droneCount?: number;
   vesselCount?: number;
@@ -133,6 +150,10 @@ export interface NodeRuntimeMetrics {
   activeVessels?: number;
   logisticsStorage?: Partial<Record<ItemId, number>>;
   missingResearchMatrices?: ItemId[];
+  monitorAlarm?: boolean;
+  veinRemaining?: number;
+  veinInitial?: number;
+  veinEffectiveYield?: number;
   activeTick: number;
 }
 
@@ -166,8 +187,14 @@ export interface BoardPowerMetrics {
   accumulatorNetKw: number;
 }
 
+export interface BoardAlertSummary {
+  lowPower: boolean;
+  monitorAlarmCount: number;
+  depletedVeinCount: number;
+}
+
 export interface LogisticsFlightTelemetry {
-  kind: 'drone' | 'vessel';
+  kind: 'drone' | 'vessel' | 'bot';
   sourceNodeId: string;
   targetNodeId: string;
   boardId: string;
@@ -198,6 +225,10 @@ export interface ManualCraftJob {
   completedCount: number;
   progressSec: number;
   durationSec: number;
+  batchId?: string;
+  isPrerequisite?: boolean;
+  reservedInputs?: Partial<Record<ItemId, number>>;
+  reservedOutputs?: Partial<Record<ItemId, number>>;
 }
 
 export interface GlobalTelemetryMetrics {
@@ -208,6 +239,8 @@ export interface GlobalTelemetryMetrics {
   powerReqKw: number;
   powerSatisfaction: number;
   boardsPower: Record<string, BoardPowerMetrics>;
+  boardAlerts: Record<string, BoardAlertSummary>;
+  dysonBySystem: Record<StarSystemId, StarDysonState>;
   dysonSolarSails: number;
   dysonStructurePoints: number;
   dysonCellSails: number;
@@ -273,6 +306,8 @@ export interface SerializedNodeState {
   warperCount?: number;
   proliferatorCharges?: number;
   proliferatorTier?: ProliferatorTier;
+  veinRemaining?: number;
+  veinExtracted?: number;
 }
 
 export interface SerializedEdgeState {
@@ -302,6 +337,7 @@ export interface EngineStateSnapshot {
   dysonCellSails?: number;
   dysonLayers?: DysonShellLayerConfig[];
   dysonLuminosityMultiplier?: number;
+  dysonBySystem?: Partial<Record<StarSystemId, Partial<StarDysonState>>>;
   nodeStates: Record<string, SerializedNodeState>;
   edgeStates?: Record<string, SerializedEdgeState>;
 }
@@ -411,6 +447,7 @@ export type EngineCommand =
       type: 'UPDATE_DYSON_CONFIG';
       layers: DysonShellLayerConfig[];
       luminosityMultiplier?: number;
+      starSystem?: StarSystemId;
     }
   | {
       type: 'STEP_OFFLINE';

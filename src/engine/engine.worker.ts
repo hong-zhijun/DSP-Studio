@@ -142,7 +142,11 @@ function handleCommand(cmd: EngineCommand): void {
         break;
       }
       case 'UPDATE_DYSON_CONFIG': {
-        engine.updateDysonConfig(cmd.layers, cmd.luminosityMultiplier);
+        engine.updateDysonConfig(
+          cmd.layers,
+          cmd.luminosityMultiplier,
+          cmd.starSystem,
+        );
         emitTelemetry();
         break;
       }
