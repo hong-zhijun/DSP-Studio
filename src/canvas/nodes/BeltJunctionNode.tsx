@@ -161,6 +161,7 @@ export const BeltJunctionNode = memo(function BeltJunctionNode({
         />
 
         <EngineeringHandle
+          nodeId={id}
           id="in-0"
           direction="in"
           position={dirs.mainIn}
@@ -168,6 +169,7 @@ export const BeltJunctionNode = memo(function BeltJunctionNode({
           title="主干直行输入（优先）"
         />
         <EngineeringHandle
+          nodeId={id}
           id="in-1"
           direction="in"
           position={dirs.side1}
@@ -176,6 +178,7 @@ export const BeltJunctionNode = memo(function BeltJunctionNode({
           className="!border-sky/80"
         />
         <EngineeringHandle
+          nodeId={id}
           id="in-2"
           direction="in"
           position={dirs.side2}
@@ -184,6 +187,7 @@ export const BeltJunctionNode = memo(function BeltJunctionNode({
           className="!border-sky/80"
         />
         <EngineeringHandle
+          nodeId={id}
           id="out-0"
           direction="out"
           position={dirs.mainOut}

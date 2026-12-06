@@ -2,15 +2,18 @@ import {
   ConnectionLineType,
   ReactFlow,
   ReactFlowProvider,
+  getSmoothStepPath,
   useReactFlow,
   useStoreApi,
   useUpdateNodeInternals,
   useViewport,
   type Connection,
+  type ConnectionLineComponentProps,
   type Edge,
   type EdgeTypes,
   type NodeTypes,
   type OnConnectEnd,
+  type OnConnectStart,
 } from '@xyflow/react';
 import { Maximize2, PlusCircle } from 'lucide-react';
 import {
@@ -38,15 +41,20 @@ import {
   validateNodesPlacement,
 } from '@/canvas';
 import {
+  BELT_EDGE_BORDER_RADIUS,
+  BELT_EDGE_OFFSET,
+  MAGNETIC_PORT_SNAP_RADIUS_PX,
   buildBeltEdgeGeometry,
   buildManualBeltPreviewPoints,
   computeUndergroundLegGeometry,
+  findMagneticTargetPort,
   pickJunctionSideHandle,
   projectPointOntoPolyline,
   resolveHandlePosition,
   resolveNodeHandlePositionFromGraph,
   validateSurfaceBeltRoute,
 } from '@/canvas/beltGeometry';
+import type { SnappedPortTarget } from '@/canvas/useCanvasInteractionStore';
 import {
   AppButton,
   AppContextMenu,
@@ -78,6 +86,7 @@ import {
 } from '@/data/sorters';
 import {
   GAS_GIANT_BOARD_ID,
+  ICE_GIANT_BOARD_ID,
   STARTER_DEFAULT_VIEWPORT,
   isFixedTerrainBuilding,
 } from '@/data/starterPlanet';
@@ -183,6 +192,19 @@ function DragConflictBanner() {
       );
     }
 
+    if (manualBeltDraft.snappedTarget?.valid && !manualBeltDraft.blocked) {
+      const snap = manualBeltDraft.snappedTarget;
+      return (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none absolute top-3 left-1/2 z-30 -translate-x-1/2 rounded-[4px] border border-teal border-l-2 bg-panel/95 px-3 py-1.5 font-mono text-[11.5px] font-semibold text-teal shadow-panel"
+        >
+          SNAP LOCK // [✓ 对接: {snap.buildingLabel} · {snap.portLabel}] · 单击左键直接完成接线
+        </div>
+      );
+    }
+
     const axisLabel = manualBeltDraft.bendFirst === 'hv' ? '先横后竖' : '先竖后横';
     return (
       <div
@@ -208,6 +230,244 @@ function DragConflictBanner() {
   }
 
   return null;
+}
+
+/**
+ * Custom orthogonal CAD connection preview line for native React Flow handle dragging.
+ * Performs live 28px magnetic port locking and renders a 4-corner CAD reticle + status nameplate.
+ */
+function EngineeringConnectionLine({
+  fromX,
+  fromY,
+  fromPosition,
+  toX,
+  toY,
+  toPosition,
+  fromNode,
+  fromHandle,
+}: ConnectionLineComponentProps) {
+  const rfStoreApi = useStoreApi();
+  const sourceNodeId = fromNode?.id ?? '';
+  const sourceHandleId = fromHandle?.id ?? 'out-0';
+
+  const evaluation = useMemo(() => {
+    const graphState = useGraphStore.getState();
+    const currGraph = graphState.graphs[graphState.activeBoardId];
+    const nodeLookup = rfStoreApi.getState().nodeLookup;
+
+    if (!currGraph || !sourceNodeId) {
+      const [fallbackPath] = getSmoothStepPath({
+        sourceX: fromX,
+        sourceY: fromY,
+        sourcePosition: fromPosition,
+        targetX: toX,
+        targetY: toY,
+        targetPosition: toPosition,
+        borderRadius: BELT_EDGE_BORDER_RADIUS,
+        offset: BELT_EDGE_OFFSET,
+      });
+      return {
+        svgPath: fallbackPath,
+        snapped: null as SnappedPortTarget | null,
+        isVeinCoupling: false,
+        ok: true,
+        labelText: null as string | null,
+      };
+    }
+
+    const srcNode = currGraph.nodes.find((n) => n.id === sourceNodeId);
+    const srcInternal = nodeLookup.get(sourceNodeId);
+    const startHandle = srcInternal
+      ? resolveHandlePosition(srcInternal, 'source', sourceHandleId)
+      : srcNode
+        ? resolveNodeHandlePositionFromGraph(srcNode, 'source', sourceHandleId)
+        : { x: fromX, y: fromY, position: fromPosition };
+
+    const mag = findMagneticTargetPort({
+      rawFlowPos: { x: toX, y: toY },
+      sourceNodeId,
+      sourceHandle: sourceHandleId,
+      nodes: currGraph.nodes,
+      edges: currGraph.edges,
+      nodeLookup,
+      radiusPx: MAGNETIC_PORT_SNAP_RADIUS_PX,
+    });
+
+    if (mag) {
+      const tgtNode = currGraph.nodes.find((n) => n.id === mag.nodeId);
+      const isVeinCoupling = isVeinCouplingBuildingPair(
+        srcNode?.data.buildingId,
+        tgtNode?.data.buildingId,
+      );
+      const isUnderground =
+        sourceHandleId === 'ug-out' && mag.handleId === 'ug-in';
+
+      const geom = buildBeltEdgeGeometry(startHandle, {
+        x: mag.x,
+        y: mag.y,
+        position: mag.position,
+        nodeBounds: mag.nodeBounds,
+      });
+
+      let routeOk = true;
+      let routeReason: string | null = null;
+      if (mag.valid && !isVeinCoupling && !isUnderground) {
+        const routeCheck = validateSurfaceBeltRoute({
+          points: geom.points,
+          nodes: currGraph.nodes,
+          edges: currGraph.edges,
+          sourceNodeId,
+          targetNodeId: mag.nodeId,
+        });
+        routeOk = routeCheck.ok;
+        routeReason = routeCheck.reason ?? null;
+      }
+
+      const finalValid = mag.valid && routeOk;
+      const finalReason = !mag.valid ? mag.invalidReason : routeReason;
+      const snapped: SnappedPortTarget = {
+        nodeId: mag.nodeId,
+        handleId: mag.handleId,
+        buildingLabel: mag.buildingLabel,
+        portLabel: mag.portLabel,
+        x: mag.x,
+        y: mag.y,
+        position: mag.position,
+        valid: finalValid,
+        invalidReason: finalReason,
+      };
+
+      return {
+        svgPath: geom.svgPath,
+        snapped,
+        isVeinCoupling,
+        ok: finalValid,
+        labelText: finalValid
+          ? `[✓ 对接: ${mag.buildingLabel} · ${mag.portLabel}]`
+          : `[✕ ${finalReason ?? '无法对接'}]`,
+      };
+    }
+
+    const isVeinSource =
+      srcNode?.data.buildingId === 'ore_vein' ||
+      srcNode?.data.buildingId === 'magma_fissure';
+    const [freePath] = getSmoothStepPath({
+      sourceX: fromX,
+      sourceY: fromY,
+      sourcePosition: fromPosition,
+      targetX: toX,
+      targetY: toY,
+      targetPosition: toPosition,
+      borderRadius: BELT_EDGE_BORDER_RADIUS,
+      offset: BELT_EDGE_OFFSET,
+    });
+    return {
+      svgPath: freePath,
+      snapped: null as SnappedPortTarget | null,
+      isVeinCoupling: isVeinSource,
+      ok: true,
+      labelText: null as string | null,
+    };
+  }, [
+    fromPosition,
+    fromX,
+    fromY,
+    rfStoreApi,
+    sourceHandleId,
+    sourceNodeId,
+    toPosition,
+    toX,
+    toY,
+  ]);
+
+  useEffect(() => {
+    useCanvasInteractionStore
+      .getState()
+      .setSnappedPortTarget(evaluation.snapped);
+  }, [evaluation.snapped]);
+
+  const strokeColor = !evaluation.ok
+    ? 'var(--accent-red)'
+    : evaluation.isVeinCoupling
+      ? 'var(--accent-blue)'
+      : 'var(--accent-teal)';
+
+  const snap = evaluation.snapped;
+  const reticleSize = 10;
+  const cornerLen = 4;
+
+  return (
+    <g className="pointer-events-none">
+      <path
+        d={evaluation.svgPath}
+        fill="none"
+        stroke={strokeColor}
+        strokeWidth={snap ? 2.8 : 2.2}
+        strokeDasharray={evaluation.isVeinCoupling ? '5 4' : undefined}
+        strokeLinecap="square"
+        strokeLinejoin="round"
+      />
+
+      {snap ? (
+        <>
+          {/* 20x20 CAD 4-corner lock reticle around snapped port */}
+          <g
+            transform={`translate(${snap.x}, ${snap.y})`}
+            stroke={strokeColor}
+            strokeWidth={1.75}
+            fill="none"
+          >
+            <path
+              d={`M ${-reticleSize} ${-reticleSize + cornerLen} L ${-reticleSize} ${-reticleSize} L ${-reticleSize + cornerLen} ${-reticleSize}`}
+            />
+            <path
+              d={`M ${reticleSize - cornerLen} ${-reticleSize} L ${reticleSize} ${-reticleSize} L ${reticleSize} ${-reticleSize + cornerLen}`}
+            />
+            <path
+              d={`M ${-reticleSize} ${reticleSize - cornerLen} L ${-reticleSize} ${reticleSize} L ${-reticleSize + cornerLen} ${reticleSize}`}
+            />
+            <path
+              d={`M ${reticleSize - cornerLen} ${reticleSize} L ${reticleSize} ${reticleSize} L ${reticleSize} ${reticleSize - cornerLen}`}
+            />
+          </g>
+
+          {/* Bilingual CAD status nameplate above target port */}
+          {evaluation.labelText ? (
+            <foreignObject
+              x={snap.x - 160}
+              y={snap.y - 38}
+              width={320}
+              height={24}
+              className="overflow-visible"
+            >
+              <div className="flex justify-center">
+                <div
+                  className={cn(
+                    'max-w-[310px] truncate rounded-[3px] border border-l-2 bg-panel/95 px-2 py-0.5 font-mono text-[10.5px] font-bold leading-tight shadow-panel',
+                    evaluation.ok
+                      ? 'border-teal text-teal'
+                      : 'border-danger text-danger',
+                  )}
+                >
+                  {evaluation.labelText}
+                </div>
+              </div>
+            </foreignObject>
+          ) : null}
+        </>
+      ) : (
+        <rect
+          x={toX - 3.5}
+          y={toY - 3.5}
+          width={7}
+          height={7}
+          fill="var(--bg-panel)"
+          stroke={strokeColor}
+          strokeWidth={1.6}
+        />
+      )}
+    </g>
+  );
 }
 
 function CadGridBackdrop() {
@@ -673,114 +933,165 @@ function CanvasStageInner() {
     [],
   );
 
-  // Vanilla DSP direct belt merge: dropping a dragged belt onto any existing surface belt
-  // seamlessly inserts a 0-cost T-junction right at the drop point and merges along the track.
+  const handleConnectStart = useCallback<OnConnectStart>(
+    (_event, params) => {
+      if (isVisitor) return;
+      if (params.nodeId && params.handleType === 'source') {
+        useCanvasInteractionStore.getState().setActiveConnectSource({
+          nodeId: params.nodeId,
+          handleId: params.handleId ?? 'out-0',
+        });
+      }
+    },
+    [isVisitor],
+  );
+
+  // Magnetic 28px target port completion + Vanilla DSP direct belt T-merge
   const handleConnectEnd = useCallback<OnConnectEnd>(
     (event, connectionState) => {
-      if (isVisitor) return;
-      if (connectionState.isValid) return;
-      const fromNode = connectionState.fromNode;
-      const fromHandle = connectionState.fromHandle;
-      if (!fromNode || !fromHandle || fromHandle.type !== 'source') return;
+      const interaction = useCanvasInteractionStore.getState();
+      try {
+        if (isVisitor) return;
+        // Clean click on source handle entered manualBeltDraft in capture phase — keep draft active
+        if (interaction.manualBeltDraft) return;
+        if (connectionState.isValid) return;
+        const fromNode = connectionState.fromNode;
+        const fromHandle = connectionState.fromHandle;
+        if (!fromNode || !fromHandle || fromHandle.type !== 'source') return;
 
-      const clientPoint =
-        'changedTouches' in event && event.changedTouches.length > 0
-          ? {
-              x: event.changedTouches[0].clientX,
-              y: event.changedTouches[0].clientY,
+        const clientPoint =
+          'changedTouches' in event && event.changedTouches.length > 0
+            ? {
+                x: event.changedTouches[0].clientX,
+                y: event.changedTouches[0].clientY,
+              }
+            : 'clientX' in event
+              ? { x: event.clientX, y: event.clientY }
+              : null;
+        if (!clientPoint) return;
+
+        const dropFlow = screenToFlowPosition(clientPoint);
+        const rfState = rfStoreApi.getState();
+        const nodeLookup = rfState.nodeLookup;
+
+        // 1. Check 28px magnetic target port snap first (handles releasing near a target handle)
+        const currGraph = useGraphStore.getState().graphs[activeBoardId];
+        if (currGraph) {
+          const mag = findMagneticTargetPort({
+            rawFlowPos: dropFlow,
+            sourceNodeId: fromNode.id,
+            sourceHandle: fromHandle.id ?? 'out-0',
+            nodes: currGraph.nodes,
+            edges: currGraph.edges,
+            nodeLookup,
+            radiusPx: MAGNETIC_PORT_SNAP_RADIUS_PX,
+          });
+          if (mag) {
+            if (mag.valid) {
+              tryConnectBelt({
+                source: fromNode.id,
+                sourceHandle: fromHandle.id ?? 'out-0',
+                target: mag.nodeId,
+                targetHandle: mag.handleId,
+              });
+            } else {
+              toast.warning('无法对接目标端口', {
+                description: mag.invalidReason ?? '目标端口不兼容或已被占用',
+              });
             }
-          : 'clientX' in event
-            ? { x: event.clientX, y: event.clientY }
-            : null;
-      if (!clientPoint) return;
-
-      const dropFlow = screenToFlowPosition(clientPoint);
-      const rfState = rfStoreApi.getState();
-      const zoom = rfState.transform[2] || 1;
-      const hitRadius = Math.max(24, 28 / Math.max(0.4, zoom));
-
-      const nodeLookup = rfState.nodeLookup;
-      const fromInternal = nodeLookup.get(fromNode.id);
-      const branchSourcePos = fromInternal
-        ? resolveHandlePosition(fromInternal, 'source', fromHandle.id)
-        : { x: fromNode.position.x, y: fromNode.position.y };
-
-      let bestMatch: {
-        edgeId: string;
-        distance: number;
-        point: { x: number; y: number };
-        splitRatio: number;
-        rotation: 0 | 90 | 180 | 270;
-      } | null = null;
-
-      for (const edge of rfState.edges) {
-        if (edge.source === fromNode.id || edge.target === fromNode.id) continue;
-        const edgeData = edge.data as
-          | { isVeinCoupling?: boolean; isUnderground?: boolean }
-          | undefined;
-
-        const srcInt = nodeLookup.get(edge.source);
-        const tgtInt = nodeLookup.get(edge.target);
-        if (!srcInt || !tgtInt) continue;
-
-        const srcData = srcInt.data as FactoryNodeData | undefined;
-        const tgtData = tgtInt.data as FactoryNodeData | undefined;
-        const isVeinCoupling =
-          edgeData?.isVeinCoupling === true ||
-          isVeinCouplingBuildingPair(srcData?.buildingId, tgtData?.buildingId);
-        const isUnderground =
-          edgeData?.isUnderground === true ||
-          (edge.sourceHandle === 'ug-out' && edge.targetHandle === 'ug-in');
-        if (isVeinCoupling || isUnderground) continue;
-
-        const start = resolveHandlePosition(srcInt, 'source', edge.sourceHandle);
-        const end = resolveHandlePosition(tgtInt, 'target', edge.targetHandle);
-        const edgeWaypoints = (edge.data as EngineeringEdgeData | undefined)?.waypoints;
-        const geom = buildBeltEdgeGeometry(start, end, edgeWaypoints);
-
-        if (
-          dropFlow.x < geom.minX - hitRadius ||
-          dropFlow.x > geom.maxX + hitRadius ||
-          dropFlow.y < geom.minY - hitRadius ||
-          dropFlow.y > geom.maxY + hitRadius
-        ) {
-          continue;
+            return;
+          }
         }
 
-        const proj = projectPointOntoPolyline(geom, dropFlow);
-        if (
-          proj.distance <= hitRadius &&
-          (!bestMatch || proj.distance < bestMatch.distance)
-        ) {
-          bestMatch = {
-            edgeId: edge.id,
-            distance: proj.distance,
-            point: proj.point,
-            splitRatio: proj.splitRatio,
-            rotation: proj.rotation,
-          };
+        // 2. Fall back to Vanilla DSP direct belt T-merge when dropped onto an existing surface belt
+        const zoom = rfState.transform[2] || 1;
+        const hitRadius = Math.max(24, 28 / Math.max(0.4, zoom));
+
+        const fromInternal = nodeLookup.get(fromNode.id);
+        const branchSourcePos = fromInternal
+          ? resolveHandlePosition(fromInternal, 'source', fromHandle.id)
+          : { x: fromNode.position.x, y: fromNode.position.y };
+
+        let bestMatch: {
+          edgeId: string;
+          distance: number;
+          point: { x: number; y: number };
+          splitRatio: number;
+          rotation: 0 | 90 | 180 | 270;
+        } | null = null;
+
+        for (const edge of rfState.edges) {
+          if (edge.source === fromNode.id || edge.target === fromNode.id) continue;
+          const edgeData = edge.data as
+            | { isVeinCoupling?: boolean; isUnderground?: boolean }
+            | undefined;
+
+          const srcInt = nodeLookup.get(edge.source);
+          const tgtInt = nodeLookup.get(edge.target);
+          if (!srcInt || !tgtInt) continue;
+
+          const srcData = srcInt.data as FactoryNodeData | undefined;
+          const tgtData = tgtInt.data as FactoryNodeData | undefined;
+          const isVeinCoupling =
+            edgeData?.isVeinCoupling === true ||
+            isVeinCouplingBuildingPair(srcData?.buildingId, tgtData?.buildingId);
+          const isUnderground =
+            edgeData?.isUnderground === true ||
+            (edge.sourceHandle === 'ug-out' && edge.targetHandle === 'ug-in');
+          if (isVeinCoupling || isUnderground) continue;
+
+          const start = resolveHandlePosition(srcInt, 'source', edge.sourceHandle);
+          const end = resolveHandlePosition(tgtInt, 'target', edge.targetHandle);
+          const edgeWaypoints = (edge.data as EngineeringEdgeData | undefined)
+            ?.waypoints;
+          const geom = buildBeltEdgeGeometry(start, end, edgeWaypoints);
+
+          if (
+            dropFlow.x < geom.minX - hitRadius ||
+            dropFlow.x > geom.maxX + hitRadius ||
+            dropFlow.y < geom.minY - hitRadius ||
+            dropFlow.y > geom.maxY + hitRadius
+          ) {
+            continue;
+          }
+
+          const proj = projectPointOntoPolyline(geom, dropFlow);
+          if (
+            proj.distance <= hitRadius &&
+            (!bestMatch || proj.distance < bestMatch.distance)
+          ) {
+            bestMatch = {
+              edgeId: edge.id,
+              distance: proj.distance,
+              point: proj.point,
+              splitRatio: proj.splitRatio,
+              rotation: proj.rotation,
+            };
+          }
         }
+
+        if (!bestMatch) return;
+
+        const sideHandleId = pickJunctionSideHandle(
+          bestMatch.rotation,
+          bestMatch.point,
+          branchSourcePos,
+        );
+
+        tryMergeBeltOntoEdge({
+          sourceNodeId: fromNode.id,
+          sourceHandle: fromHandle.id,
+          targetEdgeId: bestMatch.edgeId,
+          dropPoint: bestMatch.point,
+          splitRatio: bestMatch.splitRatio,
+          junctionRotation: bestMatch.rotation,
+          sideHandleId,
+        });
+      } finally {
+        useCanvasInteractionStore.getState().clearActiveConnection();
       }
-
-      if (!bestMatch) return;
-
-      const sideHandleId = pickJunctionSideHandle(
-        bestMatch.rotation,
-        bestMatch.point,
-        branchSourcePos,
-      );
-
-      tryMergeBeltOntoEdge({
-        sourceNodeId: fromNode.id,
-        sourceHandle: fromHandle.id,
-        targetEdgeId: bestMatch.edgeId,
-        dropPoint: bestMatch.point,
-        splitRatio: bestMatch.splitRatio,
-        junctionRotation: bestMatch.rotation,
-        sideHandleId,
-      });
     },
-    [isVisitor, rfStoreApi, screenToFlowPosition],
+    [activeBoardId, isVisitor, rfStoreApi, screenToFlowPosition],
   );
 
   const handleDragOver = useCallback(
@@ -827,7 +1138,10 @@ function CanvasStageInner() {
   );
 
   const evaluateManualDraftAtCursor = useCallback(
-    (cursorSnapped: { x: number; y: number }) => {
+    (
+      cursorSnapped: { x: number; y: number },
+      rawFlowPos?: { x: number; y: number },
+    ) => {
       const interaction = useCanvasInteractionStore.getState();
       const draft = interaction.manualBeltDraft;
       if (!draft) return;
@@ -839,7 +1153,8 @@ function CanvasStageInner() {
         interaction.clearManualBeltDraft();
         return;
       }
-      const rfInternal = rfStoreApi.getState().nodeLookup.get(srcNode.id);
+      const nodeLookup = rfStoreApi.getState().nodeLookup;
+      const rfInternal = nodeLookup.get(srcNode.id);
       const startHandle = rfInternal
         ? resolveHandlePosition(rfInternal, 'source', draft.sourceHandle)
         : resolveNodeHandlePositionFromGraph(srcNode, 'source', draft.sourceHandle);
@@ -862,6 +1177,9 @@ function CanvasStageInner() {
             cursorSnapped,
             true,
             tunCheck.reason ?? '地下隧道位置冲突',
+            [],
+            [],
+            null,
           );
           return;
         }
@@ -900,6 +1218,76 @@ function CanvasStageInner() {
           prefixCheck.reason ?? null,
           prefixCheck.hitNodeIds,
           prefixCheck.hitEdgeIds,
+          null,
+        );
+        return;
+      }
+
+      // Ground layer: check 28px magnetic snap to any target input port FIRST
+      const mag = findMagneticTargetPort({
+        rawFlowPos: rawFlowPos ?? cursorSnapped,
+        sourceNodeId: srcNode.id,
+        sourceHandle: draft.sourceHandle,
+        nodes: currGraph.nodes,
+        edges: currGraph.edges,
+        nodeLookup,
+        radiusPx: MAGNETIC_PORT_SNAP_RADIUS_PX,
+      });
+
+      if (mag) {
+        const tgtNode = currGraph.nodes.find((n) => n.id === mag.nodeId);
+        const isVeinCoupling = isVeinCouplingBuildingPair(
+          srcNode.data.buildingId,
+          tgtNode?.data.buildingId,
+        );
+        const snappedHandle = {
+          x: mag.x,
+          y: mag.y,
+          position: mag.position,
+          nodeBounds: mag.nodeBounds,
+        };
+        const snappedGeom = buildBeltEdgeGeometry(
+          startHandle,
+          snappedHandle,
+          draft.waypoints.length > 0 ? draft.waypoints : undefined,
+        );
+
+        const routeCheck = isVeinCoupling
+          ? { ok: true, hitNodeIds: [] as string[], hitEdgeIds: [] as string[], reason: undefined }
+          : validateSurfaceBeltRoute({
+              points: snappedGeom.points,
+              nodes: currGraph.nodes,
+              edges: currGraph.edges,
+              sourceNodeId: srcNode.id,
+              targetNodeId: mag.nodeId,
+            });
+
+        const finalValid = mag.valid && routeCheck.ok;
+        const finalReason = !mag.valid
+          ? mag.invalidReason ?? '端口不兼容'
+          : !routeCheck.ok
+            ? routeCheck.reason ?? '传送带路径被阻挡'
+            : null;
+
+        const snappedTarget: SnappedPortTarget = {
+          nodeId: mag.nodeId,
+          handleId: mag.handleId,
+          buildingLabel: mag.buildingLabel,
+          portLabel: mag.portLabel,
+          x: mag.x,
+          y: mag.y,
+          position: mag.position,
+          valid: finalValid,
+          invalidReason: finalReason,
+        };
+
+        interaction.updateManualBeltCursor(
+          { x: mag.x, y: mag.y },
+          !finalValid,
+          finalReason,
+          routeCheck.hitNodeIds,
+          routeCheck.hitEdgeIds,
+          snappedTarget,
         );
         return;
       }
@@ -922,6 +1310,7 @@ function CanvasStageInner() {
         routeCheck.reason ?? null,
         routeCheck.hitNodeIds,
         routeCheck.hitEdgeIds,
+        null,
       );
     },
     [rfStoreApi],
@@ -1421,11 +1810,13 @@ function CanvasStageInner() {
       ];
     }
 
-    const isGasGiant =
+    const isGiantOrbit =
       activeBoard?.planetKind === 'gas_giant' ||
-      activeBoardId === GAS_GIANT_BOARD_ID;
+      activeBoard?.planetKind === 'ice_giant' ||
+      activeBoardId === GAS_GIANT_BOARD_ID ||
+      activeBoardId === ICE_GIANT_BOARD_ID;
     const unlocked = getUnlockedBuildings(unlockedTechIds);
-    const quickCandidates: BuildingId[] = isGasGiant
+    const quickCandidates: BuildingId[] = isGiantOrbit
       ? ['orbital_collector']
       : QUICK_ADD_BUILDINGS;
     const quickAvailable = quickCandidates.filter((id) => unlocked.has(id));
@@ -1475,7 +1866,7 @@ function CanvasStageInner() {
           const draft = useCanvasInteractionStore.getState().manualBeltDraft;
           if (!draft) return;
           const flowPos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
-          evaluateManualDraftAtCursor(snapPointToBeltLane(flowPos));
+          evaluateManualDraftAtCursor(snapPointToBeltLane(flowPos), flowPos);
         }}
         onPointerDownCapture={(e) => {
           const targetEl = e.target instanceof Element ? e.target : null;
@@ -1488,18 +1879,18 @@ function CanvasStageInner() {
           const interaction = useCanvasInteractionStore.getState();
           const handleEl = targetEl.closest('.react-flow__handle');
 
-          // Case 1: Active ground manual belt draft — clicking a target handle completes the belt
+          // Case 1: Active ground manual belt draft — clicking a target handle OR anywhere within 28px magnetic lock completes the belt
           if (
             interaction.manualBeltDraft &&
             interaction.manualBeltDraft.layer === 'ground'
           ) {
+            const draft = interaction.manualBeltDraft;
             if (handleEl && handleEl.classList.contains('target')) {
               const targetNodeId = handleEl.getAttribute('data-nodeid');
               const targetHandle = handleEl.getAttribute('data-handleid');
               if (targetNodeId) {
                 e.stopPropagation();
                 e.preventDefault();
-                const draft = interaction.manualBeltDraft;
                 const ok = tryConnectBelt(
                   {
                     source: draft.sourceNodeId,
@@ -1515,6 +1906,64 @@ function CanvasStageInner() {
               }
               return;
             }
+
+            // Re-check magnetic snap at exact pointer coordinates so one-click finish works on node edges & nearby pane
+            const clickFlowPos = screenToFlowPosition({
+              x: e.clientX,
+              y: e.clientY,
+            });
+            const currGraph = useGraphStore.getState().graphs[activeBoardId];
+            const freshMag = currGraph
+              ? findMagneticTargetPort({
+                  rawFlowPos: clickFlowPos,
+                  sourceNodeId: draft.sourceNodeId,
+                  sourceHandle: draft.sourceHandle,
+                  nodes: currGraph.nodes,
+                  edges: currGraph.edges,
+                  nodeLookup: rfStoreApi.getState().nodeLookup,
+                  radiusPx: MAGNETIC_PORT_SNAP_RADIUS_PX,
+                })
+              : null;
+            const snapped = draft.snappedTarget ?? (freshMag
+              ? {
+                  nodeId: freshMag.nodeId,
+                  handleId: freshMag.handleId,
+                  buildingLabel: freshMag.buildingLabel,
+                  portLabel: freshMag.portLabel,
+                  x: freshMag.x,
+                  y: freshMag.y,
+                  position: freshMag.position,
+                  valid: freshMag.valid,
+                  invalidReason: freshMag.invalidReason,
+                }
+              : null);
+
+            if (snapped) {
+              e.stopPropagation();
+              e.preventDefault();
+              if (snapped.valid && !draft.blocked) {
+                const ok = tryConnectBelt(
+                  {
+                    source: draft.sourceNodeId,
+                    sourceHandle: draft.sourceHandle,
+                    target: snapped.nodeId,
+                    targetHandle: snapped.handleId,
+                  },
+                  { waypoints: draft.waypoints },
+                );
+                if (ok) {
+                  interaction.clearManualBeltDraft();
+                }
+              } else {
+                toast.warning('无法对接目标端口', {
+                  description:
+                    snapped.invalidReason ??
+                    draft.blockedReason ??
+                    '目标端口不兼容或传送带路径被阻挡',
+                });
+              }
+              return;
+            }
             return;
           }
 
@@ -1525,7 +1974,11 @@ function CanvasStageInner() {
             if (nodeId && handleId !== 'ug-out') {
               const currGraph = useGraphStore.getState().graphs[activeBoardId];
               const srcNode = currGraph?.nodes.find((n) => n.id === nodeId);
-              if (srcNode && srcNode.data.buildingId !== 'ore_vein') {
+              if (
+                srcNode &&
+                srcNode.data.buildingId !== 'ore_vein' &&
+                srcNode.data.buildingId !== 'magma_fissure'
+              ) {
                 if (interaction.manualBeltMode) {
                   e.stopPropagation();
                   e.preventDefault();
@@ -1534,7 +1987,7 @@ function CanvasStageInner() {
                     x: e.clientX,
                     y: e.clientY,
                   });
-                  evaluateManualDraftAtCursor(snapPointToBeltLane(flowPos));
+                  evaluateManualDraftAtCursor(snapPointToBeltLane(flowPos), flowPos);
                   return;
                 }
                 sourceHandlePressRef.current = {
@@ -1562,7 +2015,7 @@ function CanvasStageInner() {
                 x: e.clientX,
                 y: e.clientY,
               });
-              evaluateManualDraftAtCursor(snapPointToBeltLane(flowPos));
+              evaluateManualDraftAtCursor(snapPointToBeltLane(flowPos), flowPos);
             }
           }
         }}
@@ -1704,14 +2157,19 @@ function CanvasStageInner() {
           onSelectionDragStart={isVisitor ? undefined : handleDragLayoutStart}
           onSelectionDragStop={isVisitor ? undefined : handleDragLayoutStop}
           onConnect={handleConnect}
+          onConnectStart={handleConnectStart}
           onConnectEnd={handleConnectEnd}
+          connectionRadius={MAGNETIC_PORT_SNAP_RADIUS_PX}
+          connectionLineComponent={EngineeringConnectionLine}
           onPaneClick={(event) => {
             const interaction = useCanvasInteractionStore.getState();
             if (!isVisitor && interaction.manualBeltDraft) {
               const draft = interaction.manualBeltDraft;
-              const snapped = snapPointToBeltLane(
-                screenToFlowPosition({ x: event.clientX, y: event.clientY }),
-              );
+              const rawClickPos = screenToFlowPosition({
+                x: event.clientX,
+                y: event.clientY,
+              });
+              const snapped = snapPointToBeltLane(rawClickPos);
 
               // Underground layer: clicking clear ground places paired entry/exit portals and resumes ground laying from exit
               if (draft.layer === 'underground') {
@@ -1723,7 +2181,33 @@ function CanvasStageInner() {
                 });
                 if (res.ok) {
                   interaction.startManualBeltDraft(res.exitNodeId, 'out-0');
-                  evaluateManualDraftAtCursor(snapped);
+                  evaluateManualDraftAtCursor(snapped, rawClickPos);
+                }
+                return;
+              }
+
+              // Ground layer magnetic lock safeguard (if click reached pane while snapped)
+              if (draft.snappedTarget) {
+                if (draft.snappedTarget.valid && !draft.blocked) {
+                  const ok = tryConnectBelt(
+                    {
+                      source: draft.sourceNodeId,
+                      sourceHandle: draft.sourceHandle,
+                      target: draft.snappedTarget.nodeId,
+                      targetHandle: draft.snappedTarget.handleId,
+                    },
+                    { waypoints: draft.waypoints },
+                  );
+                  if (ok) {
+                    interaction.clearManualBeltDraft();
+                  }
+                } else {
+                  toast.warning('无法对接目标端口', {
+                    description:
+                      draft.snappedTarget.invalidReason ??
+                      draft.blockedReason ??
+                      '目标端口不兼容或传送带路径被阻挡',
+                  });
                 }
                 return;
               }
@@ -1834,6 +2318,38 @@ function CanvasStageInner() {
           }}
           onNodeClick={(event, node) => {
             setEdgePopover(null);
+            const interaction = useCanvasInteractionStore.getState();
+            if (
+              !isVisitor &&
+              interaction.manualBeltDraft &&
+              interaction.manualBeltDraft.layer === 'ground' &&
+              interaction.manualBeltDraft.snappedTarget
+            ) {
+              const draft = interaction.manualBeltDraft;
+              const snap = draft.snappedTarget!;
+              if (snap.valid && !draft.blocked) {
+                const ok = tryConnectBelt(
+                  {
+                    source: draft.sourceNodeId,
+                    sourceHandle: draft.sourceHandle,
+                    target: snap.nodeId,
+                    targetHandle: snap.handleId,
+                  },
+                  { waypoints: draft.waypoints },
+                );
+                if (ok) {
+                  interaction.clearManualBeltDraft();
+                }
+              } else {
+                toast.warning('无法对接目标端口', {
+                  description:
+                    snap.invalidReason ??
+                    draft.blockedReason ??
+                    '目标端口不兼容或传送带路径被阻挡',
+                });
+              }
+              return;
+            }
             if (event.shiftKey || event.metaKey || event.ctrlKey) {
               toggleNodeSelection(node.id);
               multiSelectPointerRef.current = false;

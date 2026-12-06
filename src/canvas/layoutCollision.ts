@@ -1033,13 +1033,51 @@ export interface BeltBuildingCollisionResult {
   reason?: string;
 }
 
+/** Clearance around intermediate (non-endpoint) building cards so surface belts never graze cards. */
+export const BELT_BUILDING_CLEARANCE = 2;
+
+/** Port weld-zone trim distance along outward normal for source/target endpoint segments. */
+export const BELT_PORT_WELD_TRIM_PX = 14;
+
+function trimSegmentEndsForBuilding(
+  a: Point2D,
+  b: Point2D,
+  trimStart: number,
+  trimEnd: number,
+): [Point2D, Point2D] | null {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy);
+  if (len <= trimStart + trimEnd + 0.5) return null;
+  const ux = dx / len;
+  const uy = dy / len;
+  return [
+    { x: a.x + ux * trimStart, y: a.y + uy * trimStart },
+    { x: b.x - ux * trimEnd, y: b.y - uy * trimEnd },
+  ];
+}
+
+function pointStrictlyInsideRect(
+  p: Point2D,
+  rect: Rect2D,
+  inset = BELT_BUILDING_CLEARANCE,
+): boolean {
+  return (
+    p.x > rect.x + inset &&
+    p.x < rect.x + rect.width - inset &&
+    p.y > rect.y + inset &&
+    p.y < rect.y + rect.height - inset
+  );
+}
+
 /**
  * Checks whether any segment of a surface conveyor belt polyline passes through
  * or overlaps any building card on the canvas.
  *
  * - Regular buildings (non-endpoint) are forbidden with a small +2px clearance so belts never graze cards.
- * - Source/target endpoint nodes allow the belt to exit/enter their edge handles cleanly,
- *   while still blocking any interior segment that cuts straight back through the endpoint building body.
+ * - Source/target endpoint nodes trim a 14px port weld-zone from the first/last segment so normal
+ *   outward/inward port connections of ANY length never false-positive, while segments that cut back
+ *   through the endpoint building interior still trigger a collision.
  * - Compact 20x20 belt splices (`belt_junction` / `underground_tunnel`) are ignored at endpoints.
  */
 export function checkBeltPolylineHitsBuildings(params: {
@@ -1066,29 +1104,40 @@ export function checkBeltPolylineHitsBuildings(params: {
     if ((isSource || isTarget) && compact) continue;
 
     const box = getNodeBounds(node);
-    // Endpoint buildings allow handle contact on their outer perimeter (-6px inset);
+    // Endpoint buildings allow clean port contact along their perimeter (-2px inset after 14px weld trim);
     // all intermediate buildings strictly block any belt contact (+2px clearance).
-    const padding = isSource || isTarget ? -6 : compact ? -2 : 2;
+    const padding =
+      isSource || isTarget ? -2 : compact ? -2 : BELT_BUILDING_CLEARANCE;
 
     let hit = false;
     for (let i = 0; i < segCount; i++) {
-      // Allow the tiny port exit/entry stub touching source/target perimeter
-      if (isSource && i === 0) {
-        const segLen = Math.hypot(
-          points[1].x - points[0].x,
-          points[1].y - points[0].y,
-        );
-        if (segLen <= 28) continue;
-      }
-      if (isTarget && i === segCount - 1) {
-        const segLen = Math.hypot(
-          points[segCount].x - points[segCount - 1].x,
-          points[segCount].y - points[segCount - 1].y,
-        );
-        if (segLen <= 28) continue;
+      const segA = points[i];
+      const segB = points[i + 1];
+      const trimStart = isSource && i === 0 ? BELT_PORT_WELD_TRIM_PX : 0;
+      const trimEnd =
+        isTarget && i === segCount - 1 ? BELT_PORT_WELD_TRIM_PX : 0;
+
+      if (trimStart > 0 || trimEnd > 0) {
+        const trimmed = trimSegmentEndsForBuilding(segA, segB, trimStart, trimEnd);
+        if (!trimmed) {
+          // Short port-exit / port-entry stub: only reject if its free end dives strictly inside the building body
+          if (
+            (trimStart > 0 && pointStrictlyInsideRect(segB, box, 2)) ||
+            (trimEnd > 0 && pointStrictlyInsideRect(segA, box, 2))
+          ) {
+            hit = true;
+            break;
+          }
+          continue;
+        }
+        if (segmentIntersectsRect(trimmed[0], trimmed[1], box, padding)) {
+          hit = true;
+          break;
+        }
+        continue;
       }
 
-      if (segmentIntersectsRect(points[i], points[i + 1], box, padding)) {
+      if (segmentIntersectsRect(segA, segB, box, padding)) {
         hit = true;
         break;
       }
