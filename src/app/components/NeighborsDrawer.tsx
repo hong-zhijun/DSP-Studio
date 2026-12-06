@@ -177,7 +177,11 @@ export function NeighborsDrawer({ open, onOpenChange }: NeighborsDrawerProps) {
             <div className="space-y-2 rounded-[4px] border border-amber border-l-2 border-l-amber bg-amber-soft p-2.5 text-[11.5px] text-amber">
               <div>
                 <div className="font-bold">
-                  正在只读观摩 [{visitorMode.ownerUsername}] 的星球
+                  正在只读观摩 [
+                  {visitorMode.ownerDisplayName || visitorMode.ownerUsername}] 的星球
+                  {visitorMode.ownerHomePlanetName
+                    ? ` · 母星「${visitorMode.ownerHomePlanetName}」`
+                    : ''}
                 </div>
                 <p className="mt-0.5 text-[11px] text-fg-secondary">
                   本地 Worker 正在实时演算对方产线；按住 Shift 框选对方 ≥2 个节点可无损提取至你的蓝图库，所有修改与存档写入均已锁定。
@@ -247,21 +251,44 @@ export function NeighborsDrawer({ open, onOpenChange }: NeighborsDrawerProps) {
                   const nodeCount = item.summary.nodeCount ?? 0;
                   const hasShell = structurePoints > 0 || cellSails > 0;
 
+                  const operatorLabel =
+                    item.displayName?.trim() || item.username;
+                  const showAccountId = operatorLabel !== item.username;
+                  const homePlanetLabel =
+                    item.homePlanetName?.trim() ||
+                    item.summary.homePlanetName?.trim() ||
+                    (item.hasSave ? '地中海母星' : null);
+
                   return (
                     <div
                       key={item.username}
                       className="space-y-2 rounded-[4px] border border-subtle border-l-2 border-l-sky bg-panel p-2.5"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="rounded-[2px] border border-subtle bg-cell px-1.5 py-[1px] text-[10px] font-bold text-fg-secondary tabular-nums">
-                            #{String(idx + 1).padStart(2, '0')}
-                          </span>
-                          <span className="truncate text-[12.5px] font-bold text-fg-primary">
-                            {item.username}
-                          </span>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span className="shrink-0 rounded-[2px] border border-subtle bg-cell px-1.5 py-[1px] text-[10px] font-bold text-fg-secondary tabular-nums">
+                              #{String(idx + 1).padStart(2, '0')}
+                            </span>
+                            <span className="truncate text-[12.5px] font-bold text-fg-primary">
+                              {operatorLabel}
+                            </span>
+                            {showAccountId ? (
+                              <span className="shrink-0 text-[10px] text-fg-muted">
+                                @{item.username}
+                              </span>
+                            ) : null}
+                          </div>
+                          {homePlanetLabel ? (
+                            <div className="flex items-center gap-1 pl-0.5 text-[11px] text-teal">
+                              <Globe className="h-3 w-3 shrink-0" />
+                              <span className="truncate">
+                                母星：{homePlanetLabel}
+                              </span>
+                            </div>
+                          ) : null}
                         </div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex shrink-0 items-center gap-1.5">
                           {totalWhiteUploaded > 0 ? (
                             <span className="inline-flex items-center gap-1 rounded-[2px] border border-quantum/50 bg-quantum-soft px-1.5 py-[1px] text-[10px] font-bold text-quantum tabular-nums">
                               <GameIcon

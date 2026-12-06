@@ -235,6 +235,7 @@ export interface CanvasBoard {
 export type CanvasBoardMeta = CanvasBoard;
 
 export interface SaveSummary {
+  homePlanetName?: string;
   powerGenMW: number;
   powerReqMW: number;
   solarSails: number;

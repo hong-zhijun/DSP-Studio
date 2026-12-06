@@ -1,6 +1,7 @@
 export interface AuthUser {
   id: number;
   username: string;
+  displayName: string;
   createdAt: number;
 }
 
@@ -84,13 +85,31 @@ export async function loginWithPassword(
 export async function registerWithPassword(
   username: string,
   password: string,
+  displayName?: string,
 ): Promise<AuthUser> {
   const data = await requestJson<AuthResponseBody>('/api/auth/register', {
     method: 'POST',
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({
+      username,
+      password,
+      ...(displayName?.trim() ? { displayName: displayName.trim() } : {}),
+    }),
   });
   if (!data.user) {
     throw new ApiError('注册响应缺少用户信息。', 500);
+  }
+  return data.user;
+}
+
+export async function updateUserProfile(payload: {
+  displayName: string;
+}): Promise<AuthUser> {
+  const data = await requestJson<AuthResponseBody>('/api/auth/profile', {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+  if (!data.user) {
+    throw new ApiError('更新资料响应缺少用户信息。', 500);
   }
   return data.user;
 }

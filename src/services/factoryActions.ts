@@ -79,7 +79,14 @@ import {
   reorderResearchQueue,
   type TechId,
 } from '@/data/techTree';
-import { fetchNeighborSave, uploadMySave } from '@/services/api/savesApi';
+import {
+  createSaveSlot,
+  fetchNeighborSave,
+  fetchSaveSlot,
+  overwriteSaveSlot,
+  uploadMySave,
+  type SaveSlotMeta,
+} from '@/services/api/savesApi';
 import { engineClient } from '@/services/engineClient';
 import {
   clearWorkspaceFromIndexedDB,
@@ -2665,11 +2672,146 @@ export async function syncSaveToCloudNow(silent = false): Promise<boolean> {
   }
 }
 
+export async function renameHomePlanetAndSync(
+  rawName: string,
+): Promise<boolean> {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式不可修改母星名称');
+    return false;
+  }
+  const trimmed = rawName.trim();
+  if (!trimmed) {
+    toast.error('母星名称不能为空');
+    return false;
+  }
+  if (Array.from(trimmed).length > 24) {
+    toast.error('母星名称长度不能超过 24 个字符');
+    return false;
+  }
+
+  const renamed = useGraphStore.getState().renameHomePlanet(trimmed);
+  if (!renamed) return false;
+
+  // Immediately push to cloud so neighbors can see the updated home planet name right away
+  if (useAuthStore.getState().status === 'authenticated') {
+    await syncSaveToCloudNow(true).catch(() => false);
+  }
+  return true;
+}
+
+export async function createCloudSaveSlot(
+  rawName: string,
+): Promise<SaveSlotMeta | null> {
+  const auth = useAuthStore.getState();
+  if (auth.visitorMode.active) {
+    toast.warning('只读观摩模式不可保存存档');
+    return null;
+  }
+  if (auth.status !== 'authenticated') {
+    toast.error('请先登录后再保存云端存档');
+    return null;
+  }
+
+  const name = rawName.trim();
+  if (!name) {
+    toast.error('请输入存档名称');
+    return null;
+  }
+  if (Array.from(name).length > 40) {
+    toast.error('存档名称长度不能超过 40 个字符');
+    return null;
+  }
+
+  const engineState =
+    (await engineClient.requestSavePayload(1200)) ??
+    engineClient.getLastKnownEngineState();
+  if (!engineState) {
+    toast.error('获取仿真引擎状态超时，请稍后重试');
+    return null;
+  }
+
+  const graphState = useGraphStore.getState();
+  const payload = graphState.toSavePayload(engineState);
+  const envelope = createSaveEnvelope(payload, graphState.createdAt);
+  const summary = computeSaveSummary(
+    graphState.boards,
+    graphState.graphs,
+    useRuntimeStore.getState().global,
+  );
+
+  const slot = await createSaveSlot(name, envelope, summary);
+  return slot;
+}
+
+export async function overwriteCloudSaveSlot(
+  slotId: number,
+  name?: string,
+): Promise<SaveSlotMeta | null> {
+  const auth = useAuthStore.getState();
+  if (auth.visitorMode.active) {
+    toast.warning('只读观摩模式不可覆盖存档');
+    return null;
+  }
+  if (auth.status !== 'authenticated') {
+    toast.error('请先登录后再覆盖云端存档');
+    return null;
+  }
+
+  const engineState =
+    (await engineClient.requestSavePayload(1200)) ??
+    engineClient.getLastKnownEngineState();
+  if (!engineState) {
+    toast.error('获取仿真引擎状态超时，请稍后重试');
+    return null;
+  }
+
+  const graphState = useGraphStore.getState();
+  const payload = graphState.toSavePayload(engineState);
+  const envelope = createSaveEnvelope(payload, graphState.createdAt);
+  const summary = computeSaveSummary(
+    graphState.boards,
+    graphState.graphs,
+    useRuntimeStore.getState().global,
+  );
+
+  const slot = await overwriteSaveSlot(slotId, envelope, summary, name);
+  return slot;
+}
+
+export async function loadCloudSaveSlot(slotId: number): Promise<boolean> {
+  const auth = useAuthStore.getState();
+  if (auth.visitorMode.active) {
+    toast.warning('只读观摩模式不可读取存档，请先返回自己的母星');
+    return false;
+  }
+  if (auth.status !== 'authenticated') {
+    toast.error('请先登录后再读取云端存档');
+    return false;
+  }
+
+  const slot = await fetchSaveSlot(slotId);
+  const parsed = migrateAndValidateEnvelope(slot.envelope);
+  if (!parsed.ok) {
+    toast.error('存档解析失败', { description: parsed.error });
+    return false;
+  }
+
+  await rehydrateWorkspaceFromSave(parsed.envelope.payload, {
+    createdAt: parsed.envelope.createdAt,
+    updatedAt: Date.now(),
+  });
+
+  // Immediately sync active workspace to /api/saves/me so page refresh preserves loaded save
+  await syncSaveToCloudNow(true).catch(() => false);
+  return true;
+}
+
 export async function visitNeighborPlanet(username: string): Promise<boolean> {
   try {
     const res = await fetchNeighborSave(username);
+    const ownerLabel = res.owner.displayName?.trim() || res.owner.username;
     if (!res.save || !res.save.envelope) {
-      toast.info(`${username} 尚未上传星球存档快照`);
+      toast.info(`${ownerLabel} 尚未上传星球存档快照`);
       return false;
     }
 
@@ -2701,9 +2843,20 @@ export async function visitNeighborPlanet(username: string): Promise<boolean> {
 
     if (!ownBackup) return false;
 
+    const visitedHomeBoard =
+      parsed.envelope.payload.boards.find(
+        (b) => b.id === 'board-mediterranean' || b.planetSlot === 1,
+      ) ?? parsed.envelope.payload.boards[0];
+    const resolvedHomePlanetName =
+      res.owner.homePlanetName?.trim() ||
+      visitedHomeBoard?.name?.trim() ||
+      null;
+
     engineClient.withSuppressedGraphPatch(() => {
       auth.enterVisitorMode({
         ownerUsername: res.owner.username,
+        ownerDisplayName: ownerLabel,
+        ownerHomePlanetName: resolvedHomePlanetName,
         ownerCreatedAt: res.owner.createdAt,
         snapshotUpdatedAt: res.save!.updatedAt,
         ownBackup: ownBackup!,
@@ -2726,7 +2879,10 @@ export async function visitNeighborPlanet(username: string): Promise<boolean> {
       nowMs: parsed.envelope.payload.engineState?.savedAtMs ?? Date.now(),
     });
 
-    toast.info(`已进入只读观摩模式：${res.owner.username}`, {
+    const planetSuffix = resolvedHomePlanetName
+      ? ` · 母星「${resolvedHomePlanetName}」`
+      : '';
+    toast.info(`已进入只读观摩模式：${ownerLabel}${planetSuffix}`, {
       description: '本地 Worker 正在实时演算对方产线，所有编辑与存档写入已锁定。',
     });
     return true;

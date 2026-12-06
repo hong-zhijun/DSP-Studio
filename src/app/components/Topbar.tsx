@@ -20,6 +20,7 @@ import {
   Trophy,
   Undo2,
   User,
+  UserPen,
   Zap,
 } from 'lucide-react';
 import {
@@ -78,6 +79,7 @@ export interface TopbarProps {
   onOpenTelemetry: () => void;
   onOpenTechTree: () => void;
   onOpenNeighbors: () => void;
+  onOpenProfile: () => void;
 }
 
 const REGULAR_TECH_COUNT = TECH_TREE_LIST.filter((t) => !t.isInfinite).length;
@@ -92,6 +94,7 @@ export function Topbar({
   onOpenTelemetry,
   onOpenTechTree,
   onOpenNeighbors,
+  onOpenProfile,
 }: TopbarProps) {
   const confirm = useConfirm();
 
@@ -398,12 +401,36 @@ export function Topbar({
       : []),
   ];
 
+  const operatorDisplayName = user?.displayName?.trim() || user?.username || 'UNKNOWN';
+  const visitorDisplayName =
+    visitorMode.ownerDisplayName?.trim() || visitorMode.ownerUsername || '同事';
+  const visitorHomeSuffix = visitorMode.ownerHomePlanetName
+    ? ` · 母星「${visitorMode.ownerHomePlanetName}」`
+    : '';
+
   const operatorMenuItems: AppMenuEntry[] = [
     {
       type: 'label',
       id: 'op-lbl-1',
-      label: `OPERATOR // ${user?.username ?? 'UNKNOWN'}`,
+      label:
+        user && operatorDisplayName !== user.username
+          ? `OPERATOR // ${operatorDisplayName} (@${user.username})`
+          : `OPERATOR // ${operatorDisplayName}`,
     },
+    {
+      id: 'op-profile',
+      label: '编辑用户名与母星名',
+      icon: <UserPen className="h-3.5 w-3.5 text-teal" />,
+      onSelect: onOpenProfile,
+    },
+    {
+      id: 'op-storage',
+      label: '多存档管理',
+      icon: <Database className="h-3.5 w-3.5 text-sky" />,
+      shortcut: 'Ctrl+S',
+      onSelect: onOpenStorage,
+    },
+    { type: 'separator', id: 'op-sep-1' },
     {
       id: 'op-sync',
       label: '立即同步至云端',
@@ -812,9 +839,9 @@ export function Topbar({
 
           <IconButton
             size="xs"
-            tooltip="存档管理与导入导出"
+            tooltip="多存档管理与导入导出 (Ctrl+S)"
             onClick={onOpenStorage}
-            aria-label="打开存档管理"
+            aria-label="打开多存档管理"
           >
             <Database className="h-3.5 w-3.5" />
           </IconButton>
@@ -836,10 +863,15 @@ export function Topbar({
                   size="xs"
                   variant="default"
                   aria-label="当前操作员菜单"
-                  className="hidden max-w-[130px] gap-1 md:inline-flex"
+                  title={
+                    operatorDisplayName !== user.username
+                      ? `用户名：${operatorDisplayName}（账号：${user.username}）`
+                      : `用户名：${operatorDisplayName}`
+                  }
+                  className="inline-flex max-w-[140px] gap-1"
                 >
                   <User className="h-3 w-3 shrink-0 text-teal" />
-                  <span className="truncate">{user.username}</span>
+                  <span className="truncate">{operatorDisplayName}</span>
                 </AppButton>
               }
             />
@@ -866,7 +898,7 @@ export function Topbar({
           <div className="flex min-w-0 items-center gap-2 text-amber font-semibold">
             <Eye className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">
-              正在只读观摩 [{visitorMode.ownerUsername}] 的星球 · 本地 Worker 实时演算中（禁止修改与写库）
+              正在只读观摩 [{visitorDisplayName}] 的星球{visitorHomeSuffix} · 本地 Worker 实时演算中（禁止修改与写库）
             </span>
           </div>
           <AppButton

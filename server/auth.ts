@@ -12,12 +12,15 @@ export const SESSION_COOKIE_NAME = 'dsp_session';
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
 const USERNAME_PATTERN = /^[A-Za-z0-9_-]{3,24}$/;
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/;
+const MAX_DISPLAY_NAME_LENGTH = 24;
 const SCRYPT_KEY_LENGTH = 64;
 const SCRYPT_SALT_BYTES = 16;
 
 export interface PublicUser {
   id: number;
   username: string;
+  displayName: string;
   createdAt: number;
 }
 
@@ -46,12 +49,41 @@ export function normalizeUsername(raw: unknown): string {
 
 export function validateUsername(username: string): string | null {
   if (!username) {
-    return '请输入用户名。';
+    return '请输入登录账号。';
   }
   if (!USERNAME_PATTERN.test(username)) {
-    return '用户名需为 3~24 位字母、数字、下划线或短横线。';
+    return '登录账号需为 3~24 位字母、数字、下划线或短横线。';
   }
   return null;
+}
+
+export function normalizeDisplayName(raw: unknown): string {
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+export function validateDisplayName(
+  displayName: string,
+  options: { required?: boolean } = {},
+): string | null {
+  if (!displayName) {
+    return options.required ? '请输入用户名。' : null;
+  }
+  if (CONTROL_CHAR_PATTERN.test(displayName)) {
+    return '用户名不能包含控制字符。';
+  }
+  const length = Array.from(displayName).length;
+  if (length < 1 || length > MAX_DISPLAY_NAME_LENGTH) {
+    return `用户名长度需为 1~${MAX_DISPLAY_NAME_LENGTH} 个字符。`;
+  }
+  return null;
+}
+
+export function resolveDisplayName(
+  displayName: string | null | undefined,
+  username: string,
+): string {
+  const trimmed = typeof displayName === 'string' ? displayName.trim() : '';
+  return trimmed || username;
 }
 
 export function validatePassword(raw: unknown): string | null {
@@ -147,7 +179,7 @@ export function findUserBySessionToken(
   const tokenHash = hashSessionToken(token);
   const row = db
     .prepare(
-      `SELECT u.id, u.username, u.created_at, s.expires_at
+      `SELECT u.id, u.username, u.display_name, u.created_at, s.expires_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ?`,
@@ -156,6 +188,7 @@ export function findUserBySessionToken(
     | {
         id: number;
         username: string;
+        display_name: string | null;
         created_at: number;
         expires_at: number;
       }
@@ -173,6 +206,7 @@ export function findUserBySessionToken(
   return {
     id: row.id,
     username: row.username,
+    displayName: resolveDisplayName(row.display_name, row.username),
     createdAt: row.created_at,
   };
 }

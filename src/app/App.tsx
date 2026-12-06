@@ -14,6 +14,7 @@ import { CanvasStage } from './components/CanvasStage';
 import { LeftPaletteSidebar } from './components/LeftPaletteSidebar';
 import { NeighborsDrawer } from './components/NeighborsDrawer';
 import { PlanetSelectorDialog } from './components/PlanetSelectorDialog';
+import { ProfileDialog } from './components/ProfileDialog';
 import { RightTelemetrySidebar } from './components/RightTelemetrySidebar';
 import { StorageDialog } from './components/StorageDialog';
 import { TechTreeDialog } from './components/TechTreeDialog';
@@ -32,6 +33,7 @@ function WorkbenchShell() {
   const [telemetryOpen, setTelemetryOpen] = useState(false);
   const [techTreeOpen, setTechTreeOpen] = useState(false);
   const [neighborsOpen, setNeighborsOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
 
   // Global workbench shortcuts: T (toggle tech tree) & Ctrl/Cmd+S (open storage dialog)
   useEffect(() => {
@@ -86,6 +88,7 @@ function WorkbenchShell() {
         onOpenTelemetry={() => setTelemetryOpen(true)}
         onOpenTechTree={() => setTechTreeOpen(true)}
         onOpenNeighbors={() => setNeighborsOpen(true)}
+        onOpenProfile={() => setProfileOpen(true)}
       />
 
       <main className="flex min-h-0 flex-1 overflow-hidden">
@@ -105,6 +108,7 @@ function WorkbenchShell() {
       <TelemetryDrawer open={telemetryOpen} onOpenChange={setTelemetryOpen} />
       <TechTreeDialog open={techTreeOpen} onOpenChange={setTechTreeOpen} />
       <NeighborsDrawer open={neighborsOpen} onOpenChange={setNeighborsOpen} />
+      <ProfileDialog open={profileOpen} onOpenChange={setProfileOpen} />
     </div>
   );
 }

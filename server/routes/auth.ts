@@ -6,9 +6,13 @@ import {
   deleteSessionByToken,
   getRequestUser,
   hashPassword,
+  normalizeDisplayName,
   normalizeUsername,
+  requireAuth,
+  resolveDisplayName,
   SESSION_COOKIE_NAME,
   setSessionCookie,
+  validateDisplayName,
   validatePassword,
   validateUsername,
   verifyPassword,
@@ -19,6 +23,7 @@ import {
 interface AuthCredentialsBody {
   username?: unknown;
   password?: unknown;
+  displayName?: unknown;
 }
 
 async function readJsonBody(
@@ -50,6 +55,14 @@ export function createAuthRoutes(): Hono<AppEnv> {
       return c.json({ error: usernameError }, 400);
     }
 
+    const displayNameInput = normalizeDisplayName(body.displayName);
+    const displayNameError = validateDisplayName(displayNameInput, {
+      required: false,
+    });
+    if (displayNameError) {
+      return c.json({ error: displayNameError }, 400);
+    }
+
     const passwordError = validatePassword(body.password);
     if (passwordError) {
       return c.json({ error: passwordError }, 400);
@@ -62,7 +75,7 @@ export function createAuthRoutes(): Hono<AppEnv> {
       .get(username) as { id: number } | undefined;
 
     if (existing) {
-      return c.json({ error: '该用户名已被注册，请更换其他用户名。' }, 409);
+      return c.json({ error: '该账号已被注册，请更换其他账号。' }, 409);
     }
 
     const passwordHash = await hashPassword(password);
@@ -72,15 +85,15 @@ export function createAuthRoutes(): Hono<AppEnv> {
     try {
       const result = db
         .prepare(
-          `INSERT INTO users (username, password_hash, created_at)
-           VALUES (?, ?, ?)`,
+          `INSERT INTO users (username, display_name, password_hash, created_at)
+           VALUES (?, ?, ?, ?)`,
         )
-        .run(username, passwordHash, createdAt);
+        .run(username, displayNameInput, passwordHash, createdAt);
       userId = Number(result.lastInsertRowid);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (message.includes('UNIQUE')) {
-        return c.json({ error: '该用户名已被注册，请更换其他用户名。' }, 409);
+        return c.json({ error: '该账号已被注册，请更换其他账号。' }, 409);
       }
       throw err;
     }
@@ -91,6 +104,7 @@ export function createAuthRoutes(): Hono<AppEnv> {
     const user: PublicUser = {
       id: userId,
       username,
+      displayName: resolveDisplayName(displayNameInput, username),
       createdAt,
     };
 
@@ -113,7 +127,7 @@ export function createAuthRoutes(): Hono<AppEnv> {
     const db = c.get('db');
     const row = db
       .prepare(
-        `SELECT id, username, password_hash, created_at
+        `SELECT id, username, display_name, password_hash, created_at
          FROM users
          WHERE username = ?`,
       )
@@ -121,18 +135,19 @@ export function createAuthRoutes(): Hono<AppEnv> {
       | {
           id: number;
           username: string;
+          display_name: string | null;
           password_hash: string;
           created_at: number;
         }
       | undefined;
 
     if (!row) {
-      return c.json({ error: '用户名或密码错误，请检查后重试。' }, 401);
+      return c.json({ error: '账号或密码错误，请检查后重试。' }, 401);
     }
 
     const valid = await verifyPassword(password, row.password_hash);
     if (!valid) {
-      return c.json({ error: '用户名或密码错误，请检查后重试。' }, 401);
+      return c.json({ error: '账号或密码错误，请检查后重试。' }, 401);
     }
 
     const session = createSession(db, row.id);
@@ -141,6 +156,7 @@ export function createAuthRoutes(): Hono<AppEnv> {
     const user: PublicUser = {
       id: row.id,
       username: row.username,
+      displayName: resolveDisplayName(row.display_name, row.username),
       createdAt: row.created_at,
     };
 
@@ -163,6 +179,39 @@ export function createAuthRoutes(): Hono<AppEnv> {
       clearSessionCookie(c);
     }
     return c.json({ user }, 200);
+  });
+
+  router.patch('/profile', requireAuth, async (c) => {
+    const currentUser = c.get('user');
+    if (!currentUser) {
+      return c.json({ error: '未登录。' }, 401);
+    }
+
+    const body = await readJsonBody(c.req.raw);
+    if (!body) {
+      return c.json({ error: '请求体格式错误，需提供有效的 JSON 数据。' }, 400);
+    }
+
+    const displayName = normalizeDisplayName(body.displayName);
+    const displayNameError = validateDisplayName(displayName, {
+      required: true,
+    });
+    if (displayNameError) {
+      return c.json({ error: displayNameError }, 400);
+    }
+
+    c.get('db')
+      .prepare(`UPDATE users SET display_name = ? WHERE id = ?`)
+      .run(displayName, currentUser.id);
+
+    const updatedUser: PublicUser = {
+      id: currentUser.id,
+      username: currentUser.username,
+      displayName: resolveDisplayName(displayName, currentUser.username),
+      createdAt: currentUser.createdAt,
+    };
+
+    return c.json({ user: updatedUser }, 200);
   });
 
   return router;

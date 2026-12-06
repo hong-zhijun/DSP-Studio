@@ -601,4 +601,287 @@ describe('Auth, Saves & Neighbors API (in-memory SQLite)', () => {
       }
     }
   });
+
+  it('supports operator displayName on register/profile update and exposes displayName + homePlanetName in neighbors list and snapshot', async () => {
+    const aliceReg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'alice_dev',
+        displayName: '爱丽丝工程师',
+        password: 'password123',
+      }),
+    });
+    expect(aliceReg.status).toBe(201);
+    const aliceBody = (await aliceReg.json()) as {
+      user: { username: string; displayName: string };
+    };
+    expect(aliceBody.user.username).toBe('alice_dev');
+    expect(aliceBody.user.displayName).toBe('爱丽丝工程师');
+    const aliceCookie = extractSessionCookie(aliceReg);
+
+    // Update displayName via PATCH /api/auth/profile
+    const badProfile = await app.request('/api/auth/profile', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: aliceCookie },
+      body: JSON.stringify({ displayName: '   ' }),
+    });
+    expect(badProfile.status).toBe(400);
+
+    const okProfile = await app.request('/api/auth/profile', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: aliceCookie },
+      body: JSON.stringify({ displayName: '星际建筑师·Alice' }),
+    });
+    expect(okProfile.status).toBe(200);
+    const okProfileBody = (await okProfile.json()) as {
+      user: { username: string; displayName: string };
+    };
+    expect(okProfileBody.user.displayName).toBe('星际建筑师·Alice');
+
+    // Save Alice's workspace with a custom mother planet name
+    const putRes = await app.request('/api/saves/me', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: aliceCookie },
+      body: JSON.stringify({
+        schemaVersion: 2,
+        envelope: {
+          app: 'dsp-studio',
+          schemaVersion: 2,
+          createdAt: 1700000000000,
+          updatedAt: 1700000005000,
+          payload: {
+            boards: [
+              {
+                id: 'board-mediterranean',
+                code: '01',
+                name: '曙光母星',
+                planetSlot: 1,
+                createdAt: 1,
+              },
+            ],
+            activeBoardId: 'board-mediterranean',
+            graphs: { 'board-mediterranean': { nodes: [], edges: [] } },
+          },
+        },
+        summary: {
+          homePlanetName: '曙光母星',
+          powerGenMW: 88.5,
+          boardCount: 1,
+          nodeCount: 20,
+        },
+      }),
+    });
+    expect(putRes.status).toBe(200);
+
+    // Register Bob without displayName -> defaults displayName to username
+    const bobReg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'bob_eng', password: 'password123' }),
+    });
+    expect(bobReg.status).toBe(201);
+    const bobBody = (await bobReg.json()) as {
+      user: { username: string; displayName: string };
+    };
+    expect(bobBody.user.displayName).toBe('bob_eng');
+    const bobCookie = extractSessionCookie(bobReg);
+
+    // Bob lists neighbors -> sees Alice's displayName and custom homePlanetName
+    const listRes = await app.request('/api/neighbors', {
+      headers: { Cookie: bobCookie },
+    });
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as {
+      neighbors: Array<{
+        username: string;
+        displayName: string;
+        homePlanetName: string | null;
+      }>;
+    };
+    expect(listBody.neighbors).toHaveLength(1);
+    expect(listBody.neighbors[0]?.username).toBe('alice_dev');
+    expect(listBody.neighbors[0]?.displayName).toBe('星际建筑师·Alice');
+    expect(listBody.neighbors[0]?.homePlanetName).toBe('曙光母星');
+
+    // Bob fetches Alice's save -> owner includes displayName and homePlanetName
+    const visitRes = await app.request('/api/neighbors/alice_dev/save', {
+      headers: { Cookie: bobCookie },
+    });
+    expect(visitRes.status).toBe(200);
+    const visitBody = (await visitRes.json()) as {
+      owner: {
+        username: string;
+        displayName: string;
+        homePlanetName: string | null;
+      };
+    };
+    expect(visitBody.owner.displayName).toBe('星际建筑师·Alice');
+    expect(visitBody.owner.homePlanetName).toBe('曙光母星');
+  });
+
+  it('supports multiple cloud save slots per user with full CRUD and strict cross-user isolation', async () => {
+    const aliceReg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'slot_alice', password: 'password123' }),
+    });
+    const aliceCookie = extractSessionCookie(aliceReg);
+
+    const bobReg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'slot_bob', password: 'password123' }),
+    });
+    const bobCookie = extractSessionCookie(bobReg);
+
+    const makeEnvelope = (planetName: string) => ({
+      app: 'dsp-studio',
+      schemaVersion: 2,
+      createdAt: 1700000000000,
+      updatedAt: 1700000005000,
+      payload: {
+        boards: [
+          {
+            id: 'board-mediterranean',
+            code: '01',
+            name: planetName,
+            planetSlot: 1,
+            createdAt: 1,
+          },
+        ],
+        activeBoardId: 'board-mediterranean',
+        graphs: { 'board-mediterranean': { nodes: [], edges: [] } },
+      },
+    });
+
+    // Empty initially
+    const initialList = await app.request('/api/saves/slots', {
+      headers: { Cookie: aliceCookie },
+    });
+    expect(initialList.status).toBe(200);
+    expect(((await initialList.json()) as { slots: unknown[] }).slots).toEqual([]);
+
+    // Create two distinct save slots for Alice
+    const slot1Res = await app.request('/api/saves/slots', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: aliceCookie },
+      body: JSON.stringify({
+        name: '蓝糖开局存档',
+        schemaVersion: 2,
+        envelope: makeEnvelope('起点星'),
+        summary: { homePlanetName: '起点星', powerGenMW: 12.5, nodeCount: 18, boardCount: 1 },
+      }),
+    });
+    expect(slot1Res.status).toBe(201);
+    const slot1 = ((await slot1Res.json()) as { slot: { id: number; name: string } }).slot;
+    expect(slot1.name).toBe('蓝糖开局存档');
+
+    const slot2Res = await app.request('/api/saves/slots', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: aliceCookie },
+      body: JSON.stringify({
+        name: '戴森球终局存档',
+        schemaVersion: 2,
+        envelope: makeEnvelope('太阳城'),
+        summary: { homePlanetName: '太阳城', powerGenMW: 520, nodeCount: 160, boardCount: 4 },
+      }),
+    });
+    expect(slot2Res.status).toBe(201);
+    const slot2 = ((await slot2Res.json()) as { slot: { id: number; name: string } }).slot;
+
+    // List returns both slots for Alice, none for Bob
+    const aliceList = (await (
+      await app.request('/api/saves/slots', { headers: { Cookie: aliceCookie } })
+    ).json()) as { slots: Array<{ id: number; name: string }> };
+    expect(aliceList.slots).toHaveLength(2);
+
+    const bobList = (await (
+      await app.request('/api/saves/slots', { headers: { Cookie: bobCookie } })
+    ).json()) as { slots: unknown[] };
+    expect(bobList.slots).toHaveLength(0);
+
+    // Bob cannot read, overwrite, rename, or delete Alice's slots
+    expect(
+      (await app.request(`/api/saves/slots/${slot1.id}`, { headers: { Cookie: bobCookie } })).status,
+    ).toBe(404);
+    expect(
+      (
+        await app.request(`/api/saves/slots/${slot1.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Cookie: bobCookie },
+          body: JSON.stringify({ name: 'hacked' }),
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await app.request(`/api/saves/slots/${slot1.id}`, {
+          method: 'DELETE',
+          headers: { Cookie: bobCookie },
+        })
+      ).status,
+    ).toBe(404);
+
+    // Alice reads full slot1 envelope
+    const detailRes = await app.request(`/api/saves/slots/${slot1.id}`, {
+      headers: { Cookie: aliceCookie },
+    });
+    expect(detailRes.status).toBe(200);
+    const detailBody = (await detailRes.json()) as {
+      slot: {
+        id: number;
+        name: string;
+        envelope: { payload: { boards: Array<{ name: string }> } };
+      };
+    };
+    expect(detailBody.slot.envelope.payload.boards[0]?.name).toBe('起点星');
+
+    // Alice renames slot1
+    const renameRes = await app.request(`/api/saves/slots/${slot1.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: aliceCookie },
+      body: JSON.stringify({ name: '蓝红糖稳定版' }),
+    });
+    expect(renameRes.status).toBe(200);
+    expect(((await renameRes.json()) as { slot: { name: string } }).slot.name).toBe(
+      '蓝红糖稳定版',
+    );
+
+    // Alice overwrites slot1 with updated factory
+    const overwriteRes = await app.request(`/api/saves/slots/${slot1.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: aliceCookie },
+      body: JSON.stringify({
+        schemaVersion: 2,
+        envelope: makeEnvelope('新纪元母星'),
+        summary: { homePlanetName: '新纪元母星', powerGenMW: 99, nodeCount: 60, boardCount: 2 },
+      }),
+    });
+    expect(overwriteRes.status).toBe(200);
+    const afterOverwrite = (await (
+      await app.request(`/api/saves/slots/${slot1.id}`, { headers: { Cookie: aliceCookie } })
+    ).json()) as {
+      slot: {
+        name: string;
+        envelope: { payload: { boards: Array<{ name: string }> } };
+        summary: { powerGenMW: number };
+      };
+    };
+    expect(afterOverwrite.slot.name).toBe('蓝红糖稳定版');
+    expect(afterOverwrite.slot.envelope.payload.boards[0]?.name).toBe('新纪元母星');
+    expect(afterOverwrite.slot.summary.powerGenMW).toBe(99);
+
+    // Alice deletes slot2
+    const deleteRes = await app.request(`/api/saves/slots/${slot2.id}`, {
+      method: 'DELETE',
+      headers: { Cookie: aliceCookie },
+    });
+    expect(deleteRes.status).toBe(200);
+
+    const remainingList = (await (
+      await app.request('/api/saves/slots', { headers: { Cookie: aliceCookie } })
+    ).json()) as { slots: Array<{ id: number }> };
+    expect(remainingList.slots.map((s) => s.id)).toEqual([slot1.id]);
+  });
 });

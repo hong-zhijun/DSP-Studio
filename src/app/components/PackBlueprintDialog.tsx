@@ -385,11 +385,18 @@ export function PackBlueprintDialog({
     } else {
       setTab('pack');
     }
-    if (isVisitor && visitorMode.ownerUsername) {
-      setName(`${visitorMode.ownerUsername}·精选产线`);
+    if (isVisitor && (visitorMode.ownerDisplayName || visitorMode.ownerUsername)) {
+      setName(`${visitorMode.ownerDisplayName || visitorMode.ownerUsername}·精选产线`);
       setCode('CPY');
     }
-  }, [initialTab, isVisitor, open, selectedNodeIds.length, visitorMode.ownerUsername]);
+  }, [
+    initialTab,
+    isVisitor,
+    open,
+    selectedNodeIds.length,
+    visitorMode.ownerDisplayName,
+    visitorMode.ownerUsername,
+  ]);
 
   // Automatically merge blueprints copied during visitor mode back into own home planet library
   useEffect(() => {
@@ -637,7 +644,8 @@ export function PackBlueprintDialog({
               <Eye className="mt-0.5 h-4 w-4 shrink-0" />
               <div>
                 <div className="font-bold">
-                  只读观摩提取模式 · 正在查看 [{visitorMode.ownerUsername}] 的星球
+                  只读观摩提取模式 · 正在查看 [
+                  {visitorMode.ownerDisplayName || visitorMode.ownerUsername}] 的星球
                 </div>
                 <div className="mt-0.5 text-[11px] text-fg-secondary">
                   提取操作不会改动对方画布上的任何节点与连线；提取后的蓝图将安全保存至本地蓝图库，返回母星即可在左侧{' '}

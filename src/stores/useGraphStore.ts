@@ -45,6 +45,7 @@ import {
 } from '@/data/sorters';
 import {
   ICE_GIANT_BOARD_ID,
+  STARTER_BOARD_ID,
   createExpansionPlanetGraph,
   createStarterPlanetWorkspace,
   ensureUnlockedPlanetBoards,
@@ -241,7 +242,12 @@ export function computeSaveSummary(
     dysonSystems.length > 0
       ? dysonSystems.reduce((sum, s) => sum + (s?.cellSails ?? 0), 0)
       : (global.dysonCellSails ?? 0);
+  const homeBoard =
+    boards.find((b) => b.id === STARTER_BOARD_ID || b.planetSlot === 1) ??
+    boards[0];
+  const homePlanetName = homeBoard?.name?.trim() || undefined;
   return {
+    ...(homePlanetName ? { homePlanetName } : {}),
     powerGenMW: Number((totalPowerGenKw / 1000).toFixed(2)),
     powerReqMW: Number((totalPowerReqKw / 1000).toFixed(2)),
     solarSails: Math.floor(totalSolarSails),
@@ -422,6 +428,8 @@ export interface GraphState {
   setActiveBoard: (boardId: string) => void;
   addBoard: (name?: string) => CanvasBoard;
   removeBoard: (boardId: string) => void;
+  renameBoard: (boardId: string, name: string) => boolean;
+  renameHomePlanet: (name: string) => boolean;
   syncUnlockedPlanets: (unlockedTechIds: readonly TechId[]) => string[];
   mergeSavedBlueprints: (blueprints: readonly BlueprintModuleSpec[]) => number;
 
@@ -703,6 +711,32 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       selectedEdgeId: null,
       revision: state.revision + 1,
     });
+  },
+
+  renameBoard: (boardId, rawName) => {
+    const trimmed = rawName.trim();
+    if (!trimmed) return false;
+    const state = get();
+    const target = state.boards.find((b) => b.id === boardId);
+    if (!target) return false;
+    if (target.name === trimmed) return true;
+    set((s) => ({
+      boards: s.boards.map((b) =>
+        b.id === boardId ? { ...b, name: trimmed } : b,
+      ),
+      revision: s.revision + 1,
+    }));
+    return true;
+  },
+
+  renameHomePlanet: (rawName) => {
+    const state = get();
+    const homeBoard =
+      state.boards.find(
+        (b) => b.id === STARTER_BOARD_ID || b.planetSlot === 1,
+      ) ?? state.boards[0];
+    if (!homeBoard) return false;
+    return state.renameBoard(homeBoard.id, rawName);
   },
 
   syncUnlockedPlanets: (unlockedTechIds) => {

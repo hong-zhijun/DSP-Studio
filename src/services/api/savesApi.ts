@@ -9,8 +9,23 @@ export interface CloudSaveRecord {
   updatedAt: number;
 }
 
+export interface SaveSlotMeta {
+  id: number;
+  name: string;
+  schemaVersion: number;
+  summary: Partial<SaveSummary>;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SaveSlotDetail extends SaveSlotMeta {
+  envelope: unknown;
+}
+
 export interface NeighborListItem {
   username: string;
+  displayName: string;
+  homePlanetName: string | null;
   createdAt: number;
   hasSave: boolean;
   schemaVersion: number | null;
@@ -21,6 +36,8 @@ export interface NeighborListItem {
 export interface NeighborSaveResponse {
   owner: {
     username: string;
+    displayName: string;
+    homePlanetName: string | null;
     createdAt: number;
   };
   readOnly: true;
@@ -139,5 +156,86 @@ export async function fetchNeighborSave(
   return requestJson<NeighborSaveResponse>(
     `/api/neighbors/${encodeURIComponent(username)}/save`,
     { method: 'GET' },
+  );
+}
+
+export async function fetchSaveSlots(): Promise<{
+  slots: SaveSlotMeta[];
+  maxSlots: number;
+}> {
+  const data = await requestJson<{
+    slots: SaveSlotMeta[];
+    maxSlots: number;
+  }>('/api/saves/slots', { method: 'GET' });
+  return {
+    slots: data.slots ?? [],
+    maxSlots: data.maxSlots ?? 20,
+  };
+}
+
+export async function createSaveSlot(
+  name: string,
+  envelope: SaveEnvelope<WorkspaceSavePayload>,
+  summary: SaveSummary,
+): Promise<SaveSlotMeta> {
+  const data = await requestJson<{ slot: SaveSlotMeta }>('/api/saves/slots', {
+    method: 'POST',
+    body: JSON.stringify({
+      name,
+      schemaVersion: envelope.schemaVersion,
+      envelope,
+      summary,
+    }),
+  });
+  return data.slot;
+}
+
+export async function fetchSaveSlot(slotId: number): Promise<SaveSlotDetail> {
+  const data = await requestJson<{ slot: SaveSlotDetail }>(
+    `/api/saves/slots/${slotId}`,
+    { method: 'GET' },
+  );
+  return data.slot;
+}
+
+export async function overwriteSaveSlot(
+  slotId: number,
+  envelope: SaveEnvelope<WorkspaceSavePayload>,
+  summary: SaveSummary,
+  name?: string,
+): Promise<SaveSlotMeta> {
+  const data = await requestJson<{ slot: SaveSlotMeta }>(
+    `/api/saves/slots/${slotId}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        ...(name !== undefined ? { name } : {}),
+        schemaVersion: envelope.schemaVersion,
+        envelope,
+        summary,
+      }),
+    },
+  );
+  return data.slot;
+}
+
+export async function renameSaveSlot(
+  slotId: number,
+  name: string,
+): Promise<SaveSlotMeta> {
+  const data = await requestJson<{ slot: SaveSlotMeta }>(
+    `/api/saves/slots/${slotId}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+    },
+  );
+  return data.slot;
+}
+
+export async function deleteSaveSlot(slotId: number): Promise<void> {
+  await requestJson<{ ok: boolean; id: number }>(
+    `/api/saves/slots/${slotId}`,
+    { method: 'DELETE' },
   );
 }

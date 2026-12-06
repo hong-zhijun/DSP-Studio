@@ -4,6 +4,7 @@ import {
   loginWithPassword,
   logoutSession,
   registerWithPassword,
+  updateUserProfile,
   type AuthUser,
 } from '@/services/api/authApi';
 import {
@@ -18,6 +19,8 @@ export type CloudSyncStatus = 'idle' | 'syncing' | 'synced' | 'error';
 export interface VisitorModeState {
   active: boolean;
   ownerUsername: string | null;
+  ownerDisplayName?: string | null;
+  ownerHomePlanetName?: string | null;
   ownerCreatedAt: number | null;
   snapshotUpdatedAt: number | null;
   ownBackup: SaveEnvelope<WorkspaceSavePayload> | null;
@@ -33,11 +36,18 @@ export interface AuthState {
 
   checkSession: () => Promise<AuthUser | null>;
   login: (username: string, password: string) => Promise<AuthUser>;
-  register: (username: string, password: string) => Promise<AuthUser>;
+  register: (
+    username: string,
+    password: string,
+    displayName?: string,
+  ) => Promise<AuthUser>;
+  updateProfile: (payload: { displayName: string }) => Promise<AuthUser>;
   logout: () => Promise<void>;
 
   enterVisitorMode: (params: {
     ownerUsername: string;
+    ownerDisplayName?: string | null;
+    ownerHomePlanetName?: string | null;
     ownerCreatedAt: number;
     snapshotUpdatedAt: number | null;
     ownBackup: SaveEnvelope<WorkspaceSavePayload>;
@@ -49,6 +59,8 @@ export interface AuthState {
 const EMPTY_VISITOR: VisitorModeState = {
   active: false,
   ownerUsername: null,
+  ownerDisplayName: null,
+  ownerHomePlanetName: null,
   ownerCreatedAt: null,
   snapshotUpdatedAt: null,
   ownBackup: null,
@@ -114,10 +126,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
 
-  register: async (username, password) => {
+  register: async (username, password, displayName) => {
     set({ submitting: true });
     try {
-      const user = await registerWithPassword(username, password);
+      const user = await registerWithPassword(username, password, displayName);
       setActiveStorageUserId(user.id);
       set({
         user,
@@ -132,6 +144,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       set({ submitting: false });
       throw err;
     }
+  },
+
+  updateProfile: async (payload) => {
+    const updatedUser = await updateUserProfile(payload);
+    set({ user: updatedUser });
+    return updatedUser;
   },
 
   logout: async () => {
@@ -162,11 +180,20 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
 
-  enterVisitorMode: ({ ownerUsername, ownerCreatedAt, snapshotUpdatedAt, ownBackup }) => {
+  enterVisitorMode: ({
+    ownerUsername,
+    ownerDisplayName,
+    ownerHomePlanetName,
+    ownerCreatedAt,
+    snapshotUpdatedAt,
+    ownBackup,
+  }) => {
     set((state) => ({
       visitorMode: {
         active: true,
         ownerUsername,
+        ownerDisplayName: ownerDisplayName?.trim() || ownerUsername,
+        ownerHomePlanetName: ownerHomePlanetName?.trim() || null,
         ownerCreatedAt,
         snapshotUpdatedAt,
         // Preserve original backup if jumping directly from neighbor A to neighbor B

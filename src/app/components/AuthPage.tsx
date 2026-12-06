@@ -45,6 +45,7 @@ export function AuthPage() {
 
   const [mode, setMode] = useState<AuthMode>('login');
   const [username, setUsername] = useState('');
+  const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -61,14 +62,21 @@ export function AuthPage() {
 
     const trimmedUsername = username.trim();
     if (!trimmedUsername) {
-      toast.error('请输入用户名');
+      toast.error('请输入登录账号');
       return;
     }
 
     if (mode === 'register') {
       if (!USERNAME_PATTERN.test(trimmedUsername)) {
-        toast.error('用户名格式不合法', {
+        toast.error('登录账号格式不合法', {
           description: '需为 3~24 位字母、数字、下划线或短横线。',
+        });
+        return;
+      }
+      const trimmedDisplayName = displayName.trim();
+      if (trimmedDisplayName && Array.from(trimmedDisplayName).length > 24) {
+        toast.error('用户名长度超出限制', {
+          description: '用户名需为 1~24 个字符。',
         });
         return;
       }
@@ -86,9 +94,13 @@ export function AuthPage() {
       }
 
       try {
-        const user = await register(trimmedUsername, password);
+        const user = await register(
+          trimmedUsername,
+          password,
+          trimmedDisplayName || undefined,
+        );
         toast.success('注册成功，已自动登录', {
-          description: `欢迎接入工作台，操作员 [OP: ${user.username}]`,
+          description: `欢迎接入工作台，操作员 [${user.displayName || user.username}]`,
         });
       } catch (err) {
         toast.error('注册失败', {
@@ -106,7 +118,7 @@ export function AuthPage() {
     try {
       const user = await login(trimmedUsername, password);
       toast.success('身份验证通过', {
-        description: `已接入工程工作台 [OP: ${user.username}]`,
+        description: `已接入工程工作台 [${user.displayName || user.username}]`,
       });
     } catch (err) {
       toast.error('登录失败', {
@@ -332,11 +344,11 @@ export function AuthPage() {
                       htmlFor="dsp-register-username"
                       className="block text-[10.5px] font-semibold tracking-wider text-fg-secondary uppercase"
                     >
-                      01 // 设定账号 (3~24 位字母/数字/_/-)
+                      01 // 登录账号 (3~24 位字母/数字/_/-)
                     </label>
                     <AppInput
                       id="dsp-register-username"
-                      prefix="OP:"
+                      prefix="ID:"
                       value={username}
                       onChange={(e) => setUsername(e.target.value)}
                       placeholder="例如: icarus_01"
@@ -348,10 +360,28 @@ export function AuthPage() {
 
                   <div className="space-y-1">
                     <label
+                      htmlFor="dsp-register-display-name"
+                      className="block text-[10.5px] font-semibold tracking-wider text-fg-secondary uppercase"
+                    >
+                      02 // 用户名 / 显示昵称 (选填，支持中文)
+                    </label>
+                    <AppInput
+                      id="dsp-register-display-name"
+                      prefix="NAME:"
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      placeholder="例如: 星际建筑师（留空则默认同账号）"
+                      maxLength={32}
+                      disabled={submitting}
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label
                       htmlFor="dsp-register-password"
                       className="block text-[10.5px] font-semibold tracking-wider text-fg-secondary uppercase"
                     >
-                      02 // 设定密码 (至少 6 位字符)
+                      03 // 设定密码 (至少 6 位字符)
                     </label>
                     <AppInput
                       id="dsp-register-password"
@@ -371,7 +401,7 @@ export function AuthPage() {
                       htmlFor="dsp-register-confirm"
                       className="block text-[10.5px] font-semibold tracking-wider text-fg-secondary uppercase"
                     >
-                      03 // 确认密码 (CONFIRM)
+                      04 // 确认密码 (CONFIRM)
                     </label>
                     <AppInput
                       id="dsp-register-confirm"

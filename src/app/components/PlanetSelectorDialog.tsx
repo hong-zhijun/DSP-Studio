@@ -3,13 +3,17 @@ import {
   Check,
   FlaskConical,
   Lock,
+  Pencil,
   Sparkles,
   Sun,
   Trash2,
+  X,
 } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import {
   AppButton,
   AppDialog,
+  AppInput,
   AppTooltip,
   GameIcon,
   ModuleBox,
@@ -29,7 +33,10 @@ import {
 } from '@/data/techTree';
 import type { BoardAlertSummary } from '@/engine/protocol';
 import { cn } from '@/lib/cn';
-import { demolishBoardWithRefund } from '@/services/factoryActions';
+import {
+  demolishBoardWithRefund,
+  renameHomePlanetAndSync,
+} from '@/services/factoryActions';
 import { useAuthStore, useGraphStore, useRuntimeStore } from '@/stores';
 import type { PlanetKind, SemanticTone, StarSystemId } from '@/types';
 
@@ -190,6 +197,50 @@ export function PlanetSelectorDialog({
     unlockedSlots.has(p.slot),
   ).length;
 
+  const [editingHomeName, setEditingHomeName] = useState(false);
+  const [homeNameDraft, setHomeNameDraft] = useState('');
+  const [savingHomeName, setSavingHomeName] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setEditingHomeName(false);
+      setSavingHomeName(false);
+    }
+  }, [open]);
+
+  const handleStartEditHomeName = (currentName: string) => {
+    setHomeNameDraft(currentName);
+    setEditingHomeName(true);
+  };
+
+  const handleSaveHomeName = async () => {
+    if (savingHomeName) return;
+    const trimmed = homeNameDraft.trim();
+    if (!trimmed) {
+      toast.error('母星名称不能为空');
+      return;
+    }
+    if (Array.from(trimmed).length > 24) {
+      toast.error('母星名称长度不能超过 24 个字符');
+      return;
+    }
+    setSavingHomeName(true);
+    try {
+      const ok = await renameHomePlanetAndSync(trimmed);
+      if (ok) {
+        toast.success('母星命名已更新', {
+          description: `母星已更名为「${trimmed}」，已同步给星系邻居可见。`,
+        });
+        setEditingHomeName(false);
+      }
+    } finally {
+      setSavingHomeName(false);
+    }
+  };
+
+  const visitorOwnerLabel =
+    visitorMode.ownerDisplayName?.trim() || visitorMode.ownerUsername || '同事';
+
   const legacyCustomBoards = boards.filter(
     (b) =>
       !SOLAR_SYSTEM_PLANETS.some(
@@ -253,7 +304,7 @@ export function PlanetSelectorDialog({
       title="STAR MAP"
       subtitle={
         isVisitor
-          ? `观摩 [${visitorMode.ownerUsername ?? '同事'}] 的星系行星`
+          ? `观摩 [${visitorOwnerLabel}] 的星系行星`
           : '跨恒星系行星航线导航'
       }
       description={
@@ -402,6 +453,9 @@ export function PlanetSelectorDialog({
                 const matchedBoard = boards.find(
                   (b) => b.id === planet.id || b.planetSlot === planet.slot,
                 );
+                const planetDisplayName =
+                  matchedBoard?.name?.trim() || planet.name;
+                const isHomePlanet = planet.slot === 1;
                 const isUnlocked = unlockedSlots.has(planet.slot);
                 const isActive =
                   isUnlocked &&
@@ -438,11 +492,22 @@ export function PlanetSelectorDialog({
                         : 'border-l-strong';
 
                 return (
-                  <button
+                  <div
                     key={planet.id}
-                    type="button"
+                    role="button"
+                    tabIndex={isUnlocked ? 0 : -1}
                     aria-disabled={!isUnlocked}
-                    onClick={() => handleSelectSolarPlanet(planet)}
+                    onClick={() => {
+                      if (isHomePlanet && editingHomeName) return;
+                      handleSelectSolarPlanet(planet);
+                    }}
+                    onKeyDown={(e) => {
+                      if (isHomePlanet && editingHomeName) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleSelectSolarPlanet(planet);
+                      }
+                    }}
                     className={cn(
                       'group relative flex w-full items-start gap-3 rounded-[4px] border border-l-2 p-2.5 text-left transition-colors',
                       accentBorderLeft,
@@ -468,7 +533,7 @@ export function PlanetSelectorDialog({
                         kind="planet"
                         id={planet.iconId}
                         size={50}
-                        alt={planet.name}
+                        alt={planetDisplayName}
                         fallbackCode={planet.code}
                         fallbackTone={getPlanetFallbackTone(planet.iconId)}
                         className={cn(!isUnlocked && 'grayscale opacity-50')}
@@ -487,18 +552,36 @@ export function PlanetSelectorDialog({
                     {/* Planet Metadata */}
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-center justify-between gap-1.5">
-                        <span
-                          className={cn(
-                            'truncate text-[13px] font-bold',
-                            isActive
-                              ? 'text-teal'
-                              : isUnlocked
-                                ? 'text-fg-primary'
-                                : 'text-fg-secondary',
-                          )}
-                        >
-                          [{planet.code}] {planet.name}
-                        </span>
+                        <div className="flex min-w-0 items-center gap-1">
+                          <span
+                            className={cn(
+                              'truncate text-[13px] font-bold',
+                              isActive
+                                ? 'text-teal'
+                                : isUnlocked
+                                  ? 'text-fg-primary'
+                                  : 'text-fg-secondary',
+                            )}
+                          >
+                            [{planet.code}] {planetDisplayName}
+                          </span>
+                          {isHomePlanet && !editingHomeName ? (
+                            <AppTooltip side="top" content="给自己的母星自定义命名（其他操作员可见）">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleStartEditHomeName(planetDisplayName);
+                                }}
+                                aria-label="重命名母星"
+                                className="inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 rounded-[2px] border border-subtle bg-cell px-1 text-[10px] font-semibold text-fg-secondary transition-colors hover:border-teal hover:bg-hover hover:text-teal"
+                              >
+                                <Pencil className="h-2.5 w-2.5" />
+                                <span>命名</span>
+                              </button>
+                            </AppTooltip>
+                          ) : null}
+                        </div>
                         <div className="flex shrink-0 items-center gap-1">
                           {isUnlocked && alertInfo.hasAlert ? (
                             <AppTooltip
@@ -506,7 +589,7 @@ export function PlanetSelectorDialog({
                               content={
                                 <div className="space-y-0.5 text-[11px] tabular-nums">
                                   <div className="font-semibold text-fg-primary">
-                                    [{planet.code}] {planet.name} 异常告警
+                                    [{planet.code}] {planetDisplayName} 异常告警
                                   </div>
                                   {alertInfo.reasons.map((r) => (
                                     <div key={r} className="text-fg-secondary">
@@ -535,6 +618,50 @@ export function PlanetSelectorDialog({
                           )}
                         </div>
                       </div>
+
+                      {isHomePlanet && editingHomeName ? (
+                        <div
+                          className="flex items-center gap-1.5 pt-0.5"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <AppInput
+                            value={homeNameDraft}
+                            onChange={(e) => setHomeNameDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleSaveHomeName();
+                              } else if (e.key === 'Escape') {
+                                e.stopPropagation();
+                                setEditingHomeName(false);
+                              }
+                            }}
+                            placeholder="输入母星名称 (1~24字)"
+                            maxLength={32}
+                            autoFocus
+                            disabled={savingHomeName}
+                            containerClassName="h-7 flex-1 px-2"
+                            className="text-[12px]"
+                          />
+                          <AppButton
+                            size="xs"
+                            variant="primary"
+                            disabled={savingHomeName}
+                            onClick={() => void handleSaveHomeName()}
+                          >
+                            <Check className="h-3 w-3" />
+                            <span>{savingHomeName ? '...' : '保存'}</span>
+                          </AppButton>
+                          <AppButton
+                            size="xs"
+                            disabled={savingHomeName}
+                            onClick={() => setEditingHomeName(false)}
+                            aria-label="取消重命名"
+                          >
+                            <X className="h-3 w-3" />
+                          </AppButton>
+                        </div>
+                      ) : null}
 
                       <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] tabular-nums">
                         <StateTag tone={starMeta.tone}>
@@ -586,7 +713,7 @@ export function PlanetSelectorDialog({
                         </div>
                       )}
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>

@@ -1578,4 +1578,27 @@ describe('V5 Store Actions, Persistence Migration & Blueprint Sanitization', () 
     expect(demolishNodeWithRefund(tunEdgeUg.source)).toBe(true);
     expect(useRuntimeStore.getState().global.warehouse).toEqual(whBeforeClawBelt);
   });
+
+  it('renames the home planet board cleanly and includes homePlanetName in SaveSummary', () => {
+    const revBefore = useGraphStore.getState().revision;
+    expect(useGraphStore.getState().renameHomePlanet('  阿尔法新星  ')).toBe(true);
+
+    const state = useGraphStore.getState();
+    const homeBoard = state.boards.find((b) => b.id === STARTER_BOARD_ID);
+    expect(homeBoard?.name).toBe('阿尔法新星');
+    expect(state.revision).toBe(revBefore + 1);
+
+    const summary = computeSaveSummary(
+      state.boards,
+      state.graphs,
+      useRuntimeStore.getState().global,
+    );
+    expect(summary.homePlanetName).toBe('阿尔法新星');
+
+    // Empty name is rejected without mutating board name
+    expect(useGraphStore.getState().renameHomePlanet('   ')).toBe(false);
+    expect(
+      useGraphStore.getState().boards.find((b) => b.id === STARTER_BOARD_ID)?.name,
+    ).toBe('阿尔法新星');
+  });
 });
