@@ -2318,14 +2318,24 @@ export function ParticleFlowOverlay() {
             paletteDrag.kind === 'building'
               ? (paletteDrag.buildingId as BuildingId)
               : 'blueprint_module';
+          const previewBp =
+            paletteDrag.kind === 'blueprint'
+              ? graphState.savedBlueprints.find(
+                  (b) => b.templateId === paletteDrag.templateId,
+                )
+              : undefined;
           const previewData: FactoryNodeData = {
             buildingId: previewBuildingId,
             label: paletteDrag.label,
             enabled: true,
             stackCount: 1,
+            blueprint: previewBp,
           };
           const est = estimateNodeSize(previewData);
-          const snapped = snapPointToCanvasGrid({ x: flowX, y: flowY });
+          const snapped = snapPointToCanvasGrid({
+            x: flowX - est.width / 2,
+            y: flowY - est.height / 2,
+          });
           const placeOk = canPlaceSingleNodeAt(
             boardNodes,
             previewData,

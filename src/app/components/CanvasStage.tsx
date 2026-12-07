@@ -37,6 +37,7 @@ import {
   canPlaceTunnelPairAt,
   canvasRenderBridge,
   constrainSingleTunnelPortalDrag,
+  estimateNodeSize,
   getNodeSpatialIndex,
   snapPointToBeltLane,
   snapPointToCanvasGrid,
@@ -1460,7 +1461,7 @@ function CanvasStageInner() {
         return;
       }
 
-      const position = screenToFlowPosition({
+      const rawFlowPos = screenToFlowPosition({
         x: event.clientX,
         y: event.clientY,
       });
@@ -1475,7 +1476,16 @@ function CanvasStageInner() {
 
       const buildingId = rawBuildingId as BuildingId;
       if (buildingId && BUILDINGS_BY_ID[buildingId]) {
-        tryPlaceBuilding(buildingId, position);
+        const est = estimateNodeSize({
+          buildingId,
+          label: BUILDINGS_BY_ID[buildingId].name,
+          enabled: true,
+          stackCount: 1,
+        });
+        tryPlaceBuilding(buildingId, {
+          x: rawFlowPos.x - est.width / 2,
+          y: rawFlowPos.y - est.height / 2,
+        });
         return;
       }
 
@@ -1491,14 +1501,24 @@ function CanvasStageInner() {
           .getState()
           .savedBlueprints.find((b) => b.templateId === blueprintTplId);
         if (bp) {
-          tryPlaceBlueprint(bp, position);
+          const est = estimateNodeSize({
+            buildingId: 'blueprint_module',
+            label: bp.name,
+            enabled: true,
+            stackCount: 1,
+            blueprint: bp,
+          });
+          tryPlaceBlueprint(bp, {
+            x: rawFlowPos.x - est.width / 2,
+            y: rawFlowPos.y - est.height / 2,
+          });
         }
       }
     },
     [isVisitor, screenToFlowPosition],
   );
 
-  // Pointer-event drag fallback listener for browsers / SuperDrag extensions that intercept HTML5 dragstart
+  // Pure mouse/touch palette drag drop listener (bypasses Edge SuperDrag / HTML5 DoDragDrop)
   useEffect(() => {
     const onPointerPaletteDrop = (evt: Event) => {
       const detail = (evt as CustomEvent<PalettePointerDropDetail>).detail;
@@ -1517,12 +1537,21 @@ function CanvasStageInner() {
         toast.warning('只读观摩模式禁止部署设施');
         return;
       }
-      const position = screenToFlowPosition({
+      const rawFlowPos = screenToFlowPosition({
         x: detail.clientX,
         y: detail.clientY,
       });
       if (detail.kind === 'building' && BUILDINGS_BY_ID[detail.buildingId]) {
-        tryPlaceBuilding(detail.buildingId, position);
+        const est = estimateNodeSize({
+          buildingId: detail.buildingId,
+          label: BUILDINGS_BY_ID[detail.buildingId].name,
+          enabled: true,
+          stackCount: 1,
+        });
+        tryPlaceBuilding(detail.buildingId, {
+          x: rawFlowPos.x - est.width / 2,
+          y: rawFlowPos.y - est.height / 2,
+        });
         return;
       }
       if (detail.kind === 'blueprint') {
@@ -1530,7 +1559,17 @@ function CanvasStageInner() {
           .getState()
           .savedBlueprints.find((b) => b.templateId === detail.templateId);
         if (bp) {
-          tryPlaceBlueprint(bp, position);
+          const est = estimateNodeSize({
+            buildingId: 'blueprint_module',
+            label: bp.name,
+            enabled: true,
+            stackCount: 1,
+            blueprint: bp,
+          });
+          tryPlaceBlueprint(bp, {
+            x: rawFlowPos.x - est.width / 2,
+            y: rawFlowPos.y - est.height / 2,
+          });
         }
       }
     };

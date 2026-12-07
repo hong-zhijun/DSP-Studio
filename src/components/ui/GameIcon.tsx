@@ -82,7 +82,7 @@ export const GameIcon = memo(function GameIcon({
             knownFailedIconSrcs.add(src);
             setFailedSrc(src);
           }}
-          className="h-full w-full aspect-square object-contain shrink-0"
+          className="pointer-events-none h-full w-full aspect-square object-contain shrink-0"
         />
       )}
     </span>

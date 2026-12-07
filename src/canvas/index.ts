@@ -31,6 +31,7 @@ export {
   checkBeltPolylineHitsBuildings,
   computeConvertedTunnelPlacement,
   constrainSingleTunnelPortalDrag,
+  estimateNodeSize,
   findNearestFreeGroupOffset,
   findNearestFreeNodePosition,
   getFactoryPortLaneOffsetPx,

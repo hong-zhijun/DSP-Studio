@@ -38,6 +38,7 @@ export {
   type ConfirmDialogProps,
   type ConfirmOptions,
 } from './ConfirmDialog';
+export { DragCursorGhost, type DragCursorGhostProps } from './DragCursorGhost';
 export { GameIcon, type GameIconProps } from './GameIcon';
 export { IconButton, type IconButtonProps } from './IconButton';
 export { KvRow, type KvRowProps } from './KvRow';
