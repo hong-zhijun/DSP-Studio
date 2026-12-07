@@ -1098,7 +1098,7 @@ export function ParticleFlowOverlay() {
 
     let width = 0;
     let height = 0;
-    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let dpr = Math.min(window.devicePixelRatio || 1, 3);
 
     const resize = () => {
       const parent = canvas.parentElement;
@@ -1106,7 +1106,7 @@ export function ParticleFlowOverlay() {
       const rect = parent.getBoundingClientRect();
       width = Math.max(1, Math.floor(rect.width));
       height = Math.max(1, Math.floor(rect.height));
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      dpr = Math.min(window.devicePixelRatio || 1, 3);
       const pw = Math.floor(width * dpr);
       const ph = Math.floor(height * dpr);
       canvas.width = pw;
