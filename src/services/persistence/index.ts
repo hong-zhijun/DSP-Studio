@@ -15,13 +15,10 @@ export {
   createDebouncedSaver,
   downloadSaveEnvelopeJson,
   getActiveStorageKey,
-  isPersistenceFlushesSuppressed,
   loadWorkspaceFromIndexedDB,
   parseImportedSaveJson,
-  purgeAllLocalCaches,
   saveWorkspaceToIndexedDB,
   serializeSaveEnvelope,
   setActiveStorageUserId,
-  setPersistenceFlushesSuppressed,
   type DebouncedSaver,
 } from './storage';

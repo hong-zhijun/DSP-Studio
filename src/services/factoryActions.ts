@@ -94,9 +94,7 @@ import {
   createSaveEnvelope,
   downloadSaveEnvelopeJson,
   migrateAndValidateEnvelope,
-  purgeAllLocalCaches,
   saveWorkspaceToIndexedDB,
-  setPersistenceFlushesSuppressed,
   type WorkspaceSavePayload,
 } from '@/services/persistence';
 import {
@@ -4001,40 +3999,21 @@ export async function resetWorkspaceToStarterPlanet(): Promise<void> {
 }
 
 /**
- * Forcefully wipes every local cache layer (IndexedDB, localStorage, sessionStorage,
- * Cache Storage, Service Workers) without flushing stale in-memory state back to
- * local storage or cloud DB, then triggers a clean page reload.
- */
-export async function forceClearLocalCacheAndReload(): Promise<void> {
-  setPersistenceFlushesSuppressed(true);
-  graphClipboard = null;
-  engineClient.setLastKnownEngineState(null);
-  engineClient.dispose();
-
-  await purgeAllLocalCaches();
-
-  if (typeof window !== 'undefined' && window.location) {
-    window.location.reload();
-  }
-}
-
-/**
- * Complete factory & cache reset from scratch:
+ * Complete factory reset from scratch (triggered explicitly from top-right "重置一切"):
  * 1. Demolish all self-built buildings on the current canvas.
  * 2. Reset the entire workspace, tech tree, and engine to fresh [01] Mediterranean starter state.
- * 3. Sync the fresh starter state to cloud (if authenticated) so reload won't pull old cloud data.
- * 4. Purge every local browser cache layer and reload cleanly without unload write-back.
+ * 3. Sync the fresh starter state to cloud (if authenticated) without wiping browser caches or multi-save slots.
  */
 export async function resetEverythingFromScratch(): Promise<void> {
   const auth = useAuthStore.getState();
-  if (!auth.visitorMode.active) {
-    clearBoardWithRefund();
-    await resetWorkspaceToStarterPlanet();
-    if (auth.status === 'authenticated') {
-      await syncSaveToCloudNow(true).catch(() => false);
-    }
+  if (auth.visitorMode.active) return;
+  graphClipboard = null;
+  clearBoardWithRefund();
+  await resetWorkspaceToStarterPlanet();
+  if (auth.status === 'authenticated') {
+    await syncSaveToCloudNow(true).catch(() => false);
   }
-  await forceClearLocalCacheAndReload();
+  toast.info('已重置一切，恢复至初始地中海母星');
 }
 
 export async function saveWorkspaceLocallyNow(): Promise<boolean> {
