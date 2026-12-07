@@ -1557,25 +1557,45 @@ export function normalizeTerrainBoardGraph(
         )
       : graph.edges;
 
-  // Migrate legacy 2-port storage_mk1 edges (in-1 / out-1) to the 1-in/1-out spec:
-  // remap to in-0/out-0 if free, or drop redundant 2nd belt cleanly without ghost handles.
+  // Preserve all valid 3-in/3-out storage_mk1 handles (in-0..in-2, out-0..out-2),
+  // and only remap or drop out-of-range ghost handles from hypothetical older schemas.
   const storageNodeIds = new Set(
     filteredNodes
       .filter((n) => n.data.buildingId === 'storage_mk1')
       .map((n) => n.id),
   );
+  const validStorageMk1InHandles = ['in-0', 'in-1', 'in-2'] as const;
+  const validStorageMk1OutHandles = ['out-0', 'out-1', 'out-2'] as const;
+  const validStorageMk1InSet = new Set<string>(validStorageMk1InHandles);
+  const validStorageMk1OutSet = new Set<string>(validStorageMk1OutHandles);
   let storageEdgesMigrated = false;
   let normalizedEdges = podFilteredEdges;
 
   if (storageNodeIds.size > 0 && podFilteredEdges.length > 0) {
-    const occupiedIn0 = new Set<string>();
-    const occupiedOut0 = new Set<string>();
+    const occupiedInByNode = new Map<string, Set<string>>();
+    const occupiedOutByNode = new Map<string, Set<string>>();
     for (const e of podFilteredEdges) {
-      if (storageNodeIds.has(e.target) && (!e.targetHandle || e.targetHandle === 'in-0')) {
-        occupiedIn0.add(e.target);
+      if (storageNodeIds.has(e.target)) {
+        const h = e.targetHandle ?? 'in-0';
+        if (validStorageMk1InSet.has(h)) {
+          let set = occupiedInByNode.get(e.target);
+          if (!set) {
+            set = new Set();
+            occupiedInByNode.set(e.target, set);
+          }
+          set.add(h);
+        }
       }
-      if (storageNodeIds.has(e.source) && (!e.sourceHandle || e.sourceHandle === 'out-0')) {
-        occupiedOut0.add(e.source);
+      if (storageNodeIds.has(e.source)) {
+        const h = e.sourceHandle ?? 'out-0';
+        if (validStorageMk1OutSet.has(h)) {
+          let set = occupiedOutByNode.get(e.source);
+          if (!set) {
+            set = new Set();
+            occupiedOutByNode.set(e.source, set);
+          }
+          set.add(h);
+        }
       }
     }
 
@@ -1583,21 +1603,41 @@ export function normalizeTerrainBoardGraph(
     for (const e of podFilteredEdges) {
       let nextEdge = e;
 
-      if (storageNodeIds.has(e.target) && e.targetHandle && e.targetHandle !== 'in-0') {
+      if (
+        storageNodeIds.has(e.target) &&
+        e.targetHandle &&
+        !validStorageMk1InSet.has(e.targetHandle)
+      ) {
         storageEdgesMigrated = true;
-        if (!occupiedIn0.has(e.target)) {
-          occupiedIn0.add(e.target);
-          nextEdge = { ...nextEdge, targetHandle: 'in-0' };
+        let occupied = occupiedInByNode.get(e.target);
+        if (!occupied) {
+          occupied = new Set();
+          occupiedInByNode.set(e.target, occupied);
+        }
+        const freeHandle = validStorageMk1InHandles.find((h) => !occupied!.has(h));
+        if (freeHandle) {
+          occupied.add(freeHandle);
+          nextEdge = { ...nextEdge, targetHandle: freeHandle };
         } else {
           continue;
         }
       }
 
-      if (storageNodeIds.has(e.source) && e.sourceHandle && e.sourceHandle !== 'out-0') {
+      if (
+        storageNodeIds.has(e.source) &&
+        e.sourceHandle &&
+        !validStorageMk1OutSet.has(e.sourceHandle)
+      ) {
         storageEdgesMigrated = true;
-        if (!occupiedOut0.has(e.source)) {
-          occupiedOut0.add(e.source);
-          nextEdge = { ...nextEdge, sourceHandle: 'out-0' };
+        let occupied = occupiedOutByNode.get(e.source);
+        if (!occupied) {
+          occupied = new Set();
+          occupiedOutByNode.set(e.source, occupied);
+        }
+        const freeHandle = validStorageMk1OutHandles.find((h) => !occupied!.has(h));
+        if (freeHandle) {
+          occupied.add(freeHandle);
+          nextEdge = { ...nextEdge, sourceHandle: freeHandle };
         } else {
           continue;
         }

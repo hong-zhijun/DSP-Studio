@@ -829,7 +829,9 @@ export function Topbar({
                 ? '只读观摩期间已禁止云端写入'
                 : cloudSyncStatus === 'syncing'
                   ? '正在同步云端快照...'
-                  : '立即云端同步快照 (每30s自动保存)'
+                  : cloudSyncStatus === 'error'
+                    ? '云端同步失败（将自动重试，点击立即重试）'
+                    : '立即云端同步快照 (修改约2s自动同步 · 每30s定时备份)'
             }
             onClick={() => void syncSaveToCloudNow(false)}
             aria-label="立即云端同步"

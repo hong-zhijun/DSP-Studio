@@ -93,8 +93,11 @@ import {
   clearWorkspaceFromIndexedDB,
   createSaveEnvelope,
   downloadSaveEnvelopeJson,
+  getLocalDirtyGeneration,
+  markCloudSyncConfirmed,
   migrateAndValidateEnvelope,
   saveWorkspaceToIndexedDB,
+  withCloudSyncLock,
   type WorkspaceSavePayload,
 } from '@/services/persistence';
 import {
@@ -2637,47 +2640,66 @@ export async function syncSaveToCloudNow(silent = false): Promise<boolean> {
     return false;
   }
 
-  auth.setCloudSyncStatus('syncing');
-  try {
-    const engineState =
-      (await engineClient.requestSavePayload(1200)) ??
-      engineClient.getLastKnownEngineState();
-    if (!engineState) {
-      auth.setCloudSyncStatus('error');
+  return withCloudSyncLock(async () => {
+    const currentAuth = useAuthStore.getState();
+    if (
+      currentAuth.visitorMode.active ||
+      currentAuth.status !== 'authenticated'
+    ) {
+      return false;
+    }
+
+    const genBefore = getLocalDirtyGeneration();
+    currentAuth.setCloudSyncStatus('syncing');
+    try {
+      const engineState =
+        (await engineClient.requestSavePayload(1200)) ??
+        engineClient.getLastKnownEngineState();
+      if (!engineState) {
+        currentAuth.setCloudSyncStatus('error');
+        if (!silent) {
+          toast.error('获取仿真引擎状态超时，已中止云端同步以防存档残缺，请稍后重试');
+        }
+        return false;
+      }
+      const graphState = useGraphStore.getState();
+      const payload = graphState.toSavePayload(engineState);
+      const envelope = createSaveEnvelope(payload, graphState.createdAt);
+      const summary = computeSaveSummary(
+        graphState.boards,
+        graphState.graphs,
+        useRuntimeStore.getState().global,
+      );
+
+      await saveWorkspaceToIndexedDB(payload, graphState.createdAt, {
+        mode: 'dirty',
+      });
+      const saved = await uploadMySave(envelope, summary);
+      const hasNewerDirty = getLocalDirtyGeneration() !== genBefore;
+      await markCloudSyncConfirmed(
+        saved.updatedAt,
+        envelope.updatedAt,
+        hasNewerDirty,
+      );
+      graphState.markSaved(saved.updatedAt);
+      currentAuth.setCloudSyncStatus('synced', saved.updatedAt);
+
       if (!silent) {
-        toast.error('获取仿真引擎状态超时，已中止云端同步以防存档残缺，请稍后重试');
+        toast.success('云端快照已同步', {
+          description: `发电 ${summary.powerGenMW.toFixed(2)} MW · 太阳帆 ${summary.solarSails} · 科技 ${summary.techUnlocked}/${TECH_TREE_LIST.length}`,
+        });
+      }
+      return true;
+    } catch (err) {
+      currentAuth.setCloudSyncStatus('error');
+      if (!silent) {
+        toast.error('云端同步失败', {
+          description: err instanceof Error ? err.message : String(err),
+        });
       }
       return false;
     }
-    const graphState = useGraphStore.getState();
-    const payload = graphState.toSavePayload(engineState);
-    const envelope = createSaveEnvelope(payload, graphState.createdAt);
-    const summary = computeSaveSummary(
-      graphState.boards,
-      graphState.graphs,
-      useRuntimeStore.getState().global,
-    );
-
-    await saveWorkspaceToIndexedDB(payload, graphState.createdAt);
-    const saved = await uploadMySave(envelope, summary);
-    graphState.markSaved(saved.updatedAt);
-    auth.setCloudSyncStatus('synced', saved.updatedAt);
-
-    if (!silent) {
-      toast.success('云端快照已同步', {
-        description: `发电 ${summary.powerGenMW.toFixed(2)} MW · 太阳帆 ${summary.solarSails} · 科技 ${summary.techUnlocked}/${TECH_TREE_LIST.length}`,
-      });
-    }
-    return true;
-  } catch (err) {
-    auth.setCloudSyncStatus('error');
-    if (!silent) {
-      toast.error('云端同步失败', {
-        description: err instanceof Error ? err.message : String(err),
-      });
-    }
-    return false;
-  }
+  });
 }
 
 export async function renameHomePlanetAndSync(
@@ -3983,7 +4005,7 @@ export async function rehydrateWorkspaceFromSave(
 
 export async function resetWorkspaceToStarterPlanet(): Promise<void> {
   if (useAuthStore.getState().visitorMode.active) return;
-  await clearWorkspaceFromIndexedDB();
+  await clearWorkspaceFromIndexedDB({ preserveSyncMeta: true });
   engineClient.withSuppressedGraphPatch(() => {
     useGraphStore.getState().resetStarterPlanet();
   });

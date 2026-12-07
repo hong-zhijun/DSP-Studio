@@ -21,9 +21,12 @@ import {
 } from '../schema';
 import {
   getActiveStorageKey,
+  getActiveSyncMetaKey,
   parseImportedSaveJson,
   serializeSaveEnvelope,
   setActiveStorageUserId,
+  shouldPreferLocalOverCloud,
+  withCloudSyncLock,
 } from '../storage';
 
 function samplePayload(): WorkspaceSavePayload {
@@ -204,29 +207,47 @@ describe('Persistence SaveEnvelope & Migration Pipeline', () => {
     expect(exp.nodes.every((n) => n.id.startsWith('board-exp-2-'))).toBe(true);
   });
 
-  it('migrates legacy 2-port storage_mk1 edges cleanly to 1-in/1-out handles', () => {
-    const legacyStorageGraph = {
+  it('preserves all 3-in/3-out storage_mk1 edges and only cleans out-of-range ghost handles', () => {
+    const storageGraph = {
       nodes: [
         { id: 's1', type: 'factoryNode', position: { x: 0, y: 0 }, data: { buildingId: 'arc_smelter' as const, label: '熔炉1', enabled: true, stackCount: 1, recipeId: 'smelt_iron_ingot' as const } },
         { id: 's2', type: 'factoryNode', position: { x: 0, y: 180 }, data: { buildingId: 'arc_smelter' as const, label: '熔炉2', enabled: true, stackCount: 1, recipeId: 'smelt_iron_ingot' as const } },
+        { id: 's3', type: 'factoryNode', position: { x: 0, y: 360 }, data: { buildingId: 'arc_smelter' as const, label: '熔炉3', enabled: true, stackCount: 1, recipeId: 'smelt_iron_ingot' as const } },
         { id: 'strA', type: 'factoryNode', position: { x: 300, y: 0 }, data: { buildingId: 'storage_mk1' as const, label: '储物仓A', enabled: true, stackCount: 1 } },
         { id: 'strB', type: 'factoryNode', position: { x: 300, y: 200 }, data: { buildingId: 'storage_mk1' as const, label: '储物仓B', enabled: true, stackCount: 1 } },
-        { id: 'a1', type: 'factoryNode', position: { x: 600, y: 0 }, data: { buildingId: 'assembler_mk1' as const, label: '制造台', enabled: true, stackCount: 1, recipeId: 'craft_gear' as const } },
+        { id: 'a1', type: 'factoryNode', position: { x: 600, y: 0 }, data: { buildingId: 'assembler_mk1' as const, label: '制造台1', enabled: true, stackCount: 1, recipeId: 'craft_gear' as const } },
+        { id: 'a2', type: 'factoryNode', position: { x: 600, y: 180 }, data: { buildingId: 'assembler_mk1' as const, label: '制造台2', enabled: true, stackCount: 1, recipeId: 'craft_gear' as const } },
+        { id: 'a3', type: 'factoryNode', position: { x: 600, y: 360 }, data: { buildingId: 'assembler_mk1' as const, label: '制造台3', enabled: true, stackCount: 1, recipeId: 'craft_gear' as const } },
       ],
       edges: [
-        // strA has both in-0 and in-1 -> keeps in-0, drops redundant in-1
+        // strA uses all 3 valid input ports (in-0, in-1, in-2) and all 3 valid output ports (out-0, out-1, out-2)
         { id: 'e1', source: 's1', sourceHandle: 'out-0', target: 'strA', targetHandle: 'in-0', data: { beltTier: 1 as const } },
         { id: 'e2', source: 's2', sourceHandle: 'out-0', target: 'strA', targetHandle: 'in-1', data: { beltTier: 1 as const } },
-        // strB only has in-1 and out-1 -> remaps cleanly to in-0 and out-0
-        { id: 'e3', source: 's2', sourceHandle: 'out-0', target: 'strB', targetHandle: 'in-1', data: { beltTier: 1 as const } },
-        { id: 'e4', source: 'strB', sourceHandle: 'out-1', target: 'a1', targetHandle: 'in-0', data: { beltTier: 1 as const } },
+        { id: 'e3', source: 's3', sourceHandle: 'out-0', target: 'strA', targetHandle: 'in-2', data: { beltTier: 1 as const } },
+        { id: 'e4', source: 'strA', sourceHandle: 'out-0', target: 'a1', targetHandle: 'in-0', data: { beltTier: 1 as const } },
+        { id: 'e5', source: 'strA', sourceHandle: 'out-1', target: 'a2', targetHandle: 'in-0', data: { beltTier: 1 as const } },
+        { id: 'e6', source: 'strA', sourceHandle: 'out-2', target: 'a3', targetHandle: 'in-0', data: { beltTier: 1 as const } },
+        // Out-of-range ghost handle on strA (all 3 occupied) -> dropped; on strB (in-0 free) -> remapped to in-0
+        { id: 'e7', source: 's1', sourceHandle: 'out-0', target: 'strA', targetHandle: 'in-5', data: { beltTier: 1 as const } },
+        { id: 'e8', source: 's2', sourceHandle: 'out-0', target: 'strB', targetHandle: 'in-4', data: { beltTier: 1 as const } },
       ],
     };
 
-    const migrated = normalizeTerrainBoardGraph(legacyStorageGraph);
-    expect(migrated.edges.map((e) => e.id)).toEqual(['e1', 'e3', 'e4']);
-    expect(migrated.edges.find((e) => e.id === 'e3')?.targetHandle).toBe('in-0');
-    expect(migrated.edges.find((e) => e.id === 'e4')?.sourceHandle).toBe('out-0');
+    const migrated = normalizeTerrainBoardGraph(storageGraph);
+    expect(migrated.edges.map((e) => e.id)).toEqual([
+      'e1',
+      'e2',
+      'e3',
+      'e4',
+      'e5',
+      'e6',
+      'e8',
+    ]);
+    expect(migrated.edges.find((e) => e.id === 'e2')?.targetHandle).toBe('in-1');
+    expect(migrated.edges.find((e) => e.id === 'e3')?.targetHandle).toBe('in-2');
+    expect(migrated.edges.find((e) => e.id === 'e5')?.sourceHandle).toBe('out-1');
+    expect(migrated.edges.find((e) => e.id === 'e6')?.sourceHandle).toBe('out-2');
+    expect(migrated.edges.find((e) => e.id === 'e8')?.targetHandle).toBe('in-0');
     // Legacy belt edges receive automatic paidCost backfill so demolish refunds fairly
     const e1 = migrated.edges.find((e) => e.id === 'e1');
     expect(e1?.data?.billedSegments).toBeGreaterThanOrEqual(1);
@@ -397,18 +418,134 @@ describe('Persistence SaveEnvelope & Migration Pipeline', () => {
     expect(missingAllGraphs.ok).toBe(false);
   });
 
-  it('isolates IndexedDB storage keys by active user id', () => {
+  it('isolates IndexedDB storage keys and sync metadata keys by active user id', () => {
     setActiveStorageUserId(null);
     expect(getActiveStorageKey()).toBe('dsp-studio:workspace:v3');
+    expect(getActiveSyncMetaKey()).toBe('dsp-studio:workspace:v3:sync-meta');
 
     setActiveStorageUserId(42);
     expect(getActiveStorageKey()).toBe('dsp-studio:workspace:v3:u:42');
+    expect(getActiveSyncMetaKey()).toBe('dsp-studio:workspace:v3:sync-meta:u:42');
 
     setActiveStorageUserId('alice');
     expect(getActiveStorageKey()).toBe('dsp-studio:workspace:v3:u:alice');
+    expect(getActiveSyncMetaKey()).toBe('dsp-studio:workspace:v3:sync-meta:u:alice');
 
     setActiveStorageUserId(null);
     expect(getActiveStorageKey()).toBe('dsp-studio:workspace:v3');
+    expect(getActiveSyncMetaKey()).toBe('dsp-studio:workspace:v3:sync-meta');
+  });
+
+  it('prefers local IndexedDB over cloud only when unsynced local edits sit on top of the exact fetched cloud version', () => {
+    const localEnv = {
+      ...createSaveEnvelope(samplePayload(), 1000),
+      updatedAt: 5000,
+    };
+
+    // Unsynced local edits built on top of cloud T=2000 -> recover local!
+    expect(
+      shouldPreferLocalOverCloud({
+        localEnvelope: localEnv,
+        localMeta: {
+          baseCloudUpdatedAt: 2000,
+          lastSyncedEnvelopeUpdatedAt: 4000,
+          pendingCloudSync: true,
+        },
+        cloudUpdatedAt: 2000,
+      }),
+    ).toBe(true);
+
+    // Already clean / synced -> prefer cloud
+    expect(
+      shouldPreferLocalOverCloud({
+        localEnvelope: localEnv,
+        localMeta: {
+          baseCloudUpdatedAt: 2000,
+          lastSyncedEnvelopeUpdatedAt: 5000,
+          pendingCloudSync: false,
+        },
+        cloudUpdatedAt: 2000,
+      }),
+    ).toBe(false);
+
+    // Cloud moved ahead (e.g. another device or keepalive landed) -> prefer cloud
+    expect(
+      shouldPreferLocalOverCloud({
+        localEnvelope: localEnv,
+        localMeta: {
+          baseCloudUpdatedAt: 2000,
+          lastSyncedEnvelopeUpdatedAt: 4000,
+          pendingCloudSync: true,
+        },
+        cloudUpdatedAt: 2500,
+      }),
+    ).toBe(false);
+
+    // Server rolled back to older backup -> prefer cloud
+    expect(
+      shouldPreferLocalOverCloud({
+        localEnvelope: localEnv,
+        localMeta: {
+          baseCloudUpdatedAt: 2000,
+          lastSyncedEnvelopeUpdatedAt: 4000,
+          pendingCloudSync: true,
+        },
+        cloudUpdatedAt: 1500,
+      }),
+    ).toBe(false);
+
+    // No known cloud baseline -> never overwrite cloud
+    expect(
+      shouldPreferLocalOverCloud({
+        localEnvelope: localEnv,
+        localMeta: {
+          baseCloudUpdatedAt: null,
+          lastSyncedEnvelopeUpdatedAt: null,
+          pendingCloudSync: true,
+        },
+        cloudUpdatedAt: 2000,
+      }),
+    ).toBe(false);
+
+    // Stale/corrupted local timestamp older than last confirmed sync -> prefer cloud
+    expect(
+      shouldPreferLocalOverCloud({
+        localEnvelope: { ...localEnv, updatedAt: 3500 },
+        localMeta: {
+          baseCloudUpdatedAt: 2000,
+          lastSyncedEnvelopeUpdatedAt: 4000,
+          pendingCloudSync: true,
+        },
+        cloudUpdatedAt: 2000,
+      }),
+    ).toBe(false);
+  });
+
+  it('serializes overlapping cloud sync tasks strictly in order via withCloudSyncLock', async () => {
+    const events: string[] = [];
+
+    const first = withCloudSyncLock(async () => {
+      events.push('start-1');
+      await new Promise((r) => setTimeout(r, 25));
+      events.push('end-1');
+      return 1;
+    });
+
+    const failing = withCloudSyncLock(async () => {
+      events.push('start-2');
+      throw new Error('transient-502');
+    });
+
+    const third = withCloudSyncLock(async () => {
+      events.push('start-3');
+      events.push('end-3');
+      return 3;
+    });
+
+    await expect(first).resolves.toBe(1);
+    await expect(failing).rejects.toThrow('transient-502');
+    await expect(third).resolves.toBe(3);
+    expect(events).toEqual(['start-1', 'end-1', 'start-2', 'start-3', 'end-3']);
   });
 });
 

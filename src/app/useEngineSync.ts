@@ -10,12 +10,18 @@ import {
 } from '@/services/api/savesApi';
 import { engineClient } from '@/services/engineClient';
 import {
+  bumpLocalDirtyGeneration,
   createDebouncedSaver,
   createSaveEnvelope,
+  getLocalDirtyGeneration,
   loadWorkspaceFromIndexedDB,
+  loadWorkspaceWithMetaFromIndexedDB,
+  markCloudSyncConfirmed,
   migrateAndValidateEnvelope,
   saveWorkspaceToIndexedDB,
   setActiveStorageUserId,
+  shouldPreferLocalOverCloud,
+  withCloudSyncLock,
 } from '@/services/persistence';
 import {
   computeSaveSummary,
@@ -25,6 +31,9 @@ import {
   useRuntimeStore,
 } from '@/stores';
 
+const LOCAL_AUTOSAVE_DEBOUNCE_MS = 300;
+const CLOUD_EDIT_DEBOUNCE_MS = 2_000;
+const CLOUD_ERROR_RETRY_MS = 5_000;
 const CLOUD_SYNC_INTERVAL_MS = 30_000;
 const RUNNING_AUTOSAVE_INTERVAL_MS = 18_000;
 const SNAPSHOT_CACHE_INTERVAL_MS = 5_000;
@@ -32,7 +41,7 @@ const SNAPSHOT_CACHE_INTERVAL_MS = 5_000;
 /**
  * Coordinates lifecycle between Web Worker simulation engine,
  * Zustand stores (graph / runtime / preferences / auth),
- * debounced IndexedDB cache, and 30s throttled cloud snapshot sync.
+ * debounced IndexedDB cache, fast edit-triggered cloud sync, and 30s periodic backup.
  */
 export function useEngineSync(): void {
   const activeUserId = useAuthStore((s) => s.user?.id ?? null);
@@ -56,7 +65,9 @@ export function useEngineSync(): void {
 
     setActiveStorageUserId(activeUserId);
     engineClient.start();
-    const debouncedSaver = createDebouncedSaver(900);
+    const debouncedLocalSaver = createDebouncedSaver(LOCAL_AUTOSAVE_DEBOUNCE_MS);
+    const debouncedCloudSaver = createDebouncedSaver(CLOUD_EDIT_DEBOUNCE_MS);
+    const cloudErrorRetrySaver = createDebouncedSaver(CLOUD_ERROR_RETRY_MS);
 
     const getFreshOrCachedEngineState = async (
       timeoutMs: number,
@@ -85,7 +96,7 @@ export function useEngineSync(): void {
     };
 
     const scheduleLocalSnapshotSave = () => {
-      debouncedSaver.schedule(async () => {
+      debouncedLocalSaver.schedule(async () => {
         if (disposed || useAuthStore.getState().visitorMode.active) {
           return;
         }
@@ -105,6 +116,7 @@ export function useEngineSync(): void {
           const envelope = await saveWorkspaceToIndexedDB(
             payload,
             currentGraph.createdAt,
+            { mode: 'dirty' },
           );
           if (!disposed) {
             currentGraph.markSaved(envelope.updatedAt);
@@ -113,6 +125,44 @@ export function useEngineSync(): void {
           // Silent fallback
         }
       });
+    };
+
+    const scheduleCloudEditSync = () => {
+      if (
+        disposed ||
+        !hydratedRef.current ||
+        cloudOverwriteProtectedRef.current
+      ) {
+        return;
+      }
+      const auth = useAuthStore.getState();
+      if (auth.visitorMode.active || auth.status !== 'authenticated') {
+        return;
+      }
+      debouncedCloudSaver.schedule(() => {
+        if (
+          disposed ||
+          !hydratedRef.current ||
+          !dirtyForCloudRef.current ||
+          cloudOverwriteProtectedRef.current
+        ) {
+          return;
+        }
+        void flushToCloudAsync(1200);
+      });
+    };
+
+    const markWorkspaceDirtyAndSchedule = (options?: {
+      triggerFastCloudSync?: boolean;
+    }) => {
+      bumpLocalDirtyGeneration();
+      if (!cloudOverwriteProtectedRef.current) {
+        dirtyForCloudRef.current = true;
+      }
+      scheduleLocalSnapshotSave();
+      if (options?.triggerFastCloudSync !== false) {
+        scheduleCloudEditSync();
+      }
     };
 
     const syncUnlockedPlanetsForTechs = (unlockedTechIds: readonly TechId[]) => {
@@ -124,9 +174,7 @@ export function useEngineSync(): void {
         .getState()
         .syncUnlockedPlanets(unlockedTechIds);
       if (addedBoardIds.length > 0) {
-        if (!cloudOverwriteProtectedRef.current) {
-          dirtyForCloudRef.current = true;
-        }
+        markWorkspaceDirtyAndSchedule({ triggerFastCloudSync: true });
         const labels = addedBoardIds
           .map((id) => {
             const tpl = getSolarSystemPlanetById(id);
@@ -197,10 +245,9 @@ export function useEngineSync(): void {
               lastObservedInfiniteLevelSumRef.current = infiniteLevelSum;
 
               if (hydratedRef.current) {
-                if (!cloudOverwriteProtectedRef.current) {
-                  dirtyForCloudRef.current = true;
-                }
-                scheduleLocalSnapshotSave();
+                markWorkspaceDirtyAndSchedule({
+                  triggerFastCloudSync: techCountChanged || queueChanged,
+                });
               }
             }
           }
@@ -208,9 +255,6 @@ export function useEngineSync(): void {
         }
         case 'TECH_UNLOCKED':
           if (!useAuthStore.getState().visitorMode.active) {
-            if (!cloudOverwriteProtectedRef.current) {
-              dirtyForCloudRef.current = true;
-            }
             const currentUnlocked =
               useRuntimeStore.getState().global.unlockedTechIds;
             const unlockedTechDef = TECH_BY_ID[event.notice.techId];
@@ -221,7 +265,7 @@ export function useEngineSync(): void {
               lastSyncedTechKeyRef.current = merged.join(',');
               syncUnlockedPlanetsForTechs(merged);
             }
-            scheduleLocalSnapshotSave();
+            markWorkspaceDirtyAndSchedule({ triggerFastCloudSync: true });
             if (unlockedTechDef?.isInfinite) {
               const lv = event.notice.infiniteLevel ?? 1;
               toast.success(`∞ 无限科技升级：${event.notice.techName} Lv.${lv}`, {
@@ -262,10 +306,7 @@ export function useEngineSync(): void {
       ) {
         return;
       }
-      if (!cloudOverwriteProtectedRef.current) {
-        dirtyForCloudRef.current = true;
-      }
-      scheduleLocalSnapshotSave();
+      markWorkspaceDirtyAndSchedule({ triggerFastCloudSync: true });
     });
 
     const hydrateIntoEngine = async (
@@ -295,10 +336,11 @@ export function useEngineSync(): void {
       return baseline;
     };
 
-    // Hydrate workspace: Cloud (/api/saves/me, with 1 transient retry) -> Local IndexedDB -> Fresh Starter Planet
+    // Hydrate workspace: Cloud (/api/saves/me, with 1 transient retry) vs confirmed-newer local IndexedDB -> Fresh Starter Planet
     void (async () => {
       const speed = 1;
       let loadedFromCloud = false;
+      let recoveredUnsyncedLocal = false;
       let cloudReachable = false;
       let cloudInvalidProtected = false;
 
@@ -313,6 +355,11 @@ export function useEngineSync(): void {
         }
       };
 
+      const localPromise = loadWorkspaceWithMetaFromIndexedDB().catch(() => ({
+        parsed: null,
+        syncMeta: null,
+      }));
+
       try {
         const cloudRecord = await fetchCloudWithRetry();
         if (disposed) return;
@@ -321,27 +368,61 @@ export function useEngineSync(): void {
         if (cloudRecord && cloudRecord.envelope) {
           const parsed = migrateAndValidateEnvelope(cloudRecord.envelope);
           if (parsed.ok) {
-            const baseline = await hydrateIntoEngine(
-              parsed.envelope.payload,
-              {
-                createdAt: parsed.envelope.createdAt,
-                updatedAt: cloudRecord.updatedAt,
-              },
-              speed,
-            );
+            const localBundle = await localPromise;
             if (disposed) return;
-            useAuthStore
-              .getState()
-              .setCloudSyncStatus('synced', cloudRecord.updatedAt);
-            loadedFromCloud = true;
-            if (baseline) {
-              const payloadToCache = useGraphStore
+
+            const preferLocal =
+              localBundle.parsed !== null &&
+              localBundle.parsed.ok &&
+              shouldPreferLocalOverCloud({
+                localEnvelope: localBundle.parsed.envelope,
+                localMeta: localBundle.syncMeta,
+                cloudUpdatedAt: cloudRecord.updatedAt,
+              });
+
+            if (preferLocal && localBundle.parsed && localBundle.parsed.ok) {
+              await hydrateIntoEngine(
+                localBundle.parsed.envelope.payload,
+                {
+                  createdAt: localBundle.parsed.envelope.createdAt,
+                  updatedAt: localBundle.parsed.envelope.updatedAt,
+                },
+                speed,
+              );
+              if (disposed) return;
+              loadedFromCloud = true;
+              recoveredUnsyncedLocal = true;
+              dirtyForCloudRef.current = true;
+              bumpLocalDirtyGeneration();
+              useAuthStore.getState().setCloudSyncStatus('syncing');
+              toast.info('已恢复本地未同步的最新改动，正在补传云端');
+            } else {
+              const baseline = await hydrateIntoEngine(
+                parsed.envelope.payload,
+                {
+                  createdAt: parsed.envelope.createdAt,
+                  updatedAt: cloudRecord.updatedAt,
+                },
+                speed,
+              );
+              if (disposed) return;
+              useAuthStore
                 .getState()
-                .toSavePayload(baseline);
-              await saveWorkspaceToIndexedDB(
-                payloadToCache,
-                parsed.envelope.createdAt,
-              ).catch(() => undefined);
+                .setCloudSyncStatus('synced', cloudRecord.updatedAt);
+              loadedFromCloud = true;
+              if (baseline) {
+                const payloadToCache = useGraphStore
+                  .getState()
+                  .toSavePayload(baseline);
+                await saveWorkspaceToIndexedDB(
+                  payloadToCache,
+                  parsed.envelope.createdAt,
+                  {
+                    mode: 'synced',
+                    cloudUpdatedAt: cloudRecord.updatedAt,
+                  },
+                ).catch(() => undefined);
+              }
             }
           } else {
             // Cloud save exists but failed migration/validation -> NEVER clear local or overwrite cloud!
@@ -392,7 +473,8 @@ export function useEngineSync(): void {
 
       if (!loadedFromCloud && !cloudInvalidProtected) {
         try {
-          const stored = await loadWorkspaceFromIndexedDB().catch(() => null);
+          const localBundle = await localPromise;
+          const stored = localBundle.parsed;
           if (disposed) return;
           if (stored && stored.ok) {
             await hydrateIntoEngine(
@@ -428,9 +510,9 @@ export function useEngineSync(): void {
             const payload = graphState.toSavePayload(engineState);
             const envelope = createSaveEnvelope(payload, graphState.createdAt);
             if (cloudReachable || (stored && stored.ok)) {
-              await saveWorkspaceToIndexedDB(payload, graphState.createdAt).catch(
-                () => undefined,
-              );
+              await saveWorkspaceToIndexedDB(payload, graphState.createdAt, {
+                mode: 'dirty',
+              }).catch(() => undefined);
             }
             if (disposed) return;
             if (cloudReachable && !cloudOverwriteProtectedRef.current) {
@@ -439,9 +521,16 @@ export function useEngineSync(): void {
                 graphState.graphs,
                 useRuntimeStore.getState().global,
               );
-              await uploadMySave(envelope, summary)
-                .then((saved) => {
+              const genBefore = getLocalDirtyGeneration();
+              await withCloudSyncLock(() => uploadMySave(envelope, summary))
+                .then(async (saved) => {
                   if (disposed) return;
+                  const hasNewerDirty = getLocalDirtyGeneration() !== genBefore;
+                  await markCloudSyncConfirmed(
+                    saved.updatedAt,
+                    envelope.updatedAt,
+                    hasNewerDirty,
+                  );
                   useAuthStore
                     .getState()
                     .setCloudSyncStatus('synced', saved.updatedAt);
@@ -470,10 +559,13 @@ export function useEngineSync(): void {
 
       if (!disposed) {
         hydratedRef.current = true;
+        if (recoveredUnsyncedLocal) {
+          void flushToCloudAsync(1200);
+        }
       }
     })();
 
-    // Subscribe to graph topology revisions -> patch Worker & schedule debounced IndexedDB save
+    // Subscribe to graph topology revisions -> patch Worker & schedule debounced local + cloud save
     const unsubscribeGraph = useGraphStore.subscribe((state, prev) => {
       if (
         disposed ||
@@ -504,10 +596,7 @@ export function useEngineSync(): void {
         }
 
         if (revChanged && !isVisitor) {
-          if (!cloudOverwriteProtectedRef.current) {
-            dirtyForCloudRef.current = true;
-          }
-          scheduleLocalSnapshotSave();
+          markWorkspaceDirtyAndSchedule({ triggerFastCloudSync: true });
         }
       }
     });
@@ -523,7 +612,7 @@ export function useEngineSync(): void {
       }
     });
 
-    const flushToCloudAsync = async (timeoutMs = 1200): Promise<void> => {
+    async function flushToCloudAsync(timeoutMs = 1200): Promise<void> {
       if (
         disposed ||
         !hydratedRef.current ||
@@ -534,40 +623,81 @@ export function useEngineSync(): void {
       const auth = useAuthStore.getState();
       if (auth.visitorMode.active || auth.status !== 'authenticated') return;
 
-      dirtyForCloudRef.current = false;
-      auth.setCloudSyncStatus('syncing');
-
-      try {
-        const engineState = await getFreshOrCachedEngineState(timeoutMs);
-        if (disposed || useAuthStore.getState().visitorMode.active) return;
-        if (!engineState) {
-          dirtyForCloudRef.current = true;
-          useAuthStore.getState().setCloudSyncStatus('error');
+      await withCloudSyncLock(async () => {
+        if (
+          disposed ||
+          !hydratedRef.current ||
+          cloudOverwriteProtectedRef.current
+        ) {
           return;
         }
-        const graphState = useGraphStore.getState();
-        const global = useRuntimeStore.getState().global;
-        const payload = graphState.toSavePayload(engineState);
-        const envelope = createSaveEnvelope(payload, graphState.createdAt);
-        const summary = computeSaveSummary(
-          graphState.boards,
-          graphState.graphs,
-          global,
-        );
-        await saveWorkspaceToIndexedDB(payload, graphState.createdAt).catch(
-          () => undefined,
-        );
-        const saved = await uploadMySave(envelope, summary);
-        if (disposed) return;
-        graphState.markSaved(saved.updatedAt);
-        useAuthStore.getState().setCloudSyncStatus('synced', saved.updatedAt);
-      } catch {
-        if (!disposed) {
-          dirtyForCloudRef.current = true;
-          useAuthStore.getState().setCloudSyncStatus('error');
+        const currentAuth = useAuthStore.getState();
+        if (
+          currentAuth.visitorMode.active ||
+          currentAuth.status !== 'authenticated'
+        ) {
+          return;
         }
-      }
-    };
+
+        const genBefore = getLocalDirtyGeneration();
+        dirtyForCloudRef.current = false;
+        currentAuth.setCloudSyncStatus('syncing');
+
+        try {
+          const engineState = await getFreshOrCachedEngineState(timeoutMs);
+          if (disposed || useAuthStore.getState().visitorMode.active) return;
+          if (!engineState) {
+            dirtyForCloudRef.current = true;
+            useAuthStore.getState().setCloudSyncStatus('error');
+            return;
+          }
+          const graphState = useGraphStore.getState();
+          const global = useRuntimeStore.getState().global;
+          const payload = graphState.toSavePayload(engineState);
+          const envelope = createSaveEnvelope(payload, graphState.createdAt);
+          const summary = computeSaveSummary(
+            graphState.boards,
+            graphState.graphs,
+            global,
+          );
+          await saveWorkspaceToIndexedDB(payload, graphState.createdAt, {
+            mode: 'dirty',
+          }).catch(() => undefined);
+          const saved = await uploadMySave(envelope, summary);
+          if (disposed) return;
+          const hasNewerDirty = getLocalDirtyGeneration() !== genBefore;
+          await markCloudSyncConfirmed(
+            saved.updatedAt,
+            envelope.updatedAt,
+            hasNewerDirty,
+          );
+          graphState.markSaved(saved.updatedAt);
+          if (hasNewerDirty) {
+            dirtyForCloudRef.current = true;
+            useAuthStore.getState().setCloudSyncStatus('synced', saved.updatedAt);
+            scheduleCloudEditSync();
+          } else {
+            useAuthStore.getState().setCloudSyncStatus('synced', saved.updatedAt);
+          }
+        } catch {
+          if (!disposed) {
+            dirtyForCloudRef.current = true;
+            useAuthStore.getState().setCloudSyncStatus('error');
+            cloudErrorRetrySaver.schedule(() => {
+              if (
+                disposed ||
+                !hydratedRef.current ||
+                !dirtyForCloudRef.current ||
+                cloudOverwriteProtectedRef.current
+              ) {
+                return;
+              }
+              void flushToCloudAsync(1200);
+            });
+          }
+        }
+      });
+    }
 
     // 30s throttled cloud snapshot auto-sync
     const cloudTimer = setInterval(() => {
@@ -673,9 +803,9 @@ export function useEngineSync(): void {
             global,
           );
           uploadMySaveKeepalive(envelope, summary);
-          void saveWorkspaceToIndexedDB(payload, graphState.createdAt).catch(
-            () => undefined,
-          );
+          void saveWorkspaceToIndexedDB(payload, graphState.createdAt, {
+            mode: 'dirty',
+          }).catch(() => undefined);
         }
       }
 
@@ -694,7 +824,9 @@ export function useEngineSync(): void {
       clearInterval(runningAutosaveTimer);
       clearInterval(cacheTimer);
       clearInterval(cloudTimer);
-      debouncedSaver.cancel();
+      debouncedLocalSaver.cancel();
+      debouncedCloudSaver.cancel();
+      cloudErrorRetrySaver.cancel();
       unsubscribeDirty();
       unsubscribeGraph();
       unsubscribePrefs();
