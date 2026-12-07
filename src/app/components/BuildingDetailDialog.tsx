@@ -5,6 +5,7 @@ import {
   FlaskConical,
   GripVertical,
   Lock,
+  PlusCircle,
   Zap,
 } from 'lucide-react';
 import { useMemo } from 'react';
@@ -50,7 +51,8 @@ import {
   type TechId,
 } from '@/data/techTree';
 import { cn } from '@/lib/cn';
-import { useRuntimeStore } from '@/stores';
+import { tryPlaceBuilding } from '@/services/factoryActions';
+import { useAuthStore, useRuntimeStore } from '@/stores';
 
 export interface BuildingDetailDialogProps {
   buildingId: BuildingId | null;
@@ -392,6 +394,7 @@ export function BuildingDetailDialog({
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
   const infiniteTechLevels = useRuntimeStore((s) => s.global.infiniteTechLevels);
   const warehouse = useRuntimeStore((s) => s.global.warehouse);
+  const isVisitor = useAuthStore((s) => s.visitorMode.active);
 
   const building = buildingId ? BUILDINGS_BY_ID[buildingId] : null;
 
@@ -462,6 +465,20 @@ export function BuildingDetailDialog({
             </span>
           </div>
           <div className="flex items-center gap-2">
+            {isUnlocked && !isVisitor && building.placeable ? (
+              <AppButton
+                size="sm"
+                variant="primary"
+                onClick={() => {
+                  if (tryPlaceBuilding(building.id)) {
+                    onClose();
+                  }
+                }}
+              >
+                <PlusCircle className="h-3.5 w-3.5" />
+                <span>部署至画布</span>
+              </AppButton>
+            ) : null}
             {!isUnlocked ? (
               <AppButton
                 size="sm"

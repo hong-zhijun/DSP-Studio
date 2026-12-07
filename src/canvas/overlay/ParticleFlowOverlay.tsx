@@ -15,7 +15,10 @@ import {
   type ResolvedHandle,
 } from '@/canvas/beltGeometry';
 import {
+  canPlaceSingleNodeAt,
+  estimateNodeSize,
   getNodeSpatialIndex,
+  snapPointToCanvasGrid,
   type IndexedNodeEntry,
   type NodeSpatialIndex,
 } from '@/canvas/layoutCollision';
@@ -2287,6 +2290,69 @@ export function ParticleFlowOverlay() {
             }
           }
 
+          fCtx.restore();
+        }
+      }
+
+      // Live 20px-snapped CAD placement wireframe footprint while dragging a building/blueprint from LeftPaletteSidebar
+      const paletteDrag = interaction.activePaletteDrag;
+      if (
+        paletteDrag &&
+        paletteDrag.clientX !== null &&
+        paletteDrag.clientY !== null &&
+        zoom > 0.01 &&
+        canvas.parentElement
+      ) {
+        const rect = canvas.parentElement.getBoundingClientRect();
+        const cx = paletteDrag.clientX;
+        const cy = paletteDrag.clientY;
+        if (
+          cx >= rect.left &&
+          cx <= rect.right &&
+          cy >= rect.top &&
+          cy <= rect.bottom
+        ) {
+          const flowX = (cx - rect.left - vx) / zoom;
+          const flowY = (cy - rect.top - vy) / zoom;
+          const previewBuildingId: BuildingId =
+            paletteDrag.kind === 'building'
+              ? (paletteDrag.buildingId as BuildingId)
+              : 'blueprint_module';
+          const previewData: FactoryNodeData = {
+            buildingId: previewBuildingId,
+            label: paletteDrag.label,
+            enabled: true,
+            stackCount: 1,
+          };
+          const est = estimateNodeSize(previewData);
+          const snapped = snapPointToCanvasGrid({ x: flowX, y: flowY });
+          const placeOk = canPlaceSingleNodeAt(
+            boardNodes,
+            previewData,
+            snapped,
+          ).ok;
+          const ghostColor = placeOk ? palette.teal : palette.red;
+          const ghostFill = placeOk ? palette.tealSoft : palette.redSoft;
+
+          fCtx.save();
+          fCtx.setTransform(dpr * zoom, 0, 0, dpr * zoom, dpr * vx, dpr * vy);
+          fCtx.globalAlpha = 0.28;
+          fCtx.fillStyle = ghostFill;
+          fCtx.fillRect(snapped.x, snapped.y, est.width, est.height);
+
+          fCtx.globalAlpha = 0.92;
+          fCtx.strokeStyle = ghostColor;
+          fCtx.lineWidth = Math.max(2, 1.6 / Math.max(zoom, 0.2));
+          fCtx.setLineDash([6, 4]);
+          fCtx.strokeRect(snapped.x, snapped.y, est.width, est.height);
+          fCtx.setLineDash([]);
+
+          fCtx.font =
+            '700 11px "JetBrains Mono", "SFMono-Regular", Consolas, "PingFang SC", monospace';
+          fCtx.fillStyle = ghostColor;
+          fCtx.textAlign = 'left';
+          fCtx.textBaseline = 'bottom';
+          fCtx.fillText(paletteDrag.label, snapped.x, snapped.y - 5);
           fCtx.restore();
         }
       }

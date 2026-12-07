@@ -47,12 +47,30 @@ export function createApp(options: CreateAppOptions = {}): {
 
   if (shouldServeStatic && fs.existsSync(distDir)) {
     const relativeDist = path.relative(process.cwd(), distDir) || '.';
+    app.use('/assets/*', async (c, next) => {
+      await next();
+      if (c.res.status === 200) {
+        c.header('Cache-Control', 'public, max-age=31536000, immutable');
+      }
+    });
+    app.use('/*', async (c, next) => {
+      await next();
+      const reqPath = c.req.path;
+      if (reqPath === '/' || reqPath.endsWith('.html')) {
+        c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
+        c.header('Pragma', 'no-cache');
+        c.header('Expires', '0');
+      }
+    });
     app.use('/*', serveStatic({ root: relativeDist }));
     app.get('*', (c) => {
       const indexHtmlPath = path.join(distDir, 'index.html');
       if (!fs.existsSync(indexHtmlPath)) {
         return c.text('Frontend dist/index.html not found.', 404);
       }
+      c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
+      c.header('Pragma', 'no-cache');
+      c.header('Expires', '0');
       const html = fs.readFileSync(indexHtmlPath, 'utf-8');
       return c.html(html);
     });

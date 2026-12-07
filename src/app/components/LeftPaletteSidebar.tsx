@@ -5,13 +5,22 @@ import {
   Lock,
   Trash2,
 } from 'lucide-react';
-import { useMemo, useState, type DragEvent } from 'react';
+import {
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type DragEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import { useCanvasInteractionStore } from '@/canvas';
 import {
   AppButton,
   AppTooltip,
   GameIcon,
   SearchFilterInput,
   StateTag,
+  toast,
 } from '@/components/ui';
 import {
   BUILDINGS_LIST,
@@ -39,6 +48,144 @@ import { WarehouseDialog } from './WarehouseDialog';
 
 export const DRAG_BUILDING_MIME = 'application/x-dsp-studio-building';
 export const DRAG_BLUEPRINT_MIME = 'application/x-dsp-studio-blueprint';
+export const PALETTE_POINTER_DROP_EVENT = 'dsp:palette-pointer-drop';
+
+export type PalettePointerDropDetail =
+  | {
+      kind: 'building';
+      buildingId: BuildingId;
+      clientX: number;
+      clientY: number;
+    }
+  | {
+      kind: 'blueprint';
+      templateId: string;
+      clientX: number;
+      clientY: number;
+    };
+
+const DRAGGABLE_ELEMENT_STYLE: CSSProperties = {
+  WebkitUserDrag: 'element',
+} as CSSProperties;
+
+function attachPointerDragFallback(params: {
+  startX: number;
+  startY: number;
+  canDrag: boolean;
+  blockedMessage?: string;
+  payload:
+    | { kind: 'building'; buildingId: BuildingId; label: string }
+    | { kind: 'blueprint'; templateId: string; label: string };
+  onDragActivated: () => void;
+}): () => void {
+  const { startX, startY, canDrag, blockedMessage, payload, onDragActivated } =
+    params;
+  let active = false;
+  let blockedWarned = false;
+  let cancelledByNativeDrag = false;
+  let prevBodyCursor = '';
+
+  const cleanup = () => {
+    window.removeEventListener('pointermove', onMove, true);
+    window.removeEventListener('pointerup', onUp, true);
+    window.removeEventListener('pointercancel', onCancel, true);
+    window.removeEventListener('dragstart', onNativeDragStart, true);
+    if (active) {
+      document.body.style.cursor = prevBodyCursor;
+      useCanvasInteractionStore.getState().setActivePaletteDrag(null);
+    }
+  };
+
+  const onNativeDragStart = () => {
+    // Native HTML5 drag succeeded — cancel pointer fallback so native drag handles drop
+    cancelledByNativeDrag = true;
+    window.removeEventListener('pointermove', onMove, true);
+    window.removeEventListener('pointerup', onUp, true);
+    window.removeEventListener('pointercancel', onCancel, true);
+    window.removeEventListener('dragstart', onNativeDragStart, true);
+  };
+
+  const onMove = (e: PointerEvent) => {
+    if (cancelledByNativeDrag) return;
+    const dist = Math.hypot(e.clientX - startX, e.clientY - startY);
+    if (!canDrag) {
+      if (!blockedWarned && dist >= 8 && blockedMessage) {
+        blockedWarned = true;
+        onDragActivated();
+        toast.warning(blockedMessage);
+      }
+      return;
+    }
+
+    if (!active && dist >= 8) {
+      active = true;
+      onDragActivated();
+      prevBodyCursor = document.body.style.cursor;
+      document.body.style.cursor = 'grabbing';
+      useCanvasInteractionStore.getState().setActivePaletteDrag(
+        payload.kind === 'building'
+          ? {
+              kind: 'building',
+              buildingId: payload.buildingId,
+              label: payload.label,
+              clientX: e.clientX,
+              clientY: e.clientY,
+            }
+          : {
+              kind: 'blueprint',
+              templateId: payload.templateId,
+              label: payload.label,
+              clientX: e.clientX,
+              clientY: e.clientY,
+            },
+      );
+      return;
+    }
+
+    if (active) {
+      e.preventDefault();
+      useCanvasInteractionStore
+        .getState()
+        .updateActivePaletteDragCursor(e.clientX, e.clientY);
+    }
+  };
+
+  const onUp = (e: PointerEvent) => {
+    const wasActive = active;
+    cleanup();
+    if (wasActive && !cancelledByNativeDrag) {
+      const detail: PalettePointerDropDetail =
+        payload.kind === 'building'
+          ? {
+              kind: 'building',
+              buildingId: payload.buildingId,
+              clientX: e.clientX,
+              clientY: e.clientY,
+            }
+          : {
+              kind: 'blueprint',
+              templateId: payload.templateId,
+              clientX: e.clientX,
+              clientY: e.clientY,
+            };
+      window.dispatchEvent(
+        new CustomEvent<PalettePointerDropDetail>(PALETTE_POINTER_DROP_EVENT, {
+          detail,
+        }),
+      );
+    }
+  };
+
+  const onCancel = () => {
+    cleanup();
+  };
+
+  window.addEventListener('pointermove', onMove, true);
+  window.addEventListener('pointerup', onUp, true);
+  window.addEventListener('pointercancel', onCancel, true);
+  window.addEventListener('dragstart', onNativeDragStart, true);
+  return cleanup;
+}
 
 export interface LeftPaletteSidebarProps {
   onOpenTechTree: () => void;
@@ -89,13 +236,57 @@ function PaletteUnitItem({
   warehouse,
   onInspect,
 }: PaletteUnitItemProps) {
-  const handleDragStart = (event: DragEvent<HTMLButtonElement>) => {
+  const suppressClickRef = useRef(false);
+
+  const handleDragStart = (event: DragEvent<HTMLDivElement>) => {
     if (!unlocked || readOnly) {
       event.preventDefault();
       return;
     }
+    suppressClickRef.current = true;
     event.dataTransfer.setData(DRAG_BUILDING_MIME, building.id);
-    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', `dsp-building:${building.id}`);
+    event.dataTransfer.effectAllowed = 'copyMove';
+    useCanvasInteractionStore.getState().setActivePaletteDrag({
+      kind: 'building',
+      buildingId: building.id,
+      label: `[${building.code}] ${building.name}`,
+      clientX: event.clientX || null,
+      clientY: event.clientY || null,
+    });
+  };
+
+  const handleDragEnd = () => {
+    useCanvasInteractionStore.getState().setActivePaletteDrag(null);
+    setTimeout(() => {
+      suppressClickRef.current = false;
+    }, 0);
+  };
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    suppressClickRef.current = false;
+    const blockedMsg = readOnly
+      ? '当前处于只读观摩模式，请点击右上角 [返回我的母星] 后再拖拽建造'
+      : !unlocked
+        ? requiredTechName
+          ? `该建筑尚未解锁，请先研究科技：${requiredTechName}`
+          : '该建筑尚未解锁，请先在科技树研究前置科技'
+        : undefined;
+    attachPointerDragFallback({
+      startX: event.clientX,
+      startY: event.clientY,
+      canDrag: unlocked && !readOnly,
+      blockedMessage: blockedMsg,
+      payload: {
+        kind: 'building',
+        buildingId: building.id,
+        label: `[${building.code}] ${building.name}`,
+      },
+      onDragActivated: () => {
+        suppressClickRef.current = true;
+      },
+    });
   };
 
   const costEntries = Object.entries(building.buildCost).filter(
@@ -216,13 +407,29 @@ function PaletteUnitItem({
 
   return (
     <AppTooltip content={tooltipContent} side="right" className="max-w-none px-3 py-2">
-      <button
-        type="button"
+      <div
+        role="button"
+        tabIndex={0}
         draggable={unlocked && !readOnly}
+        style={unlocked && !readOnly ? DRAGGABLE_ELEMENT_STYLE : undefined}
         onDragStart={handleDragStart}
-        onClick={() => onInspect(building.id)}
+        onDragEnd={handleDragEnd}
+        onPointerDown={handlePointerDown}
+        onClick={() => {
+          if (suppressClickRef.current) {
+            suppressClickRef.current = false;
+            return;
+          }
+          onInspect(building.id);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onInspect(building.id);
+          }
+        }}
         className={cn(
-          'flex w-full items-center justify-between gap-1.5 rounded-[3px] border border-l-2 bg-header px-2 py-1.5 text-left text-[12.5px] transition-all duration-100',
+          'flex w-full items-center justify-between gap-1.5 rounded-[3px] border border-l-2 bg-header px-2 py-1.5 text-left text-[12.5px] transition-all duration-100 outline-none focus-visible:border-teal',
           unlocked && !readOnly
             ? 'border-subtle border-l-strong text-fg-primary hover:translate-x-[2px] hover:border-teal hover:border-l-teal hover:bg-cell cursor-grab active:cursor-grabbing'
             : 'border-subtle border-l-subtle text-fg-muted opacity-60 cursor-pointer hover:border-strong hover:opacity-85',
@@ -254,7 +461,7 @@ function PaletteUnitItem({
         ) : (
           <Lock className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
         )}
-      </button>
+      </div>
     </AppTooltip>
   );
 }
@@ -375,7 +582,7 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
   };
 
   const handleDragBlueprint = (
-    event: DragEvent<HTMLButtonElement>,
+    event: DragEvent<HTMLDivElement>,
     bp: BlueprintModuleSpec,
   ) => {
     if (isVisitor) {
@@ -383,7 +590,15 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
       return;
     }
     event.dataTransfer.setData(DRAG_BLUEPRINT_MIME, bp.templateId);
-    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', `dsp-blueprint:${bp.templateId}`);
+    event.dataTransfer.effectAllowed = 'copyMove';
+    useCanvasInteractionStore.getState().setActivePaletteDrag({
+      kind: 'blueprint',
+      templateId: bp.templateId,
+      label: `[${bp.code}] ${bp.name}`,
+      clientX: event.clientX || null,
+      clientY: event.clientY || null,
+    });
   };
 
   return (
@@ -513,13 +728,37 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
                               key={bp.templateId}
                               className="group flex items-center gap-1"
                             >
-                              <button
-                                type="button"
+                              <div
+                                role="button"
+                                tabIndex={0}
                                 draggable={!isVisitor}
+                                style={!isVisitor ? DRAGGABLE_ELEMENT_STYLE : undefined}
                                 onDragStart={(e) => handleDragBlueprint(e, bp)}
+                                onDragEnd={() =>
+                                  useCanvasInteractionStore
+                                    .getState()
+                                    .setActivePaletteDrag(null)
+                                }
+                                onPointerDown={(e) => {
+                                  if (e.button !== 0) return;
+                                  attachPointerDragFallback({
+                                    startX: e.clientX,
+                                    startY: e.clientY,
+                                    canDrag: !isVisitor,
+                                    blockedMessage: isVisitor
+                                      ? '当前处于只读观摩模式，请点击右上角 [返回我的母星] 后再部署子模块'
+                                      : undefined,
+                                    payload: {
+                                      kind: 'blueprint',
+                                      templateId: bp.templateId,
+                                      label: `[${bp.code}] ${bp.name}`,
+                                    },
+                                    onDragActivated: () => undefined,
+                                  });
+                                }}
                                 title={`按住拖拽至画布复用封装子模块（当前可造 ${bpBuildable} 套）`}
                                 className={cn(
-                                  'flex min-w-0 flex-1 items-center justify-between gap-1.5 rounded-[3px] border border-subtle border-l-2 border-l-quantum bg-header px-2 py-1.5 text-left text-[12px] text-fg-primary transition-all duration-100',
+                                  'flex min-w-0 flex-1 items-center justify-between gap-1.5 rounded-[3px] border border-subtle border-l-2 border-l-quantum bg-header px-2 py-1.5 text-left text-[12px] text-fg-primary transition-all duration-100 outline-none focus-visible:border-quantum',
                                   !isVisitor
                                     ? 'hover:border-quantum hover:bg-cell cursor-grab active:cursor-grabbing'
                                     : 'opacity-55 cursor-not-allowed',
@@ -545,7 +784,7 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
                                 >
                                   {bpBuildable}
                                 </span>
-                              </button>
+                              </div>
                               {!isVisitor ? (
                                 <button
                                   type="button"

@@ -40,6 +40,22 @@ export interface EdgeWaypointPreview {
   blocked: boolean;
 }
 
+export type ActivePaletteDragPayload =
+  | {
+      kind: 'building';
+      buildingId: string;
+      label: string;
+      clientX: number | null;
+      clientY: number | null;
+    }
+  | {
+      kind: 'blueprint';
+      templateId: string;
+      label: string;
+      clientX: number | null;
+      clientY: number | null;
+    };
+
 interface CanvasInteractionState {
   conflictingNodeIds: ReadonlySet<string>;
   conflictingEdgeIds: ReadonlySet<string>;
@@ -49,6 +65,7 @@ interface CanvasInteractionState {
   activeConnectSource: ActiveConnectSource | null;
   snappedPortTarget: SnappedPortTarget | null;
   edgeWaypointPreview: EdgeWaypointPreview | null;
+  activePaletteDrag: ActivePaletteDragPayload | null;
 
   setDragConflicts: (
     nodeIds: readonly string[],
@@ -85,6 +102,9 @@ interface CanvasInteractionState {
     reason?: string | null,
   ) => void;
   clearEdgeWaypointPreview: () => void;
+
+  setActivePaletteDrag: (payload: ActivePaletteDragPayload | null) => void;
+  updateActivePaletteDragCursor: (clientX: number, clientY: number) => void;
 }
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
@@ -126,6 +146,7 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
     activeConnectSource: null,
     snappedPortTarget: null,
     edgeWaypointPreview: null,
+    activePaletteDrag: null,
 
     setDragConflicts: (nodeIds, edgeIds, reason = null) => {
       const state = get();
@@ -442,6 +463,23 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
         conflictingNodeIds: EMPTY_SET,
         conflictingEdgeIds: EMPTY_SET,
         conflictReason: null,
+      });
+    },
+
+    setActivePaletteDrag: (payload) => {
+      set({ activePaletteDrag: payload });
+    },
+
+    updateActivePaletteDragCursor: (clientX, clientY) => {
+      const curr = get().activePaletteDrag;
+      if (!curr) return;
+      if (curr.clientX === clientX && curr.clientY === clientY) return;
+      set({
+        activePaletteDrag: {
+          ...curr,
+          clientX,
+          clientY,
+        },
       });
     },
   }),

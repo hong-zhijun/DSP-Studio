@@ -137,7 +137,12 @@ import type {
   ProliferatorTier,
   SemanticTone,
 } from '@/types';
-import { DRAG_BLUEPRINT_MIME, DRAG_BUILDING_MIME } from './LeftPaletteSidebar';
+import {
+  DRAG_BLUEPRINT_MIME,
+  DRAG_BUILDING_MIME,
+  PALETTE_POINTER_DROP_EVENT,
+  type PalettePointerDropDetail,
+} from './LeftPaletteSidebar';
 
 const NODE_TYPES: NodeTypes = {
   factoryNode: FactoryNode,
@@ -1437,6 +1442,9 @@ function CanvasStageInner() {
       if (isVisitor) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = 'move';
+      useCanvasInteractionStore
+        .getState()
+        .updateActivePaletteDragCursor(event.clientX, event.clientY);
     },
     [isVisitor],
   );
@@ -1444,6 +1452,9 @@ function CanvasStageInner() {
   const handleDrop = useCallback(
     (event: DragEvent<HTMLDivElement>) => {
       event.preventDefault();
+      const fallbackDrag = useCanvasInteractionStore.getState().activePaletteDrag;
+      useCanvasInteractionStore.getState().setActivePaletteDrag(null);
+
       if (isVisitor) {
         toast.warning('只读观摩模式禁止部署设施');
         return;
@@ -1454,15 +1465,27 @@ function CanvasStageInner() {
         y: event.clientY,
       });
 
-      const buildingId = event.dataTransfer.getData(
-        DRAG_BUILDING_MIME,
-      ) as BuildingId;
+      const plainText = event.dataTransfer.getData('text/plain') || '';
+      const rawBuildingId =
+        event.dataTransfer.getData(DRAG_BUILDING_MIME) ||
+        (plainText.startsWith('dsp-building:')
+          ? plainText.slice('dsp-building:'.length)
+          : '') ||
+        (fallbackDrag?.kind === 'building' ? fallbackDrag.buildingId : '');
+
+      const buildingId = rawBuildingId as BuildingId;
       if (buildingId && BUILDINGS_BY_ID[buildingId]) {
         tryPlaceBuilding(buildingId, position);
         return;
       }
 
-      const blueprintTplId = event.dataTransfer.getData(DRAG_BLUEPRINT_MIME);
+      const blueprintTplId =
+        event.dataTransfer.getData(DRAG_BLUEPRINT_MIME) ||
+        (plainText.startsWith('dsp-blueprint:')
+          ? plainText.slice('dsp-blueprint:'.length)
+          : '') ||
+        (fallbackDrag?.kind === 'blueprint' ? fallbackDrag.templateId : '');
+
       if (blueprintTplId) {
         const bp = useGraphStore
           .getState()
@@ -1474,6 +1497,51 @@ function CanvasStageInner() {
     },
     [isVisitor, screenToFlowPosition],
   );
+
+  // Pointer-event drag fallback listener for browsers / SuperDrag extensions that intercept HTML5 dragstart
+  useEffect(() => {
+    const onPointerPaletteDrop = (evt: Event) => {
+      const detail = (evt as CustomEvent<PalettePointerDropDetail>).detail;
+      if (!detail) return;
+      const rect = stageContainerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      if (
+        detail.clientX < rect.left ||
+        detail.clientX > rect.right ||
+        detail.clientY < rect.top ||
+        detail.clientY > rect.bottom
+      ) {
+        return;
+      }
+      if (isVisitor) {
+        toast.warning('只读观摩模式禁止部署设施');
+        return;
+      }
+      const position = screenToFlowPosition({
+        x: detail.clientX,
+        y: detail.clientY,
+      });
+      if (detail.kind === 'building' && BUILDINGS_BY_ID[detail.buildingId]) {
+        tryPlaceBuilding(detail.buildingId, position);
+        return;
+      }
+      if (detail.kind === 'blueprint') {
+        const bp = useGraphStore
+          .getState()
+          .savedBlueprints.find((b) => b.templateId === detail.templateId);
+        if (bp) {
+          tryPlaceBlueprint(bp, position);
+        }
+      }
+    };
+
+    window.addEventListener(PALETTE_POINTER_DROP_EVENT, onPointerPaletteDrop);
+    return () =>
+      window.removeEventListener(
+        PALETTE_POINTER_DROP_EVENT,
+        onPointerPaletteDrop,
+      );
+  }, [isVisitor, screenToFlowPosition]);
 
   const evaluateManualDraftAtCursor = useCallback(
     (
