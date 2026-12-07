@@ -4,7 +4,6 @@ import {
   Flame,
   Hammer,
   Lock,
-  Pickaxe,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -17,9 +16,9 @@ import {
   AppTabs,
   AppTabsContent,
   GameIcon,
+  HelpHint,
   KvRow,
   StateTag,
-  toast,
   useConfirm,
   type AppTabItem,
 } from '@/components/ui';
@@ -30,12 +29,9 @@ import {
   type BuildingId,
 } from '@/data/buildings';
 import {
-  BACKPACK_SLOT_LIMIT,
   ITEMS_BY_ID,
   PROLIFERATOR_SPECS,
-  SOLID_ORE_IDS,
   calcItemSlots,
-  calcSlotHeadroom,
   isConstructionMaterial,
   isMinableSolidVein,
   type ItemId,
@@ -55,13 +51,11 @@ import {
 } from '@/data/techTree';
 import { cn } from '@/lib/cn';
 import {
-  applyMaterialDelta,
   discardBackpackItem,
   enqueueManualCraft,
-  handMineResource,
   setBackpackItemQuota,
 } from '@/services/factoryActions';
-import { useAuthStore, useGraphStore, useRuntimeStore } from '@/stores';
+import { useAuthStore, useRuntimeStore } from '@/stores';
 
 const BACKPACK_QUOTA_PRESETS: ReadonlyArray<{
   label: string;
@@ -118,12 +112,10 @@ export function ItemDetailDialog({
 
   const warehouse = useRuntimeStore((s) => s.global.warehouse);
   const backpackQuotas = useRuntimeStore((s) => s.global.backpackQuotas);
-  const backpackSlotLimit = useRuntimeStore((s) => s.global.backpackSlotLimit);
   const craftQueue = useRuntimeStore((s) => s.global.craftQueue);
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
   const infiniteTechLevels = useRuntimeStore((s) => s.global.infiniteTechLevels);
   const nodesById = useRuntimeStore((s) => s.nodesById);
-  const graphs = useGraphStore((s) => s.graphs);
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
   const confirm = useConfirm();
 
@@ -157,20 +149,6 @@ export function ItemDetailDialog({
     () => getEffectiveMiningMultiplier(unlockedTechIds, infiniteTechLevels),
     [infiniteTechLevels, unlockedTechIds],
   );
-  const hasUnlockedSolidVein = useMemo(() => {
-    if (!itemId || !isMinableSolidVein(itemId)) return false;
-    for (const graph of Object.values(graphs)) {
-      if (
-        graph.nodes.some(
-          (n) =>
-            n.data.buildingId === 'ore_vein' && n.data.veinResource === itemId,
-        )
-      ) {
-        return true;
-      }
-    }
-    return false;
-  }, [graphs, itemId]);
 
   const producedByRecipes = useMemo(() => {
     if (!itemId) return [];
@@ -301,30 +279,9 @@ export function ItemDetailDialog({
     usedInBelts.length +
     specialUsageCount;
 
-  const handleHandMine = () => {
-    if (isVisitor || !hasUnlockedSolidVein) return;
-    if (SOLID_ORE_IDS.includes(item.id)) {
-      handMineResource(item.id, 5);
-      return;
-    }
-    const slotLimit = backpackSlotLimit || BACKPACK_SLOT_LIMIT;
-    const headroom = Math.floor(calcSlotHeadroom(warehouse, item.id, slotLimit));
-    const gain = Math.min(5, headroom);
-    if (gain <= 0) {
-      toast.warning('背包格位已满', {
-        description: `背包上限 ${slotLimit} 格，请先将多余材料存入储物仓或消耗库存。`,
-      });
-      return;
-    }
-    applyMaterialDelta({ [item.id]: gain });
-    toast.success(`已手动采集天然 ${item.name} +${gain}`);
-  };
-
   const handleCraft = (count: number) => {
     if (!handRecipe) return;
-    if (enqueueManualCraft(handRecipe.id, count)) {
-      onOpenCraftQueue?.();
-    }
+    enqueueManualCraft(handRecipe.id, count);
   };
 
   const handleDiscardAll = () => {
@@ -778,23 +735,6 @@ export function ItemDetailDialog({
               </div>
             ) : null}
 
-            {hasUnlockedSolidVein ? (
-              <div className="flex items-center justify-between gap-2 rounded-[3px] border border-teal/50 bg-teal-soft px-2.5 py-2 text-[12px]">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-teal">
-                  <Pickaxe className="h-3.5 w-3.5" />
-                  <span>已解锁星球含天然「{item.name}」矿脉</span>
-                </span>
-                <AppButton
-                  size="xs"
-                  variant="primary"
-                  disabled={isVisitor}
-                  onClick={handleHandMine}
-                >
-                  手采 +5
-                </AppButton>
-              </div>
-            ) : null}
-
             {/* Special Non-Recipe Acquisition Sources */}
             {specialSources.length > 0 ? (
               <div className="space-y-1.5">
@@ -1112,6 +1052,12 @@ export function ItemDetailDialog({
                 <span className="inline-flex items-center gap-1.5 font-semibold text-fg-primary">
                   <SlidersHorizontal className="h-3.5 w-3.5 text-sky" />
                   <span>仓储配送自动补给配额</span>
+                  <HelpHint
+                    title="配送配额"
+                    side="top"
+                    align="start"
+                    content="控制装填了「配送运输机」的储物仓自动向背包补给该物品的上限；设为「禁补 (0)」时不再自动补给。"
+                  />
                 </span>
                 <StateTag
                   tone={
@@ -1129,9 +1075,6 @@ export function ItemDetailDialog({
                       : '不限 (默认)'}
                 </StateTag>
               </div>
-              <p className="text-[11px] text-fg-muted">
-                控制装配了「配送运输机」的储物仓自动向背包补给该物品的上限。
-              </p>
               <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
                 {BACKPACK_QUOTA_PRESETS.map((preset) => (
                   <AppButton

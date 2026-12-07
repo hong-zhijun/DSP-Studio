@@ -4,7 +4,6 @@ import {
   ArrowRight,
   BatteryCharging,
   Box,
-  FlaskConical,
   Globe,
   Infinity as InfinityIcon,
   Layers,
@@ -12,7 +11,6 @@ import {
   Plane,
   Rocket,
   Sun,
-  Trophy,
   Zap,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -484,7 +482,6 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
     getLogisticsBonusMultiplier(global.unlockedTechIds) *
     getLogisticsCarrierMultiplier(infiniteLevels);
   const researchSpeedMul = getResearchSpeedMultiplier(infiniteLevels);
-  const totalWhiteUploaded = Math.floor(global.totalUniverseMatrixUploaded ?? 0);
   const maxBeltStack = global.maxBeltStack ?? 1;
 
   return (
@@ -622,101 +619,6 @@ export function TelemetryDrawer({ open, onOpenChange }: TelemetryDrawerProps) {
                   研: {activeTech.name}
                 </div>
               ) : null}
-            </div>
-          </div>
-
-          {/* 6-Color Matrix Live Telemetry & Victory Banner */}
-          <div
-            className={cn(
-              'space-y-1.5 rounded-[3px] border bg-header px-2.5 py-2 tabular-nums',
-              victoryUnlocked ? 'border-teal/60' : 'border-subtle',
-            )}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10.5px]">
-              <span className="inline-flex items-center gap-1 font-semibold tracking-wider text-fg-muted">
-                <FlaskConical className="h-3 w-3 text-sky" />
-                <span>SIX-COLOR MATRIX // 六色矩阵实时产速 (/m)</span>
-              </span>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="inline-flex items-center gap-1 rounded-[2px] border border-sky/40 bg-sky-soft px-1.5 py-[1px] text-[10px] font-bold text-sky">
-                  <GameIcon
-                    kind="item"
-                    id="universe_matrix"
-                    size={11}
-                    fallbackCode="WHT"
-                    fallbackTone="blue"
-                  />
-                  <span>累计上传白糖 {totalWhiteUploaded.toLocaleString()}</span>
-                </span>
-                {victoryUnlocked ? (
-                  <span className="inline-flex items-center gap-1 rounded-[2px] border border-teal/50 bg-teal-soft px-1.5 py-[1px] text-[10px] font-bold text-teal">
-                    <Trophy className="h-3 w-3 shrink-0" />
-                    <span>★ MISSION COMPLETE</span>
-                  </span>
-                ) : null}
-              </div>
-            </div>
-            <div className="grid grid-cols-3 gap-1.5 text-[11px] font-semibold sm:grid-cols-6">
-              <span className="inline-flex items-center gap-1 rounded-[2px] border border-subtle bg-panel px-1.5 py-1 text-sky">
-                <GameIcon
-                  kind="item"
-                  id="em_matrix"
-                  size={13}
-                  fallbackCode="BLU"
-                  fallbackTone="blue"
-                />
-                <span>{global.blueRatePerMin.toFixed(1)}</span>
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-[2px] border border-subtle bg-panel px-1.5 py-1 text-danger">
-                <GameIcon
-                  kind="item"
-                  id="energy_matrix"
-                  size={13}
-                  fallbackCode="RED"
-                  fallbackTone="red"
-                />
-                <span>{global.redRatePerMin.toFixed(1)}</span>
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-[2px] border border-subtle bg-panel px-1.5 py-1 text-amber">
-                <GameIcon
-                  kind="item"
-                  id="structure_matrix"
-                  size={13}
-                  fallbackCode="YLW"
-                  fallbackTone="orange"
-                />
-                <span>{(global.yellowRatePerMin ?? 0).toFixed(1)}</span>
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-[2px] border border-subtle bg-panel px-1.5 py-1 text-quantum">
-                <GameIcon
-                  kind="item"
-                  id="information_matrix"
-                  size={13}
-                  fallbackCode="PRP"
-                  fallbackTone="purple"
-                />
-                <span>{(global.purpleRatePerMin ?? 0).toFixed(1)}</span>
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-[2px] border border-subtle bg-panel px-1.5 py-1 text-teal">
-                <GameIcon
-                  kind="item"
-                  id="gravity_matrix"
-                  size={13}
-                  fallbackCode="GRN"
-                  fallbackTone="teal"
-                />
-                <span>{(global.greenRatePerMin ?? 0).toFixed(1)}</span>
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-[2px] border border-subtle bg-panel px-1.5 py-1 text-fg-primary">
-                <GameIcon
-                  kind="item"
-                  id="universe_matrix"
-                  size={13}
-                  fallbackCode="WHT"
-                  fallbackTone="blue"
-                />
-                <span>{(global.whiteRatePerMin ?? 0).toFixed(1)}</span>
-              </span>
             </div>
           </div>
 

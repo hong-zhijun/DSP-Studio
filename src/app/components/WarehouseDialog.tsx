@@ -4,7 +4,6 @@ import {
   Check,
   Eye,
   Hammer,
-  Pickaxe,
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
@@ -15,22 +14,18 @@ import {
   AppDialog,
   AppTooltip,
   GameIcon,
+  HelpHint,
   SearchFilterInput,
   StateTag,
-  toast,
   useConfirm,
   type AppMenuEntry,
 } from '@/components/ui';
 import {
-  BACKPACK_SLOT_LIMIT,
   ITEMS_BY_ID,
   ITEMS_LIST,
-  SOLID_ORE_IDS,
   STARTER_MATERIALS,
   calcItemSlots,
-  calcSlotHeadroom,
   isConstructionMaterial,
-  isMinableSolidVein,
   type BuildingMaterialId,
   type ItemDef,
   type ItemId,
@@ -44,13 +39,11 @@ import {
 import { getUnlockedRecipes } from '@/data/techTree';
 import { cn } from '@/lib/cn';
 import {
-  applyMaterialDelta,
   discardBackpackItem,
   enqueueManualCraft,
-  handMineResource,
   setBackpackItemQuota,
 } from '@/services/factoryActions';
-import { useAuthStore, useGraphStore, useRuntimeStore } from '@/stores';
+import { useAuthStore, useRuntimeStore } from '@/stores';
 import { ItemDetailDialog } from './ItemDetailDialog';
 
 const BACKPACK_QUOTA_PRESETS: ReadonlyArray<{
@@ -82,8 +75,8 @@ type FilterKey =
   | 'endgame';
 
 const FILTER_OPTIONS: Array<{ key: FilterKey; label: string }> = [
-  { key: 'in_backpack', label: '背包现有' },
   { key: 'all', label: '全部物料' },
+  { key: 'in_backpack', label: '背包现有' },
   { key: 'building_material', label: '工程建材' },
   { key: 'craftable', label: '可手搓' },
   { key: 'raw', label: '矿产流体' },
@@ -129,7 +122,7 @@ export function WarehouseDialog({
   onOpenCraftQueue,
 }: WarehouseDialogProps) {
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<FilterKey>('in_backpack');
+  const [filter, setFilter] = useState<FilterKey>('all');
   const [selectedItemId, setSelectedItemId] = useState<ItemId | null>(null);
 
   const confirm = useConfirm();
@@ -140,29 +133,12 @@ export function WarehouseDialog({
   const craftQueue = useRuntimeStore((s) => s.global.craftQueue);
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
   const nodesById = useRuntimeStore((s) => s.nodesById);
-  const graphs = useGraphStore((s) => s.graphs);
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
 
   const unlockedRecipes = useMemo(
     () => getUnlockedRecipes(unlockedTechIds),
     [unlockedTechIds],
   );
-
-  const unlockedSolidVeins = useMemo(() => {
-    const set = new Set<ItemId>();
-    for (const graph of Object.values(graphs)) {
-      for (const n of graph.nodes) {
-        if (
-          n.data.buildingId === 'ore_vein' &&
-          n.data.veinResource &&
-          isMinableSolidVein(n.data.veinResource)
-        ) {
-          set.add(n.data.veinResource);
-        }
-      }
-    }
-    return set;
-  }, [graphs]);
 
   const { storageByItem, storageUsedSlotsTotal, storageLimitSlotsTotal } =
     useMemo(() => {
@@ -230,25 +206,6 @@ export function WarehouseDialog({
     Math.round((backpackUsedSlots / Math.max(1, backpackSlotLimit)) * 100),
   );
 
-  const handleHandMineItem = (item: ItemDef) => {
-    if (isVisitor || !unlockedSolidVeins.has(item.id)) return;
-    if (SOLID_ORE_IDS.includes(item.id)) {
-      handMineResource(item.id, 5);
-      return;
-    }
-    const slotLimit = backpackSlotLimit || BACKPACK_SLOT_LIMIT;
-    const headroom = Math.floor(calcSlotHeadroom(warehouse, item.id, slotLimit));
-    const gain = Math.min(5, headroom);
-    if (gain <= 0) {
-      toast.warning('背包格位已满', {
-        description: `背包上限 ${slotLimit} 格，请先将多余材料存入储物仓或销毁库存。`,
-      });
-      return;
-    }
-    applyMaterialDelta({ [item.id]: gain });
-    toast.success(`已手动采集天然 ${item.name} +${gain}`);
-  };
-
   const handleConfirmDiscardAll = (item: ItemDef, qty: number) => {
     if (isVisitor || qty <= 0) return;
     void confirm({
@@ -280,7 +237,6 @@ export function WarehouseDialog({
         onOpenChange={onOpenChange}
         title="BACKPACK"
         subtitle="伊卡洛斯背包"
-        description="一个物品占一格，点击查看详情，右键菜单可手搓、设置配送配额、手采或销毁。"
         size="xl"
         footer={
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
@@ -299,9 +255,6 @@ export function WarehouseDialog({
                 </strong>{' '}
                 · 现有{' '}
                 <strong className="text-fg-primary">{ownedKindCount}</strong> 种
-              </span>
-              <span className="hidden text-fg-muted sm:inline">
-                · 左键详情 · 右键操作
               </span>
             </div>
             <div className="flex items-center gap-2">
@@ -325,11 +278,17 @@ export function WarehouseDialog({
         <div className="space-y-3">
           {/* Compact Capacity Strip */}
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <div className="space-y-1 rounded-[4px] border border-subtle bg-header px-2.5 py-2">
+            <div className="space-y-1.5 rounded-[4px] border border-subtle bg-header px-2.5 py-2">
               <div className="flex items-center justify-between text-[11.5px] tabular-nums">
                 <span className="inline-flex items-center gap-1.5 font-bold text-fg-primary">
                   <Backpack className="h-3.5 w-3.5 text-teal" />
                   <span>背包容量</span>
+                  <HelpHint
+                    title="背包格位与扩容"
+                    side="bottom"
+                    align="start"
+                    content={`同物品合并展示，按每格堆叠上限累计占用总格位。${backpackSlotLimit < 64 ? '研究行星物流 / 位面超工业 / 自演化科技可依次扩容至 32 / 48 / 64 格。' : '已达到科技最高上限 64 格。'}`}
+                  />
                 </span>
                 <span
                   className={cn(
@@ -357,41 +316,21 @@ export function WarehouseDialog({
                   style={{ width: `${backpackPct}%` }}
                 />
               </div>
-              <div className="flex items-center justify-between text-[10px] text-fg-muted">
-                <span>同物品合并显示，按堆叠占用总格位</span>
-                {backpackSlotLimit < 64 ? (
-                  <span className="tabular-nums text-sky">
-                    科技扩容 →{' '}
-                    {backpackSlotLimit < 32
-                      ? '32/48/64'
-                      : backpackSlotLimit < 48
-                        ? '48/64'
-                        : '64'}
-                    格
-                  </span>
-                ) : (
-                  <span className="text-teal">已达上限 64 格</span>
-                )}
-              </div>
             </div>
 
             <div className="flex items-center justify-between gap-2 rounded-[4px] border border-subtle bg-header px-2.5 py-2">
-              <div className="space-y-0.5">
-                <div className="inline-flex items-center gap-1.5 text-[11.5px] font-bold text-fg-primary">
-                  <Box className="h-3.5 w-3.5 text-sky" />
-                  <span>画布仓储 & 配送</span>
-                </div>
-                <div className="text-[10.5px] text-fg-muted">
-                  储物仓装填配送运输机并开启配送后，将按配额自动补给
-                </div>
+              <div className="inline-flex items-center gap-1.5 text-[11.5px] font-bold text-fg-primary">
+                <Box className="h-3.5 w-3.5 text-sky" />
+                <span>画布仓储 & 配送</span>
+                <HelpHint
+                  title="仓储配送与存取"
+                  side="bottom"
+                  align="start"
+                  content="在画布储物仓装填「配送运输机」并开启配送后，会按右键设置的配额自动向背包补给；也可右键画布中的储物仓手动存取。"
+                />
               </div>
-              <div className="shrink-0 text-right tabular-nums">
-                <div className="text-[13.5px] font-extrabold text-sky">
-                  {storageUsedSlotsTotal} / {storageLimitSlotsTotal} 格
-                </div>
-                <div className="text-[10px] text-fg-muted">
-                  右键储物仓可手动存取
-                </div>
+              <div className="shrink-0 text-right text-[13.5px] font-extrabold text-sky tabular-nums">
+                {storageUsedSlotsTotal} / {storageLimitSlotsTotal} 格
               </div>
             </div>
           </div>
@@ -503,8 +442,6 @@ export function WarehouseDialog({
                         )
                         .join('、')
                     : '';
-                const canHandMineNow = unlockedSolidVeins.has(item.id);
-
                 const quotaLabel =
                   quotaValue === 0
                     ? '禁补'
@@ -548,21 +485,10 @@ export function WarehouseDialog({
                           shortcut: p?.ok && p.expandedSubRecipes ? '含前置' : undefined,
                           disabled: !p?.ok,
                           onSelect: () => {
-                            if (enqueueManualCraft(handRecipe.id, cnt)) {
-                              onOpenCraftQueue();
-                            }
+                            enqueueManualCraft(handRecipe.id, cnt);
                           },
                         };
                       }),
-                    });
-                  }
-
-                  if (canHandMineNow) {
-                    menuItems.push({
-                      id: `${item.id}-mine`,
-                      label: '手动采集 +5',
-                      icon: <Pickaxe className="h-3.5 w-3.5 text-teal" />,
-                      onSelect: () => handleHandMineItem(item),
                     });
                   }
 
@@ -663,16 +589,13 @@ export function WarehouseDialog({
                     </div>
                     {prereqPreview ? (
                       <div className="text-[10px] text-sky">
-                        自动展开前置：{prereqPreview}
+                        前置：{prereqPreview}
                       </div>
                     ) : missingLeafPreview ? (
                       <div className="text-[10px] text-amber">
-                        手搓缺底层料：{missingLeafPreview}
+                        缺料：{missingLeafPreview}
                       </div>
                     ) : null}
-                    <div className="border-t border-subtle pt-1 text-[10px] text-fg-muted">
-                      左键详情 · 右键更多操作
-                    </div>
                   </div>
                 );
 

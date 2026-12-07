@@ -2372,14 +2372,22 @@ export function enqueueManualCraft(recipeId: RecipeId, count = 1): boolean {
   useRuntimeStore.getState().applyOptimisticWarehouseDelta(deltas);
   engineClient.send({ type: 'ENQUEUE_CRAFT', recipeId, count });
 
+  const mainOut = recipe.outputs[0];
+  const outName = mainOut
+    ? (ITEMS_BY_ID[mainOut.itemId]?.name ?? recipe.name)
+    : recipe.name;
+  const outQty = (mainOut?.amount ?? 1) * count;
+
   if (plan.expandedSubRecipes) {
     const preNames = plan.steps
       .slice(0, -1)
       .map((s) => `${RECIPES_BY_ID[s.recipeId]?.name ?? s.recipeId}×${s.count}`)
       .join('、');
-    toast.info(`已自动展开前置零件并排入队列`, {
-      description: `连带手搓：${preNames}`,
+    toast.success(`已加入合成队列：${outName} ×${outQty}`, {
+      description: `连带前置：${preNames}`,
     });
+  } else {
+    toast.success(`已加入合成队列：${outName} ×${outQty}`);
   }
   return true;
 }

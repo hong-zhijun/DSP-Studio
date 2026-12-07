@@ -12,8 +12,9 @@ export interface AppDialogProps {
   description?: string;
   children: ReactNode;
   footer?: ReactNode;
-  size?: 'sm' | 'md' | 'lg' | 'xl';
+  size?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
   className?: string;
+  bodyClassName?: string;
 }
 
 const DIALOG_WIDTHS = {
@@ -21,6 +22,7 @@ const DIALOG_WIDTHS = {
   md: 'max-w-[520px]',
   lg: 'max-w-[680px]',
   xl: 'max-w-[860px]',
+  '2xl': 'max-w-[1220px]',
 };
 
 export function AppDialog({
@@ -33,6 +35,7 @@ export function AppDialog({
   footer,
   size = 'md',
   className,
+  bodyClassName,
 }: AppDialogProps) {
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
@@ -75,7 +78,7 @@ export function AppDialog({
             </DialogPrimitive.Close>
           </header>
 
-          <div className="flex-1 overflow-y-auto p-3.5 text-[13px]">
+          <div className={cn('flex-1 overflow-y-auto p-3.5 text-[13px]', bodyClassName)}>
             {children}
           </div>
 

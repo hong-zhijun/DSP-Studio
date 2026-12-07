@@ -13,6 +13,7 @@ import {
   AppButton,
   AppDialog,
   GameIcon,
+  HelpHint,
   KvRow,
   ModuleBox,
   StateTag,
@@ -523,10 +524,13 @@ export function BuildingDetailDialog({
               <StateTag tone={isUnlocked ? 'teal' : 'orange'}>
                 {isUnlocked ? 'UNLOCKED' : 'LOCKED'}
               </StateTag>
+              <HelpHint
+                title={`${building.name} // 设施简介`}
+                side="bottom"
+                align="start"
+                content={building.description}
+              />
             </div>
-            <p className="text-[11.5px] leading-relaxed text-fg-secondary">
-              {building.description}
-            </p>
             {!isUnlocked && reqTech ? (
               <div className="inline-flex items-center gap-1 rounded-[2px] border border-amber/40 bg-amber-soft px-2 py-0.5 text-[11px] font-semibold text-amber">
                 <Lock className="h-3 w-3" />
@@ -694,13 +698,13 @@ export function BuildingDetailDialog({
                 <div className="flex flex-wrap items-center justify-between gap-1 text-[10.5px] font-semibold text-fg-muted">
                   <span>
                     {isInPlaceUpgradeable
-                      ? '同系原地升级链（支持画布内补差价升降级，点击可切换查看）'
+                      ? '同系升级链'
                       : isIndependentLogistics
-                        ? '独立物流塔对比（PLS 与 ILS 为独立建筑，不支持原地互升）'
-                        : '同体系设施对比（点击可切换查看）'}
+                        ? '物流塔对比'
+                        : '同体系设施'}
                   </span>
                   {isInPlaceUpgradeable ? (
-                    <StateTag tone="teal">支持原地升降级</StateTag>
+                    <StateTag tone="teal">原地补差升降级</StateTag>
                   ) : isIndependentLogistics ? (
                     <StateTag tone="orange">独立设施 · 不互升</StateTag>
                   ) : null}
@@ -815,20 +819,23 @@ export function BuildingDetailDialog({
           {recipes.length > 0 ? (
             <div className="space-y-2">
               {building.id === 'matrix_lab' || building.id === 'matrix_lab_mk2' ? (
-                <div className="space-y-1 rounded-[3px] border border-sky/40 bg-sky-soft/40 px-2.5 py-1.5 text-[11px] leading-relaxed text-fg-secondary tabular-nums">
-                  <div>
-                    科研上传模式提供左侧 6 个通用矩阵输入口（<span className="font-semibold text-fg-primary">in-0 ~ in-5</span>，不限定接口颜色，输入何种矩阵即自动接收归槽），每层合计基准上传速率{' '}
-                    <strong className="text-sky">
-                      {Number((4 * building.speedMultiplier).toFixed(1))}/m
-                    </strong>
-                    （当前最高堆叠 ×{maxStack} 层 ={' '}
-                    <strong className="text-teal">
-                      {Number((4 * building.speedMultiplier * maxStack).toFixed(1))}/m
-                    </strong>
-                    ）。
-                  </div>
-                  <div className="text-[10.5px] text-fg-muted">
-                    原版同步机制：仅消费左侧传送带输入槽中的矩阵（不从储物仓或背包自动抽取），多色课题按各色剩余成本比例共同分摊研究站总上传速率并同步扣减；缺少任一必需矩阵将触发缺料停机等待。支持在科技树编排最多 16 项科研队列，完成后自动无缝续研下一项。
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-sky/40 bg-sky-soft/40 px-2.5 py-1.5 text-[11px] tabular-nums">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-fg-primary">
+                    <span>科研上传模式</span>
+                    <HelpHint
+                      title="科研模式规则"
+                      side="bottom"
+                      align="start"
+                      content="左侧 6 个输入口不限颜色，接入任意矩阵自动归槽；多色课题按各色剩余成本比例共同分摊研究站总上传速率并同步扣减，缺任一色将停机等待。"
+                    />
+                  </span>
+                  <div className="flex items-center gap-2 text-fg-secondary">
+                    <span>
+                      单层 <strong className="text-sky">{Number((4 * building.speedMultiplier).toFixed(1))}/m</strong>
+                    </span>
+                    <span>
+                      ×{maxStack}层 <strong className="text-teal">{Number((4 * building.speedMultiplier * maxStack).toFixed(1))}/m</strong>
+                    </span>
                   </div>
                 </div>
               ) : null}
@@ -958,39 +965,41 @@ export function BuildingDetailDialog({
                 })}
               </div>
               {building.id === 'miner_mk2' ? (
-                <div className="space-y-1 rounded-[3px] border border-sky/40 bg-sky-soft/35 px-2.5 py-2 text-[11px] leading-relaxed text-fg-secondary tabular-nums">
-                  <div>
-                    <strong className="text-sky">100%~300% 超频采集：</strong>
-                    右侧检视栏可调节超频倍率，采集速率线性提升（最高 <strong className="text-teal">3.0×</strong>），工作功耗按超频倍率平方增长（100% <span className="text-amber">-1.20 MW</span> / 200% <span className="text-amber">-4.80 MW</span> / 300% <span className="text-danger">-10.80 MW</span>）。
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-sky/40 bg-sky-soft/35 px-2.5 py-1.5 text-[11px] tabular-nums">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <StateTag tone="blue">超频 100%~300%</StateTag>
+                    <StateTag tone="teal">内置 500 无人机直供池</StateTag>
                   </div>
-                  <div>
-                    <strong className="text-teal">无人机直取供应池：</strong>
-                    默认开启 <span className="font-semibold text-fg-primary">minerDirectSupply</span>，内置 <strong className="text-fg-primary">500</strong> 上限本地原矿池，同星球配置本地需求的 PLS / ILS 物流塔可直接派物流运输机飞来取矿，无需牵拉长距离传送带。
-                  </div>
+                  <HelpHint
+                    title="大型采矿机特性"
+                    content="支持 100%~300% 超频（功耗按倍率平方增长：-1.20 / -4.80 / -10.80 MW）；内置 500 上限本地原矿池，供同星 PLS/ILS 无人机直接飞来取矿。"
+                  />
                 </div>
               ) : null}
             </div>
           ) : building.id === 'traffic_monitor' ? (
-            <div className="space-y-2 rounded-[3px] border border-subtle bg-panel p-2.5 text-[11.5px] tabular-nums">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-subtle bg-panel px-2.5 py-2 text-[11.5px] tabular-nums">
               <div className="flex flex-wrap items-center gap-1.5">
                 <StateTag tone="teal">0 kW 零功耗直通</StateTag>
-                <StateTag tone="blue">透传集装层数与增产喷涂</StateTag>
-                <StateTag tone="orange">免分拣器</StateTag>
+                <StateTag tone="blue">透传集装与喷涂</StateTag>
+                <StateTag tone="orange">免分拣器 · 60~7200/m</StateTag>
               </div>
-              <p className="text-[11px] leading-relaxed text-fg-secondary">
-                串联在传送带主干路上实时测速，不损耗任何带宽、堆叠层数或增产喷涂点数。支持在检视栏设定目标流速阈值（<strong className="text-fg-primary">60 ~ 7200 /m</strong>）及触发条件：<strong className="text-amber">低于目标告警 (below)</strong>、<strong className="text-amber">高于目标告警 (above)</strong> 或 <strong className="text-danger">堵线停滞告警 (blocked)</strong>。触发告警时节点高亮警示并实时推送至顶栏与星图巡检告警徽章。
-              </p>
+              <HelpHint
+                title="流速监测器"
+                content="串联在主干路上无损测速，支持低于目标 / 高于目标 / 堵线停滞告警，并实时推送至顶栏与星图告警徽章。"
+              />
             </div>
           ) : building.id === 'geothermal_power_plant' ? (
-            <div className="space-y-2 rounded-[3px] border border-amber/40 bg-panel p-2.5 text-[11.5px] tabular-nums">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-amber/40 bg-panel px-2.5 py-2 text-[11.5px] tabular-nums">
               <div className="flex flex-wrap items-center gap-1.5">
-                <StateTag tone="orange">基准 +4.80 MW × 热流倍率</StateTag>
-                <StateTag tone="teal">第 1 顺位清洁常发电</StateTag>
-                <StateTag tone="blue">支持发电阵列并联</StateTag>
+                <StateTag tone="orange">+4.80 MW × 热流</StateTag>
+                <StateTag tone="teal">第 1 顺位清洁电</StateTag>
+                <StateTag tone="blue">支持阵列并联</StateTag>
               </div>
-              <p className="text-[11px] leading-relaxed text-fg-secondary">
-                左口免带直连 <strong className="text-amber">[MAG] 岩浆裂缝</strong>（预置于 [05] 熔岩硫酸星，地热丰度通常为 <strong className="text-fg-primary">100% ~ 140%</strong>），无需任何燃料即可全天候稳定输出 <strong className="text-teal">+4.80 ~ +6.72 MW/台</strong> 清洁电力。优先覆盖星球基础负载，与能量枢纽及燃料电站配合大幅节省燃料消耗。
-              </p>
+              <HelpHint
+                title="地热发电站"
+                content="左口免带直连 [MAG] 岩浆裂缝（[05] 熔岩硫酸星热流 100%~140%），免燃料稳定输出 +4.80~6.72 MW/台。"
+              />
             </div>
           ) : building.id === 'spray_coater' ? (
             <div className="space-y-2 text-[11.5px] tabular-nums">
@@ -1015,7 +1024,7 @@ export function BuildingDetailDialog({
                         <span>{item.name}</span>
                       </div>
                       <div className="text-[10.5px] text-fg-secondary">
-                        基准 {spec.baseCharges} 次 · 功耗 {spec.powerMultiplier.toFixed(1)}×
+                        {spec.baseCharges} 次 · 功耗 {spec.powerMultiplier.toFixed(1)}×
                       </div>
                       <div className="text-[10.5px] font-semibold text-teal">
                         额外 +{(spec.extraBonus * 100).toFixed(1).replace(/\.0$/, '')}% / 加速 +
@@ -1025,22 +1034,25 @@ export function BuildingDetailDialog({
                   );
                 })}
               </div>
-              <div className="rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5 text-[11px] text-fg-secondary">
-                左主口 [in-0] 进货、左药口 [in-1] 进增产剂；支持自喷涂增产剂（最多 +25% 喷涂次数），缺药或断电时主路货物原样直通，绝不堵塞产线。
+              <div className="flex items-center justify-between gap-2 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5 text-[11px] text-fg-secondary">
+                <span>[in-0] 主货 · [in-1] 药剂 · 支持自喷涂 (+25% 次数)</span>
+                <HelpHint
+                  title="喷涂机机制"
+                  content="已喷涂增产剂送入 [in-1] 可获最多 +25% 额外喷涂次数；缺药或停电时主路货物原样直通不堵带。"
+                />
               </div>
             </div>
           ) : building.id === 'automatic_piler' ? (
-            <div className="space-y-1.5 rounded-[3px] border border-subtle bg-panel p-2.5 text-[11.5px] tabular-nums">
-              <div className="flex flex-wrap items-center gap-2">
-                <StateTag tone="blue">当前集装上限 ×{maxBeltStack} 层</StateTag>
-                <StateTag tone="teal">
-                  蓝带等效吞吐 {900 * maxBeltStack}/m
-                </StateTag>
-                <StateTag tone="purple">最高支持 4 层 (3600/m)</StateTag>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-subtle bg-panel px-2.5 py-2 text-[11.5px] tabular-nums">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <StateTag tone="blue">当前 ×{maxBeltStack} 层</StateTag>
+                <StateTag tone="teal">蓝带 {900 * maxBeltStack}/m</StateTag>
+                <StateTag tone="purple">最高 ×4 层 (3600/m)</StateTag>
               </div>
-              <p className="text-[11px] leading-relaxed text-fg-secondary">
-                支持 [in-0] 与 [in-1] 双路同种货物汇流或单带自动叠层；研究「增产剂 Mk.II 与自动集装」开放 2 层（1800/m），研究「增产剂 Mk.III 与集装物流整合」开放 4 层（3600/m）。
-              </p>
+              <HelpHint
+                title="自动集装机"
+                content="支持 [in-0]/[in-1] 双路汇流或单带自动叠层；T20 开放 2 层，T25 开放 4 层。"
+              />
             </div>
           ) : building.id === 'orbital_collector' ? (
             <div className="space-y-2">
@@ -1088,8 +1100,12 @@ export function BuildingDetailDialog({
                   </span>
                 </div>
               </div>
-              <div className="rounded-[3px] border border-quantum/40 bg-quantum-soft/40 px-2.5 py-1.5 text-[11px] text-fg-secondary">
-                可部署于 [04] 环带气态巨星（产氢 120/m + 重氢 20/m）或 [07] 环带冰巨星（产可燃冰 120/m + 氢 60/m）；免电运行并内置 5000 上限星际供应池，支持开启了轨道取货的星际物流站直取。
+              <div className="flex items-center justify-between gap-2 rounded-[3px] border border-quantum/40 bg-quantum-soft/40 px-2.5 py-1.5 text-[11px] text-fg-secondary">
+                <span>[04] 气巨 / [07] 冰巨 · 免电 · 5000 星际供应池</span>
+                <HelpHint
+                  title="轨道采集器"
+                  content="部署于气态巨星或冰巨星赤道轨道点，免电运行并内置 5000 上限星际供应池，开启轨道取货的星际物流站可直接派船取货。"
+                />
               </div>
             </div>
           ) : building.id === 'fractionator' ? (
@@ -1131,25 +1147,22 @@ export function BuildingDetailDialog({
               </span>
             </div>
           ) : building.id === 'storage_mk1' || building.id === 'storage_mk2' ? (
-            <div className="space-y-1.5 rounded-[3px] border border-subtle bg-panel p-2.5 text-[11.5px] tabular-nums">
-              <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-subtle bg-panel px-2.5 py-2 text-[11.5px] tabular-nums">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <StateTag tone="blue">
                   {building.id === 'storage_mk2'
-                    ? `${STORAGE_MK2_SLOTS_PER_STACK} 格/层`
-                    : `${STORAGE_SLOTS_PER_STACK} 格/层`}
+                    ? `${STORAGE_MK2_SLOTS_PER_STACK} 格/层 (上限 ${STORAGE_MK2_SLOTS_PER_STACK * maxStack})`
+                    : `${STORAGE_SLOTS_PER_STACK} 格/层 (上限 ${STORAGE_SLOTS_PER_STACK * maxStack})`}
                 </StateTag>
                 <StateTag tone="teal">
-                  {building.id === 'storage_mk2'
-                    ? '6 进 6 出（六口独立过滤）'
-                    : '3 进 3 出（三口独立过滤）'}
+                  {building.id === 'storage_mk2' ? '6 进 6 出' : '3 进 3 出'}
                 </StateTag>
-                <StateTag tone="purple">最高堆叠 ×{maxStack} 层</StateTag>
+                <StateTag tone="purple">堆叠 ×{maxStack}</StateTag>
               </div>
-              <p className="text-[11px] leading-relaxed text-fg-secondary">
-                {building.id === 'storage_mk2'
-                  ? `大型储物仓单层容量 ${STORAGE_MK2_SLOTS_PER_STACK} 格（当前最高可堆叠至 ${STORAGE_MK2_SLOTS_PER_STACK * maxStack} 格），提供 6 进 6 出共 12 接口并支持 out-0 ~ out-5 六口独立物品过滤、锁格限流、同步供入建材库与右键查看/存取；可由储物仓原地补差价无损升级。`
-                  : `基础储物仓单层容量 ${STORAGE_SLOTS_PER_STACK} 格（当前最高可堆叠至 ${STORAGE_SLOTS_PER_STACK * maxStack} 格），提供 3 进 3 出接口并支持 out-0 ~ out-2 三口独立过滤、锁格限流与右键查看/存取；解锁 T13 后可原地补差价无损升级为大型储物仓。`}
-              </p>
+              <HelpHint
+                title="储物仓功能"
+                content="支持各出口独立物品过滤、锁格限流、装填配送运输机自动补给背包，以及右键查看/手动存取。"
+              />
             </div>
           ) : building.id === 'fluid_tank' ? (
             <div className="space-y-2">
@@ -1171,8 +1184,12 @@ export function BuildingDetailDialog({
                   </div>
                 ))}
               </div>
-              <div className="rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5 text-[11px] text-fg-secondary tabular-nums">
-                2 进 2 出流体专用储罐，单层容量 {FLUID_TANK_SLOTS_PER_STACK} 格（5000 单位），支持垂直堆叠与双出口独立流体过滤。
+              <div className="flex items-center justify-between gap-2 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5 text-[11px] text-fg-secondary tabular-nums">
+                <span>2 进 2 出 · {FLUID_TANK_SLOTS_PER_STACK} 格/层 (5000 单位)</span>
+                <HelpHint
+                  title="储液罐"
+                  content="流体专用容器，支持垂直堆叠与双出口独立流体过滤。"
+                />
               </div>
             </div>
           ) : building.id === 'planetary_logistics_station' ||
@@ -1226,10 +1243,20 @@ export function BuildingDetailDialog({
                   </>
                 ) : null}
               </div>
-              <div className="rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5 text-[11px] text-fg-secondary tabular-nums">
-                {building.id === 'interstellar_logistics_station'
-                  ? `5 物料供需槽（每槽上限 10000，支持本地 + 星际双模式），6 进 6 出（自动启用已解锁 ×${maxBeltStack} 层集装），母星系内免翘曲器，跨外星系每船消耗 2 枚；待机 -1.0 MW / 满飞 -10.0 MW。`
-                  : `3 物料供需槽（每槽上限 5000，支持本地供应 / 需求 / 仓储），4 进 4 出（自动启用已解锁 ×${maxBeltStack} 层集装），待机 -500 kW / 满飞 -4.0 MW。`}
+              <div className="flex items-center justify-between gap-2 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5 text-[11px] text-fg-secondary tabular-nums">
+                <span>
+                  {building.id === 'interstellar_logistics_station'
+                    ? `5 槽 (10000/槽) · 6 进 6 出 · 集装 ×${maxBeltStack} · -1~-10 MW`
+                    : `3 槽 (5000/槽) · 4 进 4 出 · 集装 ×${maxBeltStack} · -0.5~-4 MW`}
+                </span>
+                <HelpHint
+                  title={building.name}
+                  content={
+                    building.id === 'interstellar_logistics_station'
+                      ? '支持本地 + 星际双模式，出口自动启用已解锁集装层数；母星系内免翘曲器，跨外星系每船消耗 2 枚。'
+                      : '支持同星球本地供应 / 需求 / 仓储，出口自动启用已解锁集装层数。'
+                  }
+                />
               </div>
             </div>
           ) : building.id === 'accumulator_node' ? (
@@ -1290,14 +1317,17 @@ export function BuildingDetailDialog({
                   <span className="font-semibold text-amber">放电 +45 MW (Mk.III +90 MW)</span>
                 </div>
               </div>
-              <div className="rounded-[3px] border border-teal/40 bg-teal-soft/30 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-fg-secondary">
-                <strong className="text-teal">放电优先级 & 喷涂永久加速：</strong>
-                放电模式享有第 2 顺位供电（优先于燃料电厂省燃料，清洁电充足时 0 消耗满蓄电器）。输入增产喷涂蓄电器时充放电功率乘以 <strong className="text-fg-primary">(1 + speedBonus)</strong>（Mk.I 56.25 MW / Mk.II 67.5 MW / Mk.III <strong className="text-amber">90.0 MW</strong>），并完整保留喷涂点数输出下游，一次喷涂永久循环提速。
+              <div className="flex items-center justify-between gap-2 rounded-[3px] border border-teal/40 bg-teal-soft/30 px-2.5 py-1.5 text-[11px] text-fg-secondary">
+                <span>第 2 顺位放电 · 喷涂蓄电器最高 ±90 MW 且保留喷涂</span>
+                <HelpHint
+                  title="能量枢纽机制"
+                  content="放电享有第 2 顺位供电（优先于燃料电厂省燃料，清洁电充足时 0 消耗）。喷涂蓄电器功率乘以 (1+speedBonus) 且输出完整保留喷涂点数。"
+                />
               </div>
             </div>
           ) : building.id === 'mini_fusion_plant' ? (
-            <div className="space-y-2 text-[11.5px] tabular-nums">
-              <div className="inline-flex flex-wrap items-center gap-2 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5 text-[11.5px] tabular-nums">
+              <div className="inline-flex flex-wrap items-center gap-2">
                 <GameIcon
                   kind="item"
                   id="deuteron_fuel_rod"
@@ -1306,18 +1336,18 @@ export function BuildingDetailDialog({
                   fallbackCode="DFR"
                   fallbackTone="blue"
                 />
-                <span className="font-semibold text-fg-primary">氘核燃料棒 ×1.0/m</span>
+                <span className="font-semibold text-fg-primary">氘核棒 ×1.0/m</span>
                 <ArrowRight className="h-3.5 w-3.5 text-teal" />
-                <span className="font-bold text-teal">稳定清洁发电 +15.00 MW (Mk.III +18.75 MW)</span>
+                <span className="font-bold text-teal">+15.00 MW (Mk.III +18.75 MW)</span>
               </div>
-              <div className="rounded-[3px] border border-amber/40 bg-amber-soft/25 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-fg-secondary">
-                <strong className="text-amber">按需节流 & 喷涂增产不增耗：</strong>
-                按电网剩余缺口等比例节流慢烧燃料（空载 0 消耗）。输入增产喷涂燃料棒时总能量与最大功率同步乘以 <strong className="text-fg-primary">(1 + extraBonus)</strong>（Mk.I 16.88 MW / Mk.II 18.00 MW / Mk.III <strong className="text-teal">18.75 MW</strong>），单棒燃烧时长不变，增产不增耗。
-              </div>
+              <HelpHint
+                title="聚变节流与喷涂"
+                content="按电网剩余缺口节流省棒（空载 0 消耗）。喷涂燃料棒使总能量与功率同乘 (1+extraBonus)，增产不增耗。"
+              />
             </div>
           ) : building.id === 'artificial_star' ? (
-            <div className="space-y-2 text-[11.5px] tabular-nums">
-              <div className="inline-flex flex-wrap items-center gap-2 rounded-[3px] border border-amber/40 bg-panel px-2.5 py-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-amber/40 bg-panel px-2.5 py-1.5 text-[11.5px] tabular-nums">
+              <div className="inline-flex flex-wrap items-center gap-2">
                 <GameIcon
                   kind="item"
                   id="antimatter_fuel_rod"
@@ -1326,22 +1356,22 @@ export function BuildingDetailDialog({
                   fallbackCode="AFR"
                   fallbackTone="red"
                 />
-                <span className="font-semibold text-fg-primary">反物质燃料棒 ×0.5/m</span>
+                <span className="font-semibold text-fg-primary">反物质棒 ×0.5/m</span>
                 <ArrowRight className="h-3.5 w-3.5 text-amber" />
-                <span className="font-bold text-amber">终极稳定发电 +72.00 MW (Mk.III +144.0 MW)</span>
+                <span className="font-bold text-amber">+72.00 MW (Mk.III +144.0 MW)</span>
               </div>
-              <div className="rounded-[3px] border border-amber/40 bg-amber-soft/25 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-fg-secondary">
-                <strong className="text-amber">按需节流 & 喷涂功率翻倍：</strong>
-                按电网剩余缺口等比例节流省棒。输入增产喷涂反物质燃料棒时最大发电功率与满载耗棒速率同步乘以 <strong className="text-fg-primary">(1 + speedBonus)</strong>（Mk.I 90.0 MW / Mk.II 108.0 MW / Mk.III <strong className="text-amber">144.0 MW</strong>），单棒总能量不变，单台功率密度翻倍。
-              </div>
+              <HelpHint
+                title="人造恒星节流与喷涂"
+                content="按电网剩余缺口节流省棒。喷涂反物质棒使最大功率与耗棒率同乘 (1+speedBonus)，Mk.III 单台爆发 +144.0 MW。"
+              />
             </div>
           ) : building.id === 'ray_receiver' ? (
             <div className="space-y-1.5 text-[11.5px] tabular-nums">
               <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                 <div className="rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
-                  <div className="font-bold text-teal">⚡ 并网发电模式</div>
+                  <div className="font-bold text-teal">⚡ 并网发电 ({(rayTransmissionEff * 100).toFixed(1)}%)</div>
                   <div className="text-[10.5px] text-fg-secondary">
-                    当前传输效率 {(rayTransmissionEff * 100).toFixed(1)}% · 并网输出 +15.00 MW/台（未喷涂透镜 +30 MW / Mk.III 喷涂透镜 <strong className="text-teal">+60.00 MW</strong>）
+                    +15 MW（透镜 +30 / Mk.III 透镜 <strong className="text-teal">+60 MW</strong>）
                   </div>
                 </div>
                 <div className="rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5">
@@ -1354,25 +1384,29 @@ export function BuildingDetailDialog({
                       fallbackCode="CPH"
                       fallbackTone="orange"
                     />
-                    <span>☀ 光子生成模式 [T28]</span>
+                    <span>光子生成 [T32]</span>
                   </div>
                   <div className="text-[10.5px] text-fg-secondary">
-                    请求 60 MW 戴森功率 → 凝聚 3.0/m 临界光子（未喷涂透镜 6.0/m / Mk.III 喷涂透镜 <strong className="text-amber">12.0/m</strong>）
+                    3.0/m（透镜 6.0 / Mk.III 透镜 <strong className="text-amber">12.0/m</strong>）
                   </div>
                 </div>
               </div>
-              <div className="flex items-center gap-1.5 rounded-[3px] border border-teal/40 bg-teal-soft/30 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-fg-secondary">
-                <GameIcon
-                  kind="item"
-                  id="graviton_lens"
-                  size={15}
-                  alt="引力透镜"
-                  fallbackCode="LEN"
-                  fallbackTone="teal"
-                />
-                <span>
-                  可选在 [in-0] 输入引力透镜（仅耗 0.05/m）触发催化：未喷涂 <strong className="text-teal">2.0×</strong>；增产喷涂透镜倍率升至 <strong className="text-fg-primary">2×(1+speedBonus)</strong>（Mk.I 2.5× / Mk.II 3.0× / Mk.III <strong className="text-amber">4.0×</strong>，最高 60 MW 或 12.0 光子/m）。
+              <div className="flex items-center justify-between gap-2 rounded-[3px] border border-teal/40 bg-teal-soft/30 px-2.5 py-1.5 text-[11px] text-fg-secondary">
+                <span className="inline-flex items-center gap-1.5">
+                  <GameIcon
+                    kind="item"
+                    id="graviton_lens"
+                    size={15}
+                    alt="引力透镜"
+                    fallbackCode="LEN"
+                    fallbackTone="teal"
+                  />
+                  <span>[in-0] 引力透镜 0.05/m → 2.0× ~ 4.0× 催化</span>
                 </span>
+                <HelpHint
+                  title="引力透镜催化"
+                  content="未喷涂透镜 2.0×；喷涂透镜倍率升至 2×(1+speedBonus)（Mk.I 2.5× / Mk.II 3.0× / Mk.III 4.0×）。"
+                />
               </div>
             </div>
           ) : building.id === 'vertical_launching_silo' ? (
@@ -1470,9 +1504,12 @@ export function BuildingDetailDialog({
                   );
                 })}
               </div>
-              <div className="rounded-[3px] border border-amber/40 bg-amber-soft/25 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-fg-secondary tabular-nums">
-                <strong className="text-amber">按需节流 & 喷涂增产不增耗：</strong>
-                按电网剩余缺口等比例节流慢烧燃料（清洁电/能量枢纽足够时 0 耗燃料）。输入增产喷涂燃料时总热量与最大发电功率同步乘以 <strong className="text-fg-primary">(1 + extraBonus)</strong>（Mk.I 2.43 MW / Mk.II 2.59 MW / Mk.III <strong className="text-teal">2.70 MW</strong>），满载燃烧时长不变、增产不增耗。
+              <div className="flex items-center justify-between gap-2 rounded-[3px] border border-amber/40 bg-amber-soft/25 px-2.5 py-1.5 text-[11px] text-fg-secondary tabular-nums">
+                <span>第 3 顺位按需节流 · 喷涂燃料最高 +2.70 MW 不增耗</span>
+                <HelpHint
+                  title="火力发电节流与喷涂"
+                  content="清洁电/能量枢纽充足时 0 耗燃料。喷涂燃料使总热量与功率同乘 (1+extraBonus)（Mk.I 2.43 / Mk.II 2.59 / Mk.III 2.70 MW），满载燃烧时长不变。"
+                />
               </div>
             </div>
           ) : building.id === 'em_rail_ejector' ? (

@@ -38,6 +38,7 @@ import {
   AppSelect,
   AppSwitch,
   GameIcon,
+  HelpHint,
   KvRow,
   ModuleBox,
   NumberStepper,
@@ -882,7 +883,13 @@ function SelectedNodeInspector({
             {isSolid ? (
               <div className="space-y-1.5 rounded-[3px] border border-subtle bg-panel p-2 tabular-nums">
                 <div className="flex items-center justify-between gap-1 text-[11px] font-semibold">
-                  <span className="text-fg-primary">固体矿脉储量遥测</span>
+                  <span className="inline-flex items-center gap-1 text-fg-primary">
+                    <span>固体矿脉储量遥测</span>
+                    <HelpHint
+                      title="储量与矿物利用"
+                      content={`「矿物利用」每级减耗 6%（当前按 ${consumptionPct}% 扣减储量），储量归零后接入矿机将停机。`}
+                    />
+                  </span>
                   <StateTag
                     tone={
                       veinRemaining <= 0
@@ -924,16 +931,19 @@ function SelectedNodeInspector({
                   value={`${consumptionPct}%`}
                   tone={veinUtilLevel > 0 ? 'purple' : 'blue'}
                 />
-                <p className="text-[10px] leading-snug text-fg-muted">
-                  「矿物利用」每级减耗 6%（当前按 {consumptionPct}% 扣减储量），储量归零后接入矿机将报 STARVED 停机。
-                </p>
               </div>
             ) : null}
 
             {isOil ? (
               <div className="space-y-1.5 rounded-[3px] border border-amber/40 bg-panel p-2 tabular-nums">
                 <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-amber">
-                  <span>原油渗出点半衰遥测</span>
+                  <span className="inline-flex items-center gap-1">
+                    <span>原油渗出点半衰遥测</span>
+                    <HelpHint
+                      title="原油半衰衰减"
+                      content="每累计开采 80,000 单位原油产量减半，衰减至保底 6.0 /m 后永不断流。"
+                    />
+                  </span>
                   <StateTag tone={oilEffectiveYield <= 6.05 ? 'orange' : 'teal'}>
                     {oilEffectiveYield.toFixed(1)} /m
                   </StateTag>
@@ -952,35 +962,24 @@ function SelectedNodeInspector({
                   value="6.0 /m (永不枯竭)"
                   tone="blue"
                 />
-                <p className="text-[10px] leading-snug text-fg-muted">
-                  每累计开采 25,000 单位原油产量减半，衰减至保底 6.0 /m 后永不断流。
-                </p>
               </div>
             ) : null}
 
             {isSolid ? (
-              <div className="space-y-1.5 rounded-[3px] border border-teal/40 bg-teal-soft p-2">
-                <div className="text-[12px] font-semibold text-teal">
-                  矿脉手动采集
-                </div>
-                <p className="text-[11.5px] leading-relaxed text-fg-secondary">
-                  可直接手动采集天然 {resItem.name} 进入背包，用于背包内手搓或应急补料。
-                </p>
-                <AppButton
-                  size="sm"
-                  variant="primary"
-                  disabled={isVisitor || veinRemaining <= 0}
-                  onClick={() => handleMineSolidVein(data.veinResource!)}
-                  className="w-full"
-                >
-                  <Pickaxe className="h-3.5 w-3.5" />
-                  <span>
-                    {veinRemaining <= 0
-                      ? '矿脉已枯竭'
-                      : `手动采集 ${resItem.name} +5`}
-                  </span>
-                </AppButton>
-              </div>
+              <AppButton
+                size="sm"
+                variant="primary"
+                disabled={isVisitor || veinRemaining <= 0}
+                onClick={() => handleMineSolidVein(data.veinResource!)}
+                className="w-full"
+              >
+                <Pickaxe className="h-3.5 w-3.5" />
+                <span>
+                  {veinRemaining <= 0
+                    ? '矿脉已枯竭'
+                    : `手动采集 ${resItem.name} +5`}
+                </span>
+              </AppButton>
             ) : null}
           </div>
         );
@@ -997,6 +996,10 @@ function SelectedNodeInspector({
               <span className="inline-flex items-center gap-1">
                 <Flame className="h-3.5 w-3.5" />
                 <span>天然地热岩浆裂缝</span>
+                <HelpHint
+                  title="地热发电接入"
+                  content="不可拆除天然地热源；使用 [GEO] 地热发电站左口免带直连即可免燃料持续并网供电。"
+                />
               </span>
               <StateTag tone="orange">{strengthPct}% 热流</StateTag>
             </div>
@@ -1014,9 +1017,6 @@ function SelectedNodeInspector({
               value={Math.min(1, strength / 1.5)}
               tone="orange"
             />
-            <p className="text-[10px] leading-snug text-fg-muted">
-              不可拆除天然地热源；使用 [GEO] 地热发电站左口免带直连即可免燃料持续并网供电。
-            </p>
           </div>
         );
       })() : null}
@@ -1093,7 +1093,13 @@ function SelectedNodeInspector({
             </div>
 
             <div className="space-y-1 border-t border-subtle pt-1.5">
-              <span className="text-[10.5px] text-fg-muted">告警触发条件</span>
+              <div className="flex items-center justify-between">
+                <span className="text-[10.5px] text-fg-muted">告警触发条件</span>
+                <HelpHint
+                  title="流速监测器"
+                  content="0 kW 零功耗透传集装层数与增产喷涂；触发告警时同步推送至顶栏与星图巡检告警徽章。"
+                />
+              </div>
               <div className="grid grid-cols-3 gap-1">
                 {MONITOR_CONDITION_OPTIONS.map((opt) => (
                   <AppButton
@@ -1111,9 +1117,6 @@ function SelectedNodeInspector({
                   </AppButton>
                 ))}
               </div>
-              <p className="text-[9.5px] leading-snug text-fg-muted">
-                0 kW 零功耗透传集装层数与增产喷涂；触发告警时同步推送至顶栏与星图巡检告警徽章。
-              </p>
             </div>
           </div>
         );
@@ -1360,16 +1363,15 @@ function SelectedNodeInspector({
             </div>
 
             {isSpeedupOnly ? (
-              <div className="space-y-1 rounded-[2px] border border-amber/40 bg-amber-soft px-2 py-1.5 text-[10.5px]">
-                <div className="flex items-center justify-between gap-1">
-                  <span className="font-semibold text-amber">
-                    当前配方强制生产加速
-                  </span>
-                  <StateTag tone="orange">仅限加速</StateTag>
-                </div>
-                <p className="leading-snug text-fg-secondary">
-                  原版规则：该配方（如反物质裂解、绿糖制翘曲器等）不可触发额外产出，仅生效生产加速 (+25%~100%)。
-                </p>
+              <div className="flex items-center justify-between gap-1 rounded-[2px] border border-amber/40 bg-amber-soft px-2 py-1.5 text-[10.5px]">
+                <span className="inline-flex items-center gap-1 font-semibold text-amber">
+                  <span>仅限生产加速</span>
+                  <HelpHint
+                    title="增产加速限制"
+                    content="该配方（如反物质裂解、绿糖制翘曲器等）不可触发额外产出，仅生效生产加速 (+25%~100%)。"
+                  />
+                </span>
+                <StateTag tone="orange">+25%~100%</StateTag>
               </div>
             ) : (
               <div className="grid grid-cols-2 gap-1.5">
@@ -1433,6 +1435,10 @@ function SelectedNodeInspector({
               <span className="inline-flex items-center gap-1">
                 <Sparkles className="h-3.5 w-3.5" />
                 <span>增产喷涂机状态</span>
+                <HelpHint
+                  title="自喷涂与防堵机制"
+                  content="已喷涂的增产剂送入 [in-1] 可获最多 +25% 额外喷涂次数（如 Mk.III 60→75 次）。缺药或停电时主路货物原样直通，绝不卡带。"
+                />
               </span>
               <StateTag tone={spec ? 'orange' : 'muted'}>
                 {spec ? `Mk.${PROLIFERATOR_ROMAN[spec.tier]}` : '待装药'}
@@ -1459,10 +1465,6 @@ function SelectedNodeInspector({
                 tone="blue"
               />
             ) : null}
-            <p className="rounded-[2px] border border-subtle bg-header px-2 py-1 text-[10px] leading-snug text-fg-secondary">
-              自喷涂提示：已喷涂的增产剂送入 [in-1] 可获最多{' '}
-              <strong className="text-teal">+25%</strong> 额外喷涂次数（如 Mk.III 60→75 次）。缺药或停电时主路货物原样直通，绝不卡带。
-            </p>
           </div>
         );
       })() : null}
@@ -1474,6 +1476,10 @@ function SelectedNodeInspector({
             <span className="inline-flex items-center gap-1">
               <Layers className="h-3.5 w-3.5" />
               <span>自动集装叠层状态</span>
+              <HelpHint
+                title="自动集装规则"
+                content="支持双口汇流或单带自动叠层；研究「增产剂 Mk.III 与集装物流整合」后最高支持 4 层集装（蓝带 3600/m）。"
+              />
             </span>
             <StateTag tone="blue">×{maxBeltStack} 层上限</StateTag>
           </div>
@@ -1487,48 +1493,38 @@ function SelectedNodeInspector({
             value={`×${runtime?.piledLayers ?? maxBeltStack} 层`}
             tone="blue"
           />
-          <p className="rounded-[2px] border border-subtle bg-header px-2 py-1 text-[10px] leading-snug text-fg-secondary">
-            支持双口汇流或单带自动叠层；解锁「增产剂 Mk.III 与集装物流整合」后最高支持 4 层集装（3600/m）。
-          </p>
         </div>
       ) : null}
 
       {/* Stack / Parallel Count Stepper */}
       {buildingDef.stackKind !== 'none' ? (
-        <div className="space-y-1">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-[11px] text-fg-secondary">
-                {buildingDef.stackKind === 'vertical'
-                  ? '垂直堆叠层数'
-                  : buildingDef.stackKind === 'generator'
-                    ? '发电 / 发射阵列台数'
-                    : '紧凑阵列台数'}
-              </div>
-              <div className="text-[9.5px] text-fg-muted tabular-nums">
-                当前科技上限: ×{maxStack}
-                {isSlotStorage && storageCapMetrics
-                  ? ` · 共 ${storageSlotLimit} 格 (${storageCapPrefix}${storageCapMetrics.maxItemCapacity.toLocaleString()})`
-                  : buildingDef.powerKw < 0
-                    ? ' · 停工 5% 待机'
-                    : ''}
-              </div>
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[11px] text-fg-secondary">
+              {buildingDef.stackKind === 'vertical'
+                ? '垂直堆叠层数'
+                : buildingDef.stackKind === 'generator'
+                  ? '发电 / 发射阵列台数'
+                  : '紧凑阵列台数'}
             </div>
-            <NumberStepper
-              value={data.stackCount}
-              min={1}
-              max={maxStack}
-              disabled={isVisitor}
-              onChange={(next) => {
-                tryChangeNodeStackCount(nodeId, next);
-              }}
-            />
+            <div className="text-[9.5px] text-fg-muted tabular-nums">
+              上限 ×{maxStack}
+              {isSlotStorage && storageCapMetrics
+                ? ` · ${storageSlotLimit} 格 (${storageCapPrefix}${storageCapMetrics.maxItemCapacity.toLocaleString()})`
+                : buildingDef.powerKw < 0
+                  ? ' · 停工 5% 待机'
+                  : ''}
+            </div>
           </div>
-          {buildingDef.powerKw < 0 ? (
-            <div className="text-[9.5px] text-fg-muted">
-              节能机制：停工（IDLE / STARVED / BLOCKED）时自动降至额定功耗 5% 待机。
-            </div>
-          ) : null}
+          <NumberStepper
+            value={data.stackCount}
+            min={1}
+            max={maxStack}
+            disabled={isVisitor}
+            onChange={(next) => {
+              tryChangeNodeStackCount(nodeId, next);
+            }}
+          />
         </div>
       ) : null}
 
@@ -1606,11 +1602,12 @@ function SelectedNodeInspector({
           <div className="space-y-1.5 rounded-[3px] border border-subtle bg-panel px-2 py-2">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="text-[11px] font-semibold text-fg-primary">
-                  仓储配送至背包
-                </div>
-                <div className="text-[9.5px] text-fg-muted">
-                  需装填配送运输机 · 按背包配额自动补给
+                <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-fg-primary">
+                  <span>仓储配送至背包</span>
+                  <HelpHint
+                    title="配送至背包"
+                    content="装填配送运输机（30/m·架，30~90 kW）后，按背包内设置的物品配额自动补给。"
+                  />
                 </div>
               </div>
               <AppSwitch
@@ -1694,11 +1691,12 @@ function SelectedNodeInspector({
 
             <div className="flex items-center justify-between gap-2 border-t border-subtle pt-1.5">
               <div className="min-w-0">
-                <div className="text-[11px] font-semibold text-fg-primary">
-                  自动回收背包超额配额物品
-                </div>
-                <div className="text-[9.5px] text-fg-muted">
-                  背包超出配额且匹配本仓物品时，配送机自动抽回入仓
+                <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-fg-primary">
+                  <span>自动回收超额物品</span>
+                  <HelpHint
+                    title="超额自动回收"
+                    content="背包内物品超出配额且与本仓物品匹配时，配送机自动将其抽回入仓。"
+                  />
                 </div>
               </div>
               <AppSwitch
@@ -1713,8 +1711,12 @@ function SelectedNodeInspector({
 
             <div className="space-y-1.5 border-t border-subtle pt-1.5">
               <div className="flex items-center justify-between text-[10.5px]">
-                <span className="font-semibold text-fg-primary">
-                  同星球箱间配送角色
+                <span className="inline-flex items-center gap-1 font-semibold text-fg-primary">
+                  <span>同星箱间配送</span>
+                  <HelpHint
+                    title="箱间配送"
+                    content="同星球内供方/需方储物仓任一端装填配送运输机（30/m·架），即可自动点对点飞运指定物料。"
+                  />
                 </span>
                 <StateTag
                   tone={
@@ -1762,11 +1764,6 @@ function SelectedNodeInspector({
                     ariaLabel="箱间配送指定物品"
                     className="h-7 text-[11px]"
                   />
-                  <div className="text-[9.5px] leading-snug text-fg-muted tabular-nums">
-                    {currentBots > 0
-                      ? `同星球供需储物仓自动点对点飞运（当前运力 ${currentBots * 30}/m）`
-                      : '提示：需在供方或需方储物仓装填配送运输机方可起飞搬运（30/m·架）'}
-                  </div>
                 </div>
               ) : null}
             </div>
@@ -1895,11 +1892,12 @@ function SelectedNodeInspector({
           <div className="space-y-1.5 rounded-[3px] border border-subtle bg-panel px-2 py-2">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="text-[11px] font-semibold text-fg-primary">
-                  仓储配送至背包
-                </div>
-                <div className="text-[9.5px] text-fg-muted">
-                  需装填配送运输机 · 按背包配额自动补给
+                <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-fg-primary">
+                  <span>仓储配送至背包</span>
+                  <HelpHint
+                    title="配送至背包"
+                    content="装填配送运输机（30/m·架，30~90 kW）后，按背包内设置的物品配额自动补给。"
+                  />
                 </div>
               </div>
               <AppSwitch
@@ -1983,11 +1981,12 @@ function SelectedNodeInspector({
 
             <div className="flex items-center justify-between gap-2 border-t border-subtle pt-1.5">
               <div className="min-w-0">
-                <div className="text-[11px] font-semibold text-fg-primary">
-                  自动回收背包超额配额物品
-                </div>
-                <div className="text-[9.5px] text-fg-muted">
-                  背包超出配额且匹配本仓物品时，配送机自动抽回入仓
+                <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-fg-primary">
+                  <span>自动回收超额物品</span>
+                  <HelpHint
+                    title="超额自动回收"
+                    content="背包内物品超出配额且与本仓物品匹配时，配送机自动将其抽回入仓。"
+                  />
                 </div>
               </div>
               <AppSwitch
@@ -2002,8 +2001,12 @@ function SelectedNodeInspector({
 
             <div className="space-y-1.5 border-t border-subtle pt-1.5">
               <div className="flex items-center justify-between text-[10.5px]">
-                <span className="font-semibold text-fg-primary">
-                  同星球箱间配送角色
+                <span className="inline-flex items-center gap-1 font-semibold text-fg-primary">
+                  <span>同星箱间配送</span>
+                  <HelpHint
+                    title="箱间配送"
+                    content="同星球内供方/需方储物仓任一端装填配送运输机（30/m·架），即可自动点对点飞运指定物料。"
+                  />
                 </span>
                 <StateTag
                   tone={
@@ -2051,11 +2054,6 @@ function SelectedNodeInspector({
                     ariaLabel="箱间配送指定物品"
                     className="h-7 text-[11px]"
                   />
-                  <div className="text-[9.5px] leading-snug text-fg-muted tabular-nums">
-                    {currentBots > 0
-                      ? `同星球供需储物仓自动点对点飞运（当前运力 ${currentBots * 30}/m）`
-                      : '提示：需在供方或需方储物仓装填配送运输机方可起飞搬运（30/m·架）'}
-                  </div>
                 </div>
               ) : null}
             </div>
@@ -2465,7 +2463,13 @@ function SelectedNodeInspector({
                 </div>
 
                 <div className="flex items-center justify-between gap-1.5">
-                  <span className="text-[10px] text-fg-muted">机库装载</span>
+                  <span className="inline-flex items-center gap-1 text-[10px] text-fg-muted">
+                    <span>机库装载</span>
+                    <HelpHint
+                      title="空间翘曲器规则"
+                      content="同星系免消耗；跨外星系（[05]/[06]）每船派发消耗 2 枚翘曲器，由物流槽或传送带送入可自动补至 50 枚。"
+                    />
+                  </span>
                   <NumberStepper
                     value={currentWarpers}
                     min={0}
@@ -2514,18 +2518,18 @@ function SelectedNodeInspector({
                     全部取回
                   </AppButton>
                 </div>
-
-                <p className="text-[9.5px] leading-snug text-fg-muted">
-                  同星系免消耗；跨外星系（[05]/[06]）每船派发消耗 2 枚翘曲器（物流槽或传送带送入可自动补至 50 枚）。
-                </p>
               </div>
             ) : null}
 
             {/* Dispatch Rules: Min Load Percent + ILS Orbital Collection */}
             <div className="space-y-1.5 rounded-[2px] border border-subtle bg-header p-1.5 tabular-nums">
               <div className="flex items-center justify-between text-[10.5px]">
-                <span className="font-semibold text-fg-primary">
-                  起飞最低装载量
+                <span className="inline-flex items-center gap-1 font-semibold text-fg-primary">
+                  <span>起飞最低装载量</span>
+                  <HelpHint
+                    title="最低起飞装载量"
+                    content={`供方存量或需方缺口低于单趟运载量 × ${data.minLoadPercent ?? 10}% 时暂缓派发载具，避免空跑浪费电力与翘曲器。`}
+                  />
                 </span>
                 <span className="font-bold text-teal">
                   {data.minLoadPercent ?? 10}%
@@ -2547,20 +2551,16 @@ function SelectedNodeInspector({
                   </AppButton>
                 ))}
               </div>
-              <p className="text-[9.5px] leading-snug text-fg-muted">
-                供方存量或需方缺口低于单趟运载量 × {data.minLoadPercent ?? 10}% 时暂缓派发载具。
-              </p>
 
               {isIls ? (
                 <div className="flex items-center justify-between gap-2 border-t border-subtle pt-1.5">
-                  <div className="min-w-0">
-                    <div className="text-[10.5px] font-semibold text-fg-primary">
-                      前往气态/冰巨星轨道采集器取货
-                    </div>
-                    <div className="text-[9.5px] text-fg-muted">
-                      关闭后仅与其他星际物流塔互通，不向 [ORB] 派船
-                    </div>
-                  </div>
+                  <span className="inline-flex min-w-0 items-center gap-1 text-[10.5px] font-semibold text-fg-primary">
+                    <span className="truncate">轨道采集器取货</span>
+                    <HelpHint
+                      title="气巨/冰巨轨道取货"
+                      content="开启后自动向 [04] 气态巨星与 [07] 冰巨星的轨道采集器派船取货；关闭后仅与其他星际物流塔互通。"
+                    />
+                  </span>
                   <AppSwitch
                     checked={data.collectFromOrbital !== false}
                     disabled={isVisitor}
@@ -2782,7 +2782,13 @@ function SelectedNodeInspector({
         return (
           <div className="space-y-1.5 border-t border-subtle pt-2 tabular-nums">
             <div className="flex items-center justify-between text-[11px]">
-              <span className="font-semibold text-fg-muted">能量枢纽工作模式</span>
+              <span className="inline-flex items-center gap-1 font-semibold text-fg-muted">
+                <span>能量枢纽工作模式</span>
+                <HelpHint
+                  title="能量枢纽充放电规则"
+                  content="充电模式消耗电网余电将空蓄电器充至满蓄电器（Mk.III 喷涂达 -90 MW/台）；放电模式享有第 2 顺位供电（优先于燃料电厂省燃料），输出完整保留喷涂点数。"
+                />
+              </span>
               <StateTag
                 tone={
                   data.exchangerMode === 'charge'
@@ -2847,13 +2853,6 @@ function SelectedNodeInspector({
                       : 'muted'
                 }
               />
-              <p className="text-[10px] leading-snug text-fg-secondary">
-                {data.exchangerMode === 'charge'
-                  ? '充电模式：输入空蓄电器 → 输出满蓄电器（完整保留喷涂点数，Mk.III 达 -90 MW/台）。'
-                  : data.exchangerMode === 'discharge'
-                    ? '第 2 顺位优先放电省燃料：清洁电充足时待机 0 消耗满蓄电器，输出完整保留喷涂点数。'
-                    : '待机模式：停止电池充放与电网功率交换 (0 MW)。'}
-              </p>
             </div>
           </div>
         );
@@ -2866,8 +2865,12 @@ function SelectedNodeInspector({
             <span className="inline-flex items-center gap-1">
               <Flame className="h-3.5 w-3.5" />
               <span>地热发电站遥测</span>
+              <HelpHint
+                title="地热发电机制"
+                content="左口免带直连 [MAG] 岩浆裂缝即可免燃料全额常发电，第 1 顺位优先覆盖电网负载。"
+              />
             </span>
-            <StateTag tone="teal">第 1 顺位清洁电</StateTag>
+            <StateTag tone="teal">第 1 顺位</StateTag>
           </div>
           <KvRow
             label="实时并网出力"
@@ -2876,12 +2879,9 @@ function SelectedNodeInspector({
           />
           <KvRow
             label="额定基准出力"
-            value={`+${(4.8 * data.stackCount).toFixed(2)} MW × 裂缝热流倍率 (×${data.stackCount})`}
+            value={`+${(4.8 * data.stackCount).toFixed(2)} MW × 热流 (×${data.stackCount})`}
             tone="orange"
           />
-          <p className="text-[10px] leading-snug text-fg-muted">
-            左口免带直连 [MAG] 岩浆裂缝即可免燃料全额常发电，优先覆盖电网负载并节省燃料电厂耗油。
-          </p>
         </div>
       ) : null}
 
@@ -2900,7 +2900,11 @@ function SelectedNodeInspector({
             <div className="flex items-center justify-between text-[11px] font-semibold text-amber">
               <span className="inline-flex items-center gap-1">
                 <Flame className="h-3.5 w-3.5" />
-                <span>火力发电厂节流遥测</span>
+                <span>火力发电厂遥测</span>
+                <HelpHint
+                  title="火力发电节流规则"
+                  content="第 3 顺位按电网剩余缺口节流烧燃料（清洁电与能量枢纽充足时 0 耗燃料）；喷涂燃料可额外增产发电最高 +25% 不增耗。"
+                />
               </span>
               <StateTag tone={fuelSpec ? 'teal' : 'orange'}>
                 {fuelSpec ? `Mk.${PROLIFERATOR_ROMAN[fuelSpec.tier]}` : '1.00×'}
@@ -2924,14 +2928,11 @@ function SelectedNodeInspector({
               label="燃料喷涂增产加成"
               value={
                 fuelSpec
-                  ? `Mk.${PROLIFERATOR_ROMAN[fuelSpec.tier]} · +${(fuelSpec.extraBonus * 100).toFixed(1).replace(/\.0$/, '')}% (不增耗)`
-                  : '未喷涂（Mk.III 可升至 +2.70 MW/台）'
+                  ? `Mk.${PROLIFERATOR_ROMAN[fuelSpec.tier]} · +${(fuelSpec.extraBonus * 100).toFixed(1).replace(/\.0$/, '')}%`
+                  : '未喷涂 (最高 +25%)'
               }
               tone={fuelSpec ? 'teal' : 'muted'}
             />
-            <p className="text-[10px] leading-snug text-fg-muted">
-              第 3 顺位按剩余缺口节流烧燃料（清洁电与能量枢纽优先供电，缺口为 0 时 0 耗燃料）。
-            </p>
           </div>
         );
       })() : null}
@@ -3070,7 +3071,13 @@ function SelectedNodeInspector({
         return (
           <div className="space-y-1.5 rounded-[3px] border border-subtle bg-panel p-2 tabular-nums">
             <div className="flex items-center justify-between text-[11px] font-semibold text-sky">
-              <span>微型聚变反应堆遥测</span>
+              <span className="inline-flex items-center gap-1">
+                <span>微型聚变反应堆遥测</span>
+                <HelpHint
+                  title="聚变节流规则"
+                  content="第 3 顺位按电网剩余缺口节流省棒（空载 0 耗棒）；喷涂氘核棒可额外提升功率与总热值最高 +25% 不增耗。"
+                />
+              </span>
               <StateTag tone={fuelSpec ? 'teal' : 'blue'}>
                 {fuelSpec ? `Mk.${PROLIFERATOR_ROMAN[fuelSpec.tier]}` : '1.00×'}
               </StateTag>
@@ -3093,14 +3100,11 @@ function SelectedNodeInspector({
               label="满载燃料 / 喷涂加成"
               value={
                 fuelSpec
-                  ? `${(1 * data.stackCount).toFixed(1)}/m · 增产 +${(fuelSpec.extraBonus * 100).toFixed(1).replace(/\.0$/, '')}% (不增耗)`
-                  : `${(1 * data.stackCount).toFixed(1)}/m 氘核棒 (Mk.III 可升至 18.75 MW/台)`
+                  ? `${(1 * data.stackCount).toFixed(1)}/m · +${(fuelSpec.extraBonus * 100).toFixed(1).replace(/\.0$/, '')}%`
+                  : `${(1 * data.stackCount).toFixed(1)}/m 氘核棒`
               }
               tone={fuelSpec ? 'teal' : 'blue'}
             />
-            <p className="text-[10px] leading-snug text-fg-muted">
-              第 3 顺位按电网剩余缺口节流省棒；清洁电与能量枢纽优先供电，空载 0 耗棒。
-            </p>
           </div>
         );
       })() : null}
@@ -3153,7 +3157,7 @@ function SelectedNodeInspector({
                   title={
                     photonUnlocked
                       ? '切换为临界光子凝聚模式 (3~12 光子/m)'
-                      : '需先研究 [T28] 引力矩阵与狄拉克逆变 解锁'
+                      : '需先研究 [T32] 引力矩阵与狄拉克逆变 解锁'
                   }
                   onClick={() =>
                     tryUpdateNodeConfig(nodeId, { receiverMode: 'photon' })
@@ -3174,7 +3178,7 @@ function SelectedNodeInspector({
               {!photonUnlocked ? (
                 <div className="flex items-center gap-1.5 rounded-[2px] border border-amber/40 bg-amber-soft px-2 py-1 text-[10px] font-semibold text-amber">
                   <Lock className="h-3 w-3 shrink-0" />
-                  <span>需研究 [T28] 引力矩阵与狄拉克逆变 解锁光子生成模式</span>
+                  <span>需研究 [T32] 引力矩阵解锁光子模式</span>
                 </div>
               ) : null}
             </div>
@@ -3197,11 +3201,15 @@ function SelectedNodeInspector({
                     fallbackTone="teal"
                   />
                   <span>[in-0] 引力透镜催化</span>
+                  <HelpHint
+                    title="引力透镜催化"
+                    content="可选输入引力透镜（0.05/m）触发 2.0× 催化，增产喷涂 Mk.III 透镜最高达 4.0×（+60 MW 或 12 光子/m·台）。"
+                  />
                 </span>
                 <StateTag tone={lensSpec ? 'orange' : hasLens ? 'teal' : 'muted'}>
                   {hasLens
                     ? `透镜 ${lensMult.toFixed(1)}×${lensSpec ? ` (Mk.${PROLIFERATOR_ROMAN[lensSpec.tier]})` : ''}`
-                    : '常规接收 1.0×'}
+                    : '1.0×'}
                 </StateTag>
               </div>
               <KvRow
@@ -3213,11 +3221,6 @@ function SelectedNodeInspector({
                 value={lensCapacity > 0 ? lensAmount / lensCapacity : 0}
                 tone={hasLens ? 'teal' : 'muted'}
               />
-              <p className="text-[10px] leading-snug text-fg-secondary">
-                {hasLens
-                  ? `透镜催化 ${lensMult.toFixed(1)}× (+${(15 * lensMult).toFixed(1)} MW / ${(3 * lensMult).toFixed(1)} 光子/m·台，喷涂 Mk.III 最高 4.0×)`
-                  : '常规接收 1.0×（可选输入引力透镜触发 2.0× 催化，喷涂透镜最高 4.0×）'}
-              </p>
             </div>
 
             <div className="space-y-1 rounded-[3px] border border-subtle bg-panel p-2 tabular-nums">
@@ -3287,6 +3290,10 @@ function SelectedNodeInspector({
             <span className="inline-flex items-center gap-1">
               <Sparkles className="h-3 w-3" />
               <span>高能粒子对撞机遥测</span>
+              <HelpHint
+                title="双产物背压"
+                content="执行质能裂解（反物质 + 氢）时任一出口满仓会触发背压 BLOCKED，请保持双产物及时疏导。"
+              />
             </span>
             <StateTag tone="orange">-12 MW/台</StateTag>
           </div>
@@ -3295,9 +3302,6 @@ function SelectedNodeInspector({
             value={formatPower(runtime?.powerKw ?? buildingDef.powerKw * data.stackCount)}
             tone="orange"
           />
-          <p className="text-[10px] leading-snug text-fg-secondary">
-            执行质能裂解（反物质 + 氢）时任一出口满仓会触发背压 BLOCKED，请保持双产物及时疏导。
-          </p>
         </div>
       ) : null}
 
@@ -3321,6 +3325,10 @@ function SelectedNodeInspector({
               <span className="inline-flex items-center gap-1">
                 <Flame className="h-3.5 w-3.5 text-danger" />
                 <span>人造恒星湮灭反应堆</span>
+                <HelpHint
+                  title="人造恒星节流与喷涂"
+                  content="第 3 顺位按剩余缺口节流省棒；喷涂燃料棒使最大功率与满载耗棒同乘 (1+speedBonus)，Mk.III 爆发 +144 MW/台。"
+                />
               </span>
               <StateTag tone={rodSpec ? 'teal' : 'orange'}>
                 +{maxMw.toFixed(1)} MW{rodSpec ? ` · Mk.${PROLIFERATOR_ROMAN[rodSpec.tier]}` : ''}
@@ -3367,9 +3375,6 @@ function SelectedNodeInspector({
                 tone={rodAmount > 0.1 ? 'red' : 'orange'}
               />
             </div>
-            <p className="text-[10px] leading-snug text-fg-muted">
-              第 3 顺位按剩余缺口节流省棒；喷涂燃料棒使最大功率与满载耗棒同乘 (1+speedBonus)，Mk.III 爆发 144 MW/台。
-            </p>
           </div>
         );
       })() : null}
@@ -3445,7 +3450,13 @@ function SelectedNodeInspector({
         return (
           <div className="space-y-2 rounded-[3px] border border-sky/40 bg-panel p-2">
             <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-sky">
-              <span>六色矩阵科研缓冲槽</span>
+              <span className="inline-flex items-center gap-1">
+                <span>六色矩阵科研缓冲槽</span>
+                <HelpHint
+                  title="多色同步上传规则"
+                  content="左侧 6 个输入口均不限颜色，输入何种矩阵即自动归入对应色槽；必需各色矩阵按剩余成本占比共同分摊总上传速率并同步扣减，缺任一色将停机等待。"
+                />
+              </span>
               <span className="shrink-0 text-[10px] text-fg-muted tabular-nums">
                 合计上传 {Number((4 * buildingDef.speedMultiplier * data.stackCount).toFixed(1))}/m
               </span>
@@ -3549,10 +3560,6 @@ function SelectedNodeInspector({
                 />
               </div>
             ) : null}
-
-            <p className="border-t border-subtle pt-1.5 text-[10px] leading-relaxed text-fg-muted">
-              原版同步规则：6 个矩阵输入口均不限颜色，输入何种科研矩阵即自动归入对应色槽；必需各色矩阵按剩余成本占比共同分摊总上传速率并同步扣减，缺任一色将停机等待。
-            </p>
           </div>
         );
       })() : null}
@@ -3561,17 +3568,20 @@ function SelectedNodeInspector({
       {data.buildingId === 'underground_tunnel' && data.tunnelPairId ? (
         <div className="space-y-1.5 rounded-[3px] border border-sky/40 bg-sky-soft/40 p-2">
           <div className="flex items-center justify-between text-[11.5px]">
-            <span className="font-semibold text-sky">
-              {data.tunnelCode ?? 'TUN'} ·{' '}
-              {data.tunnelRole === 'exit' ? '地下出地口' : '地下入地口'}
+            <span className="inline-flex items-center gap-1 font-semibold text-sky">
+              <span>
+                {data.tunnelCode ?? 'TUN'} ·{' '}
+                {data.tunnelRole === 'exit' ? '地下出地口' : '地下入地口'}
+              </span>
+              <HelpHint
+                title="地下隧道跨线"
+                content="拖动任意一端即可跨越挡路建筑与传送带；点击虚线通道可补差价同步升级至 Mk.II / Mk.III。"
+              />
             </span>
             <StateTag tone="blue">
               {data.tunnelRole === 'exit' ? 'OUT' : 'IN'}
             </StateTag>
           </div>
-          <p className="text-[11px] leading-snug text-fg-secondary">
-            拖动任意一端即可跨越挡路建筑与传送带；点击虚线通道可补差价同步升级至 Mk.II / Mk.III。
-          </p>
           <AppButton
             size="xs"
             onClick={() =>
@@ -3783,16 +3793,16 @@ function SelectedEdgeInspector({
         </div>
 
         {isBlocked ? (
-          <div className="rounded-[3px] border border-danger/45 border-l-2 border-l-danger bg-danger-soft/50 px-2 py-1.5 text-[10.5px] leading-snug text-danger">
+          <div className="rounded-[3px] border border-danger/45 border-l-2 border-l-danger bg-danger-soft/50 px-2 py-1 text-[10.5px] leading-snug text-danger">
             {isMismatch
               ? item && expectedItem
-                ? `物料不匹配：上游送入「${item.name}」，但目标端口需要「${expectedItem.name}」，请检查接口顺序或配方。`
+                ? `错料：「${item.name}」→ 需「${expectedItem.name}」`
                 : expectedItem
-                  ? `物料不匹配：目标端口仅接收「${expectedItem.name}」，请检查上游物料或接口顺序。`
+                  ? `错料：目标仅收「${expectedItem.name}」`
                   : item
-                    ? `物料不匹配：上游送入「${item.name}」，目标端口不接收该类型物料。`
-                    : '物料不匹配：上游物料与目标端口要求不符。'
-              : '下游堵塞：目标输入缓冲已满，产线处于背压停滞状态。'}
+                    ? `错料：目标拒收「${item.name}」`
+                    : '错料：上游与目标端口不匹配'
+              : '背压堵塞：目标缓冲已满'}
           </div>
         ) : null}
 
@@ -4212,11 +4222,7 @@ export function RightTelemetrySidebar() {
                   );
                 })}
               </div>
-            ) : (
-              <p className="rounded-[3px] border border-subtle bg-panel px-2 py-1.5 text-[10.5px] leading-relaxed text-fg-muted">
-                点击画布中任意建筑或传送带，可配置配方、堆叠层数、分流优先口或升级绿/蓝高速传送带。
-              </p>
-            )}
+            ) : null}
           </div>
         )}
       </ModuleBox>

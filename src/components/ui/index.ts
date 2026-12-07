@@ -46,6 +46,7 @@ export {
 } from './ConfirmDialog';
 export { DragCursorGhost, type DragCursorGhostProps } from './DragCursorGhost';
 export { GameIcon, type GameIconProps } from './GameIcon';
+export { HelpHint, type HelpHintProps } from './HelpHint';
 export { IconButton, type IconButtonProps } from './IconButton';
 export { KvRow, type KvRowProps } from './KvRow';
 export { ModuleBox, type ModuleBoxProps } from './ModuleBox';
