@@ -116,8 +116,8 @@ const STORAGE_CHAIN: BuildingChainStep[] = [
 ];
 
 const MATRIX_LAB_CHAIN: BuildingChainStep[] = [
-  { buildingId: 'matrix_lab', metric: '1.00× · 5/m/层' },
-  { buildingId: 'matrix_lab_mk2', metric: '2.50× · 12.5/m/层' },
+  { buildingId: 'matrix_lab', metric: '1.00× · 4/m/层' },
+  { buildingId: 'matrix_lab_mk2', metric: '2.00× · 8/m/层' },
 ];
 
 const INDEPENDENT_LOGISTICS_STATIONS: BuildingChainStep[] = [
@@ -344,7 +344,7 @@ function buildTechUpgradeSteps(building: BuildingDef): TechUpgradeStep[] {
       building.id === 'matrix_lab' &&
       tech.unlockBuildings.includes('matrix_lab_mk2')
     ) {
-      effects.push('开放同系原地升级：自演化研究站 (2.50× · 12.5/m/层)');
+      effects.push('开放同系原地升级：自演化研究站 (2.00× · 8/m/层)');
     }
 
     if (building.id === 'em_rail_ejector' && tech.unlockBuildings.includes('ray_receiver')) {
@@ -817,18 +817,18 @@ export function BuildingDetailDialog({
               {building.id === 'matrix_lab' || building.id === 'matrix_lab_mk2' ? (
                 <div className="space-y-1 rounded-[3px] border border-sky/40 bg-sky-soft/40 px-2.5 py-1.5 text-[11px] leading-relaxed text-fg-secondary tabular-nums">
                   <div>
-                    科研上传模式提供左侧 6 个通用矩阵输入口（<span className="font-semibold text-fg-primary">in-0 ~ in-5</span>，不限定接口颜色，输入何种矩阵即自动接收归槽），每层基准速率{' '}
+                    科研上传模式提供左侧 6 个通用矩阵输入口（<span className="font-semibold text-fg-primary">in-0 ~ in-5</span>，不限定接口颜色，输入何种矩阵即自动接收归槽），每层合计基准上传速率{' '}
                     <strong className="text-sky">
-                      {Number((5 * building.speedMultiplier).toFixed(1))}/m
+                      {Number((4 * building.speedMultiplier).toFixed(1))}/m
                     </strong>
                     （当前最高堆叠 ×{maxStack} 层 ={' '}
                     <strong className="text-teal">
-                      {Number((5 * building.speedMultiplier * maxStack).toFixed(1))}/m
+                      {Number((4 * building.speedMultiplier * maxStack).toFixed(1))}/m
                     </strong>
                     ）。
                   </div>
                   <div className="text-[10.5px] text-fg-muted">
-                    原版同步机制：仅消费左侧传送带输入槽中的矩阵（不从储物仓或背包自动抽取），按当前课题各色剩余成本配比同步消耗；缺少任一必需矩阵将触发缺料停机等待。支持在科技树编排最多 16 项科研队列，完成后自动无缝续研下一项。
+                    原版同步机制：仅消费左侧传送带输入槽中的矩阵（不从储物仓或背包自动抽取），多色课题按各色剩余成本比例共同分摊研究站总上传速率并同步扣减；缺少任一必需矩阵将触发缺料停机等待。支持在科技树编排最多 16 项科研队列，完成后自动无缝续研下一项。
                   </div>
                 </div>
               ) : null}

@@ -42,6 +42,7 @@ import {
 } from '@/data/sorters';
 import {
   INITIAL_UNLOCKED_TECHS,
+  RESEARCH_BASE_RATE_PER_MIN,
   TECH_BY_ID,
   buildEnqueuedResearchQueue,
   canResearchTech,
@@ -198,8 +199,8 @@ const ACCUMULATOR_MAX_POWER_KW = 1500;
 const ENERGY_EXCHANGER_POWER_KW = 45_000;
 const EJECTOR_MAX_PER_MIN = 10;
 const SILO_MAX_PER_MIN = 2.5;
-export const RESEARCH_BASE_RATE_PER_MIN = 5;
-const RESEARCH_RATE_PER_LAYER_PER_SEC = RESEARCH_BASE_RATE_PER_MIN / 60; // 5 matrices/min per layer
+export { RESEARCH_BASE_RATE_PER_MIN };
+const RESEARCH_RATE_PER_LAYER_PER_SEC = RESEARCH_BASE_RATE_PER_MIN / 60; // 4 total matrices/min per layer
 const MINER_BASE_RATE_PER_MIN = 90; // 6 veins × 15/min (0.5x CAD pacing)
 const MINER_MK2_BASE_RATE_PER_MIN = 180;
 const MINER_MK2_DIRECT_POOL_CAP = 500;
@@ -211,8 +212,8 @@ const ORBITAL_ICE_FIRE_ICE_PER_MIN = 120;
 const ORBITAL_ICE_H2_PER_MIN = 60;
 const ORBITAL_COLLECTOR_POOL_CAP = 5000;
 const FRACTIONATOR_MAX_H2_PER_MIN = 900;
-const DEFAULT_SOLID_VEIN_RESERVE = 360_000;
-const OIL_HALF_LIFE_EXTRACTED = 25_000;
+const DEFAULT_SOLID_VEIN_RESERVE = 1_200_000;
+const OIL_HALF_LIFE_EXTRACTED = 80_000;
 const OIL_MIN_YIELD_PER_MIN = 6;
 const PLS_SLOT_LIMIT = 3;
 const ILS_SLOT_LIMIT = 5;
@@ -6547,17 +6548,15 @@ export class FixedTimestepEngine {
     const prolifSpeedMult = prolifSpec && isSpeedup ? 1 + prolifSpec.speedBonus : 1;
     const extraYieldMult = prolifSpec && !isSpeedup ? 1 + prolifSpec.extraBonus : 1;
 
-    let rMax = 0;
+    let rTotal = 0;
     for (const ch of remainingChannels) {
-      if (ch.remaining > rMax) {
-        rMax = ch.remaining;
-      }
+      rTotal += ch.remaining;
     }
 
     const speedMult = BUILDINGS_BY_ID[node.buildingId]?.speedMultiplier ?? 1;
     const infResearchMult = getResearchSpeedMultiplier(this.infiniteTechLevels);
-    // maxConsRate is max matrix consumption rate along the dominant channel;
-    // progress gained is cons * extraYieldMult
+    // maxConsRate is max TOTAL matrix consumption shared proportionally across all required channels;
+    // total progress gained is totalCons * extraYieldMult
     const maxConsRate =
       RESEARCH_RATE_PER_LAYER_PER_SEC *
       speedMult *
@@ -6571,21 +6570,21 @@ export class FixedTimestepEngine {
     let maxProgressByStock = Infinity;
     for (const ch of remainingChannels) {
       const avail = state.inputs[ch.handleId]?.amount ?? 0;
-      const weight = ch.remaining / rMax;
+      const weight = ch.remaining / rTotal;
       maxProgressByStock = Math.min(
         maxProgressByStock,
         (avail * extraYieldMult) / weight,
       );
     }
 
-    const deltaProgress = Math.min(maxProgressRate, rMax, maxProgressByStock);
+    const deltaProgress = Math.min(maxProgressRate, rTotal, maxProgressByStock);
     let totalConsumed = 0;
 
     if (deltaProgress > 0) {
       for (const ch of remainingChannels) {
         const slot = state.inputs[ch.handleId];
         if (!slot) continue;
-        const weight = ch.remaining / rMax;
+        const weight = ch.remaining / rTotal;
         const desiredProgress = Math.min(ch.remaining, deltaProgress * weight);
         const take = Math.min(slot.amount, desiredProgress / extraYieldMult);
         if (take <= 0) continue;

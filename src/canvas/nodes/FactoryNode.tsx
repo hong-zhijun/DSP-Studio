@@ -2811,7 +2811,7 @@ export const FactoryNode = memo(function FactoryNode({
       const activeTech = activeTechId ? TECH_BY_ID[activeTechId] : null;
       const missingList = runtime?.missingResearchMatrices ?? [];
       const missingSet = new Set<ItemId>(missingList);
-      const perStackRate = Number((5 * buildingDef.speedMultiplier).toFixed(1));
+      const perStackRate = Number((4 * buildingDef.speedMultiplier).toFixed(1));
       const isSyncStarved =
         (runtime?.status === 'STARVED' || runtime?.status === 'IDLE') &&
         missingList.length > 0;

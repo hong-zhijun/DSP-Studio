@@ -674,7 +674,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'vertical',
     accent: 'blue',
     buildCost: { iron_ingot: 12, copper_ingot: 8, circuit_board: 8, magnetic_coil: 8 },
-    description: '支持垂直堆叠；可切换六色矩阵合成（蓝/红/黄/紫/绿/白）或科研上传模式（5/m/层，需由传送带接入必需矩阵并按课题配比同步消耗）。',
+    description: '支持垂直堆叠；可切换六色矩阵合成（蓝/红/黄/紫/绿/白）或科研上传模式（合计 4/m/层，需由传送带接入必需矩阵并按课题配比同步分摊消耗）。',
   },
   {
     id: 'matrix_lab_mk2',
@@ -684,7 +684,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     placeable: true,
     destructible: true,
     powerKw: -1440,
-    speedMultiplier: 2.5,
+    speedMultiplier: 2,
     stackKind: 'vertical',
     accent: 'purple',
     buildCost: {
@@ -693,7 +693,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
       quantum_chip: 8,
       strange_matter: 4,
     },
-    description: '高阶自演化矩阵设施，支持垂直堆叠；六色矩阵合成速度 2.50x，科研上传速率 12.5/m/层（需由传送带接入必需矩阵并按课题配比同步消耗）。',
+    description: '高阶自演化矩阵设施，支持垂直堆叠；六色矩阵合成速度 2.00x，科研上传速率合计 8/m/层（需由传送带接入必需矩阵并按课题配比同步分摊消耗）。',
   },
   {
     id: 'em_rail_ejector',

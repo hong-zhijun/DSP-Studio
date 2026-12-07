@@ -259,9 +259,9 @@ function getBuildingTierMetric(buildingId: BuildingId): string {
     case 'storage_mk2':
       return `${STORAGE_MK2_SLOTS_PER_STACK}格/层 · 6进6出`;
     case 'matrix_lab':
-      return '1.00× · 5/m/层';
+      return '1.00× · 4/m/层';
     case 'matrix_lab_mk2':
-      return '2.50× · 12.5/m/层';
+      return '2.00× · 8/m/层';
     default: {
       const def = BUILDINGS_BY_ID[buildingId];
       return `${def.speedMultiplier.toFixed(2)}×`;
@@ -866,7 +866,7 @@ function SelectedNodeInspector({
         const consumptionPct = (
           getVeinConsumptionRatio(infiniteTechLevels) * 100
         ).toFixed(1);
-        const veinInitial = runtime?.veinInitial ?? data.veinReserve ?? 360_000;
+        const veinInitial = runtime?.veinInitial ?? data.veinReserve ?? 1_200_000;
         const veinRemaining = runtime?.veinRemaining ?? veinInitial;
         const reserveRatio =
           veinInitial > 0 ? Math.max(0, Math.min(1, veinRemaining / veinInitial)) : 0;
@@ -3417,16 +3417,14 @@ function SelectedNodeInspector({
           ItemId,
           { cost: number; done: number; remaining: number; weight: number }
         >();
-        let maxRemaining = 0;
+        let totalRemaining = 0;
         for (const spec of requiredSpecs) {
           const done = Math.min(
             spec.cost,
             Math.max(0, progressEntry?.[spec.itemId] ?? 0),
           );
           const remaining = Math.max(0, spec.cost - done);
-          if (remaining > maxRemaining) {
-            maxRemaining = remaining;
-          }
+          totalRemaining += remaining;
           requiredInfoByItem.set(spec.itemId, {
             cost: spec.cost,
             done,
@@ -3435,7 +3433,7 @@ function SelectedNodeInspector({
           });
         }
         for (const info of requiredInfoByItem.values()) {
-          info.weight = maxRemaining > 1e-4 ? info.remaining / maxRemaining : 0;
+          info.weight = totalRemaining > 1e-4 ? info.remaining / totalRemaining : 0;
         }
 
         const queueList = researchQueue ?? [];
@@ -3449,7 +3447,7 @@ function SelectedNodeInspector({
             <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-sky">
               <span>六色矩阵科研缓冲槽</span>
               <span className="shrink-0 text-[10px] text-fg-muted tabular-nums">
-                上传 {Number((5 * buildingDef.speedMultiplier * data.stackCount).toFixed(1))}/m
+                合计上传 {Number((4 * buildingDef.speedMultiplier * data.stackCount).toFixed(1))}/m
               </span>
             </div>
 
@@ -3524,7 +3522,7 @@ function SelectedNodeInspector({
                         </span>
                         {reqInfo.remaining > 1e-4 ? (
                           <span className="rounded-[2px] border border-sky/40 bg-sky-soft px-1 font-semibold text-sky">
-                            配比 {reqInfo.weight.toFixed(2)}×
+                            占比 {Math.round(reqInfo.weight * 100)}%
                           </span>
                         ) : (
                           <span className="rounded-[2px] border border-teal/40 bg-teal-soft px-1 font-semibold text-teal">
@@ -3553,7 +3551,7 @@ function SelectedNodeInspector({
             ) : null}
 
             <p className="border-t border-subtle pt-1.5 text-[10px] leading-relaxed text-fg-muted">
-              原版同步规则：6 个矩阵输入口均不限颜色，输入何种科研矩阵即自动归入对应色槽；必需各色矩阵按剩余成本配比同步扣减，缺任一色将停机等待。
+              原版同步规则：6 个矩阵输入口均不限颜色，输入何种科研矩阵即自动归入对应色槽；必需各色矩阵按剩余成本占比共同分摊总上传速率并同步扣减，缺任一色将停机等待。
             </p>
           </div>
         );

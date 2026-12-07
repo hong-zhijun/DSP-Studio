@@ -1173,9 +1173,9 @@ export function createPlanetBoard(
 }
 
 function getDefaultSolidVeinReserveForSlot(slot: PlanetSlot): number {
-  if (slot === 1) return 360_000;
-  if (slot === 2 || slot === 3) return 900_000;
-  return 600_000;
+  if (slot === 1) return 1_200_000;
+  if (slot === 2 || slot === 3) return 4_000_000;
+  return 6_000_000;
 }
 
 /**

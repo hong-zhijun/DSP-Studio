@@ -428,8 +428,8 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
       1,
     );
 
-    // 2 layers consume 10/min = 1/6 per sec -> remaining 20 matrices takes 120s (7200 ticks)
-    for (let i = 0; i < 7500; i++) {
+    // 2 layers consume 8/min = 2/15 per sec -> remaining 20 matrices takes 150s (9000 ticks)
+    for (let i = 0; i < 9300; i++) {
       engine.stepOnce(1 / 60);
     }
 
@@ -1117,7 +1117,7 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
     expect(BUILDINGS_BY_ID.plane_smelter.speedMultiplier).toBe(2);
     expect(BUILDINGS_BY_ID.assembler_mk3.speedMultiplier).toBe(1.5);
     expect(BUILDINGS_BY_ID.chemical_plant_mk2.speedMultiplier).toBe(2);
-    expect(BUILDINGS_BY_ID.matrix_lab_mk2.speedMultiplier).toBe(2.5);
+    expect(BUILDINGS_BY_ID.matrix_lab_mk2.speedMultiplier).toBe(2);
     expect(getFacilityForBuilding('plane_smelter')).toBe('arc_smelter');
     expect(getFacilityForBuilding('assembler_mk3')).toBe('assembler');
     expect(getFacilityForBuilding('chemical_plant_mk2')).toBe('chemical_plant');
@@ -1561,13 +1561,13 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
       makeEngineState({
         unlockedTechIds: preT23Techs,
         activeTechId: 'plane_hyper_industry',
-        // Almost complete 4-color tech (3x Tier-7 cost): only 10 of each matrix remaining
+        // Almost complete 4-color tech: only 8 of each matrix remaining (32 total, 10-layer lab = 40/m -> 48s)
         techProgress: {
           plane_hyper_industry: {
-            em_matrix: 7790,
-            energy_matrix: 5990,
-            structure_matrix: 5390,
-            information_matrix: 3590,
+            em_matrix: 24992,
+            energy_matrix: 19992,
+            structure_matrix: 16992,
+            information_matrix: 11992,
           },
         },
         solarSails: 100,
@@ -1975,7 +1975,7 @@ describe('FixedTimestepEngine (DSP-Studio V3 Endgame & Upgrade Chains)', () => {
     expect(depleted.nodes.sun.powerKw).toBe(0);
   });
 
-  it('crafts green/white matrices in matrix_lab_mk2 (2.5x) and unlocks T32 mission_accomplished victory tech', () => {
+  it('crafts green/white matrices in matrix_lab_mk2 (2.0x) and unlocks T38 mission_accomplished victory tech', () => {
     const preVictoryTechs: TechId[] = TECH_TREE_LIST.filter(
       (t) => t.id !== 'mission_accomplished',
     ).map((t) => t.id);
@@ -2017,7 +2017,7 @@ describe('FixedTimestepEngine (DSP-Studio V3 Endgame & Upgrade Chains)', () => {
           mission_accomplished: {
             em_matrix: 0,
             energy_matrix: 0,
-            universe_matrix: 11990,
+            universe_matrix: 49990,
           },
         },
         nodeStates: {
@@ -2046,8 +2046,8 @@ describe('FixedTimestepEngine (DSP-Studio V3 Endgame & Upgrade Chains)', () => {
       1,
     );
 
-    // 4-layer matrix_lab_mk2 researches at 4 * 5 * 2.5 = 50/min -> 10 white matrices takes 12s (720 ticks)
-    for (let i = 0; i < 960; i++) engine.stepOnce(1 / 60);
+    // 4-layer matrix_lab_mk2 researches at 4 * 4 * 2.0 = 32/min -> 10 white matrices takes 18.75s (1125 ticks)
+    for (let i = 0; i < 1500; i++) engine.stepOnce(1 / 60);
 
     const notices = engine.drainTechUnlockNotices();
     expect(notices.some((n) => n.techId === 'mission_accomplished')).toBe(true);
@@ -2056,10 +2056,10 @@ describe('FixedTimestepEngine (DSP-Studio V3 Endgame & Upgrade Chains)', () => {
     expect(getLogisticsBonusMultiplier(engine.getUnlockedTechIds())).toBe(2.0);
 
     const tel = engine.getTelemetrySnapshot();
-    // matrix_green: 48s -> 2 green * 2.5x = 6.25/min
-    expect(tel.global.greenRatePerMin).toBeCloseTo(6.25, 0);
-    // matrix_white: 30s -> 1 white * 2.5x = 5.0/min
-    expect(tel.global.whiteRatePerMin).toBeCloseTo(5.0, 0);
+    // matrix_green: 48s -> 2 green * 2.0x = 5.0/min
+    expect(tel.global.greenRatePerMin).toBeCloseTo(5.0, 0);
+    // matrix_white: 30s -> 1 white * 2.0x = 4.0/min
+    expect(tel.global.whiteRatePerMin).toBeCloseTo(4.0, 0);
   });
 
   it('enforces BUILDING_UPGRADE_CHAINS (strictly excludes PLS & ILS) and computes exact material deltas', () => {
@@ -2116,11 +2116,11 @@ describe('FixedTimestepEngine (DSP-Studio V4 Vanilla Sync Research & Queue)', ()
 
     // Required matrices strictly ordered in-0..in-5 with cost > 0
     expect(getRequiredTechMatrices(TECH_BY_ID.vertical_logistics_1)).toEqual([
-      { itemId: 'em_matrix', handleId: 'in-0', cost: 800 },
-      { itemId: 'energy_matrix', handleId: 'in-1', cost: 400 },
+      { itemId: 'em_matrix', handleId: 'in-0', cost: 1200 },
+      { itemId: 'energy_matrix', handleId: 'in-1', cost: 600 },
     ]);
     expect(getRequiredTechMatrices(TECH_BY_ID.mission_accomplished)).toEqual([
-      { itemId: 'universe_matrix', handleId: 'in-5', cost: 12000 },
+      { itemId: 'universe_matrix', handleId: 'in-5', cost: 50000 },
     ]);
 
     // Multi-tier prerequisite chain in topological + ascending order
@@ -2279,9 +2279,9 @@ describe('FixedTimestepEngine (DSP-Studio V4 Vanilla Sync Research & Queue)', ()
         unlockedTechIds: unlocked,
         researchQueue: ['vertical_logistics_1'],
         activeTechId: 'vertical_logistics_1',
-        // Almost done: 790/800 blue (10 left) and 395/400 red (5 left) -> exact 2:1 ratio
+        // Almost done: 1190/1200 blue (10 left) and 595/600 red (5 left) -> exact 2:1 ratio (15 total)
         techProgress: {
-          vertical_logistics_1: { em_matrix: 790, energy_matrix: 395 },
+          vertical_logistics_1: { em_matrix: 1190, energy_matrix: 595 },
         },
         nodeStates: {
           // Only blue matrices present; red storage & slot are EMPTY
@@ -2301,15 +2301,15 @@ describe('FixedTimestepEngine (DSP-Studio V4 Vanilla Sync Research & Queue)', ()
     const starvedTel = engine.getTelemetrySnapshot();
     expect(starvedTel.nodes.lab.status).toBe('STARVED');
     expect(starvedTel.nodes.lab.missingResearchMatrices).toEqual(['energy_matrix']);
-    expect(starvedTel.global.techProgress.vertical_logistics_1.em_matrix).toBe(790);
-    expect(starvedTel.global.techProgress.vertical_logistics_1.energy_matrix).toBe(395);
+    expect(starvedTel.global.techProgress.vertical_logistics_1.em_matrix).toBe(1190);
+    expect(starvedTel.global.techProgress.vertical_logistics_1.energy_matrix).toBe(595);
     // Required slots are in-0 (20/20 = 1.0) and in-1 (0/20 = 0.0) -> bufferRatio = 0.50 (not diluted by in-2..in-5!)
     expect(starvedTel.nodes.lab.bufferRatio).toBeCloseTo(0.5, 2);
     const blueInLab =
       starvedTel.nodes.lab.inputBuffers.find((b) => b.handleId === 'in-0')?.amount ?? 0;
     expect(blueInLab).toBe(20);
 
-    // Phase 2: Deliver red matrices via belt to in-1 -> synchronized 5/m blue + 2.5/m red consumption!
+    // Phase 2: Deliver red matrices via belt to in-1 -> total 4/m shared in 2:1 ratio (2.67/m blue + 1.33/m red)!
     engine.initFromSnapshot(
       graph,
       makeEngineState({
@@ -2317,7 +2317,7 @@ describe('FixedTimestepEngine (DSP-Studio V4 Vanilla Sync Research & Queue)', ()
         researchQueue: ['vertical_logistics_1'],
         activeTechId: 'vertical_logistics_1',
         techProgress: {
-          vertical_logistics_1: { em_matrix: 790, energy_matrix: 395 },
+          vertical_logistics_1: { em_matrix: 1190, energy_matrix: 595 },
         },
         nodeStates: {
           'str-b': { inputs: {}, outputs: {}, storage: { em_matrix: 50 } },
@@ -2334,22 +2334,22 @@ describe('FixedTimestepEngine (DSP-Studio V4 Vanilla Sync Research & Queue)', ()
       1,
     );
 
-    // After 60 seconds (3600 ticks): 1-layer lab consumes exactly 5 blue (5/m) and 2.5 red (2.5/m)
-    for (let i = 0; i < 3600; i++) engine.stepOnce(1 / 60);
+    // After 90 seconds (5400 ticks): 1-layer lab consumes total 6 matrices -> exactly 4 blue (2.67/m) and 2 red (1.33/m)
+    for (let i = 0; i < 5400; i++) engine.stepOnce(1 / 60);
     const midTel = engine.getTelemetrySnapshot();
     expect(midTel.nodes.lab.status).toBe('RUN');
     expect(midTel.nodes.lab.missingResearchMatrices).toBeUndefined();
-    expect(midTel.global.techProgress.vertical_logistics_1.em_matrix).toBeCloseTo(795, 1);
-    expect(midTel.global.techProgress.vertical_logistics_1.energy_matrix).toBeCloseTo(397.5, 1);
-    expect(midTel.global.itemRates.em_matrix?.consPerMin).toBeCloseTo(5, 0);
-    expect(midTel.global.itemRates.energy_matrix?.consPerMin).toBeCloseTo(2.5, 0);
+    expect(midTel.global.techProgress.vertical_logistics_1.em_matrix).toBeCloseTo(1194, 1);
+    expect(midTel.global.techProgress.vertical_logistics_1.energy_matrix).toBeCloseTo(597, 1);
+    expect(midTel.global.itemRates.em_matrix?.consPerMin).toBeCloseTo(8 / 3, 0);
+    expect(midTel.global.itemRates.energy_matrix?.consPerMin).toBeCloseTo(4 / 3, 0);
 
-    // After another 64 seconds (3840 ticks): both reach 800 and 400 together and unlock!
-    for (let i = 0; i < 3840; i++) engine.stepOnce(1 / 60);
+    // After another 140 seconds (8400 ticks): remaining 9 total matrices finish at 4/m (135s) and unlock!
+    for (let i = 0; i < 8400; i++) engine.stepOnce(1 / 60);
     expect(engine.getUnlockedTechIds()).toContain('vertical_logistics_1');
     const doneTel = engine.getTelemetrySnapshot();
-    expect(doneTel.global.techProgress.vertical_logistics_1.em_matrix).toBe(800);
-    expect(doneTel.global.techProgress.vertical_logistics_1.energy_matrix).toBe(400);
+    expect(doneTel.global.techProgress.vertical_logistics_1.em_matrix).toBe(1200);
+    expect(doneTel.global.techProgress.vertical_logistics_1.energy_matrix).toBe(600);
   });
 
   it('accepts any research matrix color on any matrix_lab research input handle (color-agnostic ports, including unfiltered PLS/storage)', () => {
@@ -2397,7 +2397,7 @@ describe('FixedTimestepEngine (DSP-Studio V4 Vanilla Sync Research & Queue)', ()
         researchQueue: ['vertical_logistics_1'],
         activeTechId: 'vertical_logistics_1',
         techProgress: {
-          vertical_logistics_1: { em_matrix: 795, energy_matrix: 397.5 },
+          vertical_logistics_1: { em_matrix: 1195, energy_matrix: 597.5 },
         },
         nodeStates: {
           'str-r': { inputs: {}, outputs: {}, storage: { energy_matrix: 30 } },
@@ -2407,12 +2407,12 @@ describe('FixedTimestepEngine (DSP-Studio V4 Vanilla Sync Research & Queue)', ()
       1,
     );
 
-    // 2-layer lab uploads 10/m blue + 5/m red -> 5 blue + 2.5 red completes within ~31s (2100 ticks = 35s)
-    for (let i = 0; i < 2100; i++) engine.stepOnce(1 / 60);
+    // 2-layer lab uploads 8/m total -> 7.5 remaining matrices (5 blue + 2.5 red) completes within ~57s (3600 ticks = 60s)
+    for (let i = 0; i < 3600; i++) engine.stepOnce(1 / 60);
     expect(engine.getUnlockedTechIds()).toContain('vertical_logistics_1');
     const tel = engine.getTelemetrySnapshot();
-    expect(tel.global.techProgress.vertical_logistics_1.em_matrix).toBe(800);
-    expect(tel.global.techProgress.vertical_logistics_1.energy_matrix).toBe(400);
+    expect(tel.global.techProgress.vertical_logistics_1.em_matrix).toBe(1200);
+    expect(tel.global.techProgress.vertical_logistics_1.energy_matrix).toBe(600);
   });
 
   it('strictly forbids wireless matrix pulling from unconnected storage_mk1, storage_mk2, or backpack warehouse', () => {
@@ -2526,8 +2526,8 @@ describe('FixedTimestepEngine (DSP-Studio V4 Vanilla Sync Research & Queue)', ()
 
     const tel = engine.getTelemetrySnapshot();
     expect(tel.global.researchQueue).toEqual(['fluid_optics', 'plasma_refining']);
-    // ~8 seconds spent on fluid_optics at 10/min => ~1.33 em_matrix already researched!
-    expect(tel.global.techProgress.fluid_optics.em_matrix).toBeGreaterThan(1.1);
+    // ~5 seconds spent on fluid_optics at 8/min => ~0.67 em_matrix already researched!
+    expect(tel.global.techProgress.fluid_optics.em_matrix).toBeGreaterThan(0.5);
 
     // Removing fluid_optics cascades removal of dependent plasma_refining
     const rem = engine.removeTechFromQueue('fluid_optics');
@@ -3979,14 +3979,14 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
   });
 
   it('supports repeatable Tier 10 infinite techs with scaling white matrix costs, totalUniverseMatrixUploaded, bonuses, and full V5 snapshot round-trip', () => {
-    // Check helper math (base 2000 * (1 + 0.5 * level) => 2000, 3000, 4000)
-    expect(getTechCostForLevel('inf_vein_utilization', {}).universe_matrix).toBe(2000);
+    // Check helper math (base 8000 * 1.35^level rounded to 100 => 8000, 10800, 14600)
+    expect(getTechCostForLevel('inf_vein_utilization', {}).universe_matrix).toBe(8000);
     expect(
       getTechCostForLevel('inf_vein_utilization', { inf_vein_utilization: 1 }).universe_matrix,
-    ).toBe(3000);
+    ).toBe(10800);
     expect(
       getTechCostForLevel('inf_vein_utilization', { inf_vein_utilization: 2 }).universe_matrix,
-    ).toBe(4000);
+    ).toBe(14600);
     expect(getEffectiveMiningMultiplier(allNonInfiniteTechs, { inf_vein_utilization: 3 })).toBeCloseTo(
       getMiningBonusMultiplier(allNonInfiniteTechs) * 1.3,
       4,
@@ -4017,7 +4017,7 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
         researchQueue: ['inf_vein_utilization'],
         activeTechId: 'inf_vein_utilization',
         techProgress: {
-          inf_vein_utilization: { em_matrix: 0, energy_matrix: 0, universe_matrix: 1995 },
+          inf_vein_utilization: { em_matrix: 0, energy_matrix: 0, universe_matrix: 7995 },
         },
         nodeStates: {
           star: { inputs: { 'in-0': { itemId: 'antimatter_fuel_rod', amount: 10 } }, outputs: {} },
@@ -5200,7 +5200,7 @@ describe('FixedTimestepEngine (DSP-Studio V6 Vanilla Parity)', () => {
     expect(minedOre).toBeGreaterThan(10);
     expect(consumedReserve / minedOre).toBeCloseTo(0.94 ** 10, 2);
 
-    // 3. Crude oil half-life decay (25,000 halves yield, floored at 6/min) + persistence round-trip
+    // 3. Crude oil half-life decay (80,000 halves yield, floored at 6/min) + persistence round-trip
     const oilGraph: EngineGraphSnapshot = {
       activeBoardId: 'b1',
       nodes: [
@@ -5218,12 +5218,12 @@ describe('FixedTimestepEngine (DSP-Studio V6 Vanilla Parity)', () => {
       makeEngineState({
         unlockedTechIds: ['basic_industry', 'plasma_refining'],
         nodeStates: {
-          'oil-v': { inputs: {}, outputs: {}, veinExtracted: 25_000 },
+          'oil-v': { inputs: {}, outputs: {}, veinExtracted: 80_000 },
         },
       }),
       1,
     );
-    // Default crude_oil initial yield is 75/min -> after 25,000 extracted (1 half-life), effective yield is 37.5/min
+    // Default crude_oil initial yield is 75/min -> after 80,000 extracted (1 half-life), effective yield is 37.5/min
     for (let i = 0; i < 180; i++) oilHalfEng.stepOnce(1 / 60);
     expect(oilHalfEng.getTelemetrySnapshot().nodes['oil-v'].veinEffectiveYield).toBeCloseTo(37.5, 1);
     expect(oilHalfEng.getTelemetrySnapshot().nodes.ext.throughputPerMin).toBeCloseTo(37.5, 0);
@@ -5234,7 +5234,7 @@ describe('FixedTimestepEngine (DSP-Studio V6 Vanilla Parity)', () => {
       makeEngineState({
         unlockedTechIds: ['basic_industry', 'plasma_refining'],
         nodeStates: {
-          'oil-v': { inputs: {}, outputs: {}, veinExtracted: 500_000 },
+          'oil-v': { inputs: {}, outputs: {}, veinExtracted: 800_000 },
         },
       }),
       1,
