@@ -40,6 +40,7 @@ import {
   ITEMS_BY_ID,
   SOLID_ORE_IDS,
   calcStorageCapacityMetrics,
+  getPrimaryStoredItemId,
   getStorageSlotsPerStack,
   type ItemId,
 } from '@/data/items';
@@ -108,13 +109,15 @@ const RESEARCH_MATRIX_CHANNELS: ReadonlyArray<{
   shortLabel: string;
   code: string;
   tone: SemanticTone;
+  colorVar: string;
+  softVar: string;
 }> = [
-  { id: 'em_matrix', handleId: 'in-0', name: '电磁矩阵', shortLabel: '蓝糖', code: 'EM', tone: 'blue' },
-  { id: 'energy_matrix', handleId: 'in-1', name: '能量矩阵', shortLabel: '红糖', code: 'EN', tone: 'red' },
-  { id: 'structure_matrix', handleId: 'in-2', name: '结构矩阵', shortLabel: '黄糖', code: 'YLW', tone: 'orange' },
-  { id: 'information_matrix', handleId: 'in-3', name: '信息矩阵', shortLabel: '紫糖', code: 'PRP', tone: 'purple' },
-  { id: 'gravity_matrix', handleId: 'in-4', name: '引力矩阵', shortLabel: '绿糖', code: 'GRN', tone: 'teal' },
-  { id: 'universe_matrix', handleId: 'in-5', name: '宇宙矩阵', shortLabel: '白糖', code: 'WHT', tone: 'blue' },
+  { id: 'em_matrix', handleId: 'in-0', name: '电磁矩阵', shortLabel: '蓝糖', code: 'EM', tone: 'blue', colorVar: 'var(--matrix-blue)', softVar: 'var(--matrix-blue-soft)' },
+  { id: 'energy_matrix', handleId: 'in-1', name: '能量矩阵', shortLabel: '红糖', code: 'EN', tone: 'red', colorVar: 'var(--matrix-red)', softVar: 'var(--matrix-red-soft)' },
+  { id: 'structure_matrix', handleId: 'in-2', name: '结构矩阵', shortLabel: '黄糖', code: 'YLW', tone: 'orange', colorVar: 'var(--matrix-yellow)', softVar: 'var(--matrix-yellow-soft)' },
+  { id: 'information_matrix', handleId: 'in-3', name: '信息矩阵', shortLabel: '紫糖', code: 'PRP', tone: 'purple', colorVar: 'var(--matrix-purple)', softVar: 'var(--matrix-purple-soft)' },
+  { id: 'gravity_matrix', handleId: 'in-4', name: '引力矩阵', shortLabel: '绿糖', code: 'GRN', tone: 'teal', colorVar: 'var(--matrix-green)', softVar: 'var(--matrix-green-soft)' },
+  { id: 'universe_matrix', handleId: 'in-5', name: '宇宙矩阵', shortLabel: '白糖', code: 'WHT', tone: 'blue', colorVar: 'var(--matrix-white)', softVar: 'var(--matrix-white-soft)' },
 ];
 
 function resolveStatusTone(
@@ -308,7 +311,12 @@ export const FactoryNode = memo(function FactoryNode({
   const rotationSpec = getRotationSpec(rotation);
   const canRotate = ports.inputs.length > 0 || ports.outputs.length > 0;
 
-  const portLayoutSig = `${data.buildingId}|${rotation}|${ports.inputs.length}|${ports.outputs.length}|${ports.inputs[0]?.id ?? ''}|${ports.outputs[0]?.id ?? ''}`;
+  const isStorageWithDynamicStrips =
+    data.buildingId === 'storage_mk1' || data.buildingId === 'storage_mk2';
+  const storageDynamicStripSig = isStorageWithDynamicStrips
+    ? `${(runtime?.botCount ?? data.botCount ?? 0) > 0 ? 1 : 0}|${data.storageSyncMaterials ? 1 : 0}|${data.storageRecycleOverflow ? 1 : 0}|${data.boxLogisticsMode && data.boxLogisticsMode !== 'none' && data.boxLogisticsItem ? 1 : 0}`
+    : '';
+  const portLayoutSig = `${data.buildingId}|${rotation}|${ports.inputs.length}|${ports.outputs.length}|${ports.inputs[0]?.id ?? ''}|${ports.outputs[0]?.id ?? ''}|${storageDynamicStripSig}`;
   const prevPortSigRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -673,10 +681,10 @@ export const FactoryNode = memo(function FactoryNode({
   const storageAutoLimitSlots = isSlotStorageNode
     ? Math.max(1, Math.round(storageSlotLimit * storageAutoLimitRatio))
     : (runtime?.storageAutoLimitSlots ?? storageSlotLimit);
-  const topStoredItem =
-    isSlotStorageNode && runtime?.storageSummary?.[0]
-      ? ITEMS_BY_ID[runtime.storageSummary[0].itemId]
-      : null;
+  const topStoredItemId = isSlotStorageNode
+    ? getPrimaryStoredItemId(runtime?.storageSummary)
+    : null;
+  const topStoredItem = topStoredItemId ? ITEMS_BY_ID[topStoredItemId] : null;
   const firstConfiguredOutFilterId: ItemId | null = (() => {
     if (!isSlotStorageNode) return null;
     if (data.buildingId === 'storage_mk1') {
@@ -1028,6 +1036,69 @@ export const FactoryNode = memo(function FactoryNode({
             {sprayDisplay.code}
           </StateTag>
         </div>
+      </div>
+    );
+  };
+
+  const activeMatrixChannels = useMemo(() => {
+    if (!isMatrixLab || !data.enabled) return [];
+    const activeIds = new Set<ItemId>();
+    for (const buf of runtime?.inputBuffers ?? []) {
+      if (buf.itemId && buf.amount > 0.01) {
+        activeIds.add(buf.itemId);
+      }
+    }
+    if (data.labMode !== 'research') {
+      const isProducing = status === 'RUN' || throughput > 0.1;
+      for (const buf of runtime?.outputBuffers ?? []) {
+        if (buf.itemId && (buf.amount > 0.01 || isProducing)) {
+          activeIds.add(buf.itemId);
+        }
+      }
+      if (isProducing && activeRecipe) {
+        for (const out of activeRecipe.outputs) {
+          activeIds.add(out.itemId);
+        }
+      }
+    }
+    return RESEARCH_MATRIX_CHANNELS.filter((ch) => activeIds.has(ch.id));
+  }, [
+    activeRecipe,
+    data.enabled,
+    data.labMode,
+    isMatrixLab,
+    runtime?.inputBuffers,
+    runtime?.outputBuffers,
+    status,
+    throughput,
+  ]);
+
+  const renderMatrixSpectrumStrip = () => {
+    if (!isMatrixLab || activeMatrixChannels.length === 0) return null;
+    const count = activeMatrixChannels.length;
+    const label =
+      count >= 6
+        ? '6色满载'
+        : count === 1
+          ? `${activeMatrixChannels[0].shortLabel}单色`
+          : `${count}色共振`;
+    return (
+      <div
+        title={`当前活跃矩阵光谱 (${count}色)：${activeMatrixChannels.map((c) => c.name).join(' + ')}`}
+        className="flex w-full items-center gap-1.5"
+      >
+        <div className="flex flex-1 gap-0.5">
+          {activeMatrixChannels.map((ch) => (
+            <span
+              key={ch.id}
+              style={{ backgroundColor: ch.colorVar }}
+              className="h-1.5 flex-1 rounded-[1px]"
+            />
+          ))}
+        </div>
+        <span className="shrink-0 text-[9.5px] font-bold text-fg-secondary tabular-nums">
+          {label}
+        </span>
       </div>
     );
   };
@@ -2801,6 +2872,7 @@ export const FactoryNode = memo(function FactoryNode({
               )}
             </div>
           </div>
+          {isMatrixLab ? renderMatrixSpectrumStrip() : null}
           {renderProliferatorRow()}
         </div>
       );
@@ -2884,10 +2956,18 @@ export const FactoryNode = memo(function FactoryNode({
                 <div
                   key={ch.id}
                   title={slotTitle}
+                  style={
+                    hasStock
+                      ? {
+                          borderColor: ch.colorVar,
+                          backgroundColor: ch.softVar,
+                        }
+                      : undefined
+                  }
                   className={cn(
                     'flex flex-col items-center justify-center rounded-[2px] border py-0.5 tabular-nums',
                     hasStock
-                      ? 'border-teal/55 bg-teal-soft/35'
+                      ? undefined
                       : isMissing
                         ? 'border-danger bg-danger-soft text-danger'
                         : required
@@ -2904,10 +2984,11 @@ export const FactoryNode = memo(function FactoryNode({
                     fallbackTone={ch.tone}
                   />
                   <span
+                    style={hasStock ? { color: ch.colorVar } : undefined}
                     className={cn(
                       'text-[9px] leading-tight',
                       hasStock
-                        ? 'font-bold text-fg-secondary'
+                        ? 'font-extrabold'
                         : isMissing
                           ? 'font-extrabold text-danger'
                           : required
@@ -2921,6 +3002,8 @@ export const FactoryNode = memo(function FactoryNode({
               );
             })}
           </div>
+
+          {renderMatrixSpectrumStrip()}
 
           {isSyncStarved && missingSummary ? (
             <div

@@ -71,6 +71,7 @@ import {
   STORAGE_SLOTS_PER_STACK,
   calcSlotHeadroom,
   calcStorageCapacityMetrics,
+  getPrimaryStoredItemId,
   getStorageSlotsPerStack,
   isMinableSolidVein,
   isResearchMatrix,
@@ -348,8 +349,9 @@ function SelectedNodeInspector({
     : 0;
   const storageRefItemId: ItemId | null = (() => {
     if (!isSlotStorage) return null;
-    if (runtime?.storageSummary?.[0]?.itemId) {
-      return runtime.storageSummary[0].itemId;
+    const primaryStored = getPrimaryStoredItemId(runtime?.storageSummary);
+    if (primaryStored) {
+      return primaryStored;
     }
     if (data.buildingId === 'storage_mk1') {
       for (const h of ['out-0', 'out-1', 'out-2'] as const) {
@@ -3658,16 +3660,18 @@ function SelectedNodeInspector({
         {!isStation &&
         data.buildingId !== 'orbital_collector' &&
         runtime?.storageSummary &&
-        runtime.storageSummary.length > 0 ? (
+        runtime.storageSummary.some((e) => Math.floor(e.amount) > 0) ? (
           <div className="space-y-0.5 border-t border-subtle pt-1">
-            {runtime.storageSummary.map((entry) => (
-              <KvRow
-                key={entry.itemId}
-                label={`仓存 · ${ITEMS_BY_ID[entry.itemId].name}`}
-                value={`${entry.amount}`}
-                tone="blue"
-              />
-            ))}
+            {runtime.storageSummary
+              .filter((entry) => Math.floor(entry.amount) > 0)
+              .map((entry) => (
+                <KvRow
+                  key={entry.itemId}
+                  label={`仓存 · ${ITEMS_BY_ID[entry.itemId].name}`}
+                  value={`${Math.floor(entry.amount)}`}
+                  tone="blue"
+                />
+              ))}
           </div>
         ) : null}
         <SegmentedBar

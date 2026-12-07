@@ -1,4 +1,4 @@
-import type { Edge } from '@xyflow/react';
+import { Position, type Edge, type InternalNode, type Node } from '@xyflow/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CANVAS_GRID_SIZE,
@@ -12,8 +12,11 @@ import {
 import {
   MAGNETIC_PORT_SNAP_RADIUS_PX,
   buildBeltEdgeGeometry,
+  buildManualBeltPreviewPoints,
   findMagneticTargetPort,
+  getDefaultBendFirstForPosition,
   getEdgeSpatialIndex,
+  resolveHandlePosition,
   resolveNodeHandlePositionFromGraph,
   validateSurfaceBeltRoute,
 } from '@/canvas/beltGeometry';
@@ -1176,5 +1179,99 @@ describe('Canvas Collision, 20px Grid Snapping & Compact Underground Tunnels', (
     });
     expect(useRuntimeStore.getState().nodesById['mega-n-0']).toBe(firstMetricRef);
     expect(useRuntimeStore.getState().nodesById).toBe(firstMapRef);
+  });
+
+  it('allows pulling belts cleanly from downward-facing (rotation=90) storage output ports across all heights and bend modes', () => {
+    expect(getDefaultBendFirstForPosition(Position.Bottom)).toBe('vh');
+    expect(getDefaultBendFirstForPosition(Position.Top)).toBe('vh');
+    expect(getDefaultBendFirstForPosition(Position.Right)).toBe('hv');
+    expect(getDefaultBendFirstForPosition(Position.Left)).toBe('hv');
+
+    const heights = [140, 148, 156, 167, 195, 210];
+    for (const h of heights) {
+      const storageNode: Node<import('@/types').FactoryNodeData> = {
+        id: `str-down-${h}`,
+        type: 'factoryNode',
+        position: { x: 200, y: 200 },
+        measured: { width: 220, height: h },
+        data: {
+          buildingId: h >= 170 ? 'storage_mk2' : 'storage_mk1',
+          label: '储物仓',
+          enabled: true,
+          stackCount: 1,
+          rotation: 90,
+        },
+      };
+
+      // Simulate stale handleBounds (e.g. measured at 140px before bot strip expanded card to h)
+      const staleInternal = {
+        id: storageNode.id,
+        position: storageNode.position,
+        data: storageNode.data,
+        measured: { width: 220, height: h },
+        internals: {
+          positionAbsolute: storageNode.position,
+          z: 0,
+          userNode: storageNode,
+          handleBounds: {
+            source: [
+              {
+                id: 'out-0',
+                nodeId: storageNode.id,
+                type: 'source',
+                position: Position.Bottom,
+                x: 66,
+                y: 136, // stale y from 140px height
+                width: 8,
+                height: 8,
+              },
+            ],
+            target: [],
+          },
+        },
+      } as unknown as InternalNode;
+
+      const resolvedFromInternal = resolveHandlePosition(
+        staleInternal,
+        'source',
+        'out-0',
+      );
+      expect(resolvedFromInternal.y).toBeGreaterThanOrEqual(200 + h);
+
+      const startHandle = resolveNodeHandlePositionFromGraph(
+        storageNode,
+        'source',
+        'out-0',
+      );
+      const belowY = Math.ceil((200 + h + 20) / 20) * 20 + 10;
+      const cursors = [
+        { x: startHandle.x, y: belowY }, // straight down
+        { x: startHandle.x + 80, y: belowY + 20 }, // down-right
+        { x: startHandle.x - 80, y: belowY + 20 }, // down-left
+        { x: 470, y: 270 }, // right side of storage (dot < 0)
+        { x: 150, y: 270 }, // left side of storage (dot < 0)
+      ];
+
+      for (const bendFirst of ['vh', 'hv'] as const) {
+        for (const cursor of cursors) {
+          const pts = buildManualBeltPreviewPoints({
+            start: startHandle,
+            committedWaypoints: [],
+            cursorSnapped: cursor,
+            bendFirst,
+          });
+          const res = validateSurfaceBeltRoute({
+            points: pts,
+            nodes: [storageNode],
+            edges: [],
+            sourceNodeId: storageNode.id,
+          });
+          expect(
+            res.ok,
+            `h=${h}, bend=${bendFirst}, cursor=(${cursor.x},${cursor.y}): ${res.reason}`,
+          ).toBe(true);
+        }
+      }
+    }
   });
 });

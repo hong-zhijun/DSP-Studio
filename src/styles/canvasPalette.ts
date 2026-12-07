@@ -34,6 +34,13 @@ export interface CanvasPalette {
   beltTrayBg: string;
   beltTrayBorder: string;
   tunnelDash: string;
+  // Matrix Lab 6-spectrum palette tokens
+  matrixBlue: string;
+  matrixRed: string;
+  matrixYellow: string;
+  matrixPurple: string;
+  matrixGreen: string;
+  matrixWhite: string;
 }
 
 export const DARK_CANVAS_PALETTE: CanvasPalette = {
@@ -69,6 +76,12 @@ export const DARK_CANVAS_PALETTE: CanvasPalette = {
   beltTrayBg: '#11161c',
   beltTrayBorder: '#364960',
   tunnelDash: 'rgba(56, 189, 248, 0.55)',
+  matrixBlue: '#38bdf8',
+  matrixRed: '#f87171',
+  matrixYellow: '#facc15',
+  matrixPurple: '#c084fc',
+  matrixGreen: '#34d399',
+  matrixWhite: '#f1f5f9',
 };
 
 export const LIGHT_CANVAS_PALETTE: CanvasPalette = {
@@ -104,6 +117,12 @@ export const LIGHT_CANVAS_PALETTE: CanvasPalette = {
   beltTrayBg: '#ffffff',
   beltTrayBorder: '#94a3b8',
   tunnelDash: 'rgba(2, 132, 199, 0.52)',
+  matrixBlue: '#0284c7',
+  matrixRed: '#dc2626',
+  matrixYellow: '#d97706',
+  matrixPurple: '#7c3aed',
+  matrixGreen: '#059669',
+  matrixWhite: '#334155',
 };
 
 export function getCanvasPalette(theme: ResolvedTheme): CanvasPalette {

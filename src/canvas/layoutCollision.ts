@@ -410,6 +410,7 @@ export class NodeSpatialIndex {
   readonly entryById = new Map<string, IndexedNodeEntry>();
   readonly entries: IndexedNodeEntry[] = [];
   readonly trafficMonitors: IndexedNodeEntry[] = [];
+  readonly matrixLabs: IndexedNodeEntry[] = [];
   private readonly grid = new Map<number, IndexedNodeEntry[]>();
   private seenStamp: Int32Array;
   private stamp = 0;
@@ -477,6 +478,11 @@ export class NodeSpatialIndex {
     this.entryById.set(node.id, entry);
     if (node.data.buildingId === 'traffic_monitor') {
       this.trafficMonitors.push(entry);
+    } else if (
+      node.data.buildingId === 'matrix_lab' ||
+      node.data.buildingId === 'matrix_lab_mk2'
+    ) {
+      this.matrixLabs.push(entry);
     }
 
     if (bounds.x < this.minX) this.minX = bounds.x;

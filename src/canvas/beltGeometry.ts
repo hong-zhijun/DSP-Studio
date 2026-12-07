@@ -82,6 +82,12 @@ export interface BeltEdgeGeometry extends PolylineGeometry {
 
 export type BendFirstAxis = 'hv' | 'vh';
 
+export function getDefaultBendFirstForPosition(
+  pos: Position,
+): BendFirstAxis {
+  return pos === Position.Top || pos === Position.Bottom ? 'vh' : 'hv';
+}
+
 export function waypointSignature(waypoints?: readonly BeltWaypoint[]): string {
   if (!waypoints || waypoints.length === 0) return '';
   let sig = '';
@@ -250,7 +256,7 @@ function clearBeltLaneGreater(edge: number, minClear = 8): number {
   return lane;
 }
 
-function getHandleOutPoint(handle: ResolvedHandle): Point2D {
+export function getHandleOutPoint(handle: ResolvedHandle): Point2D {
   const box = handle.nodeBounds;
   if (box) {
     switch (handle.position) {
@@ -845,15 +851,65 @@ export function buildManualBeltPreviewPoints(params: {
     const dot =
       (cursorSnapped.x - start.x) * sNorm.x +
       (cursorSnapped.y - start.y) * sNorm.y;
+    const wantsHorizFirst = bendFirst === 'hv';
+    const sameAxisAsExit = wantsHorizFirst === startHoriz;
+
     if (dot < 10) {
-      const stubOut = {
-        x: start.x + sNorm.x * BELT_EDGE_OFFSET,
-        y: start.y + sNorm.y * BELT_EDGE_OFFSET,
-      };
+      const stubOut = getHandleOutPoint(start);
       pts.push(stubOut);
-      appendOrthogonalStep(pts, cursorSnapped, bendFirst === 'hv');
+      if (start.nodeBounds) {
+        const routed = routeOrthogonalAroundSingleBox(
+          stubOut,
+          cursorSnapped,
+          start.nodeBounds,
+          !startHoriz,
+        );
+        for (let i = 1; i < routed.length; i++) {
+          pts.push(routed[i]);
+        }
+      } else {
+        appendOrthogonalStep(pts, cursorSnapped, !startHoriz);
+      }
+    } else if (sameAxisAsExit) {
+      appendOrthogonalStep(pts, cursorSnapped, startHoriz);
     } else {
-      appendOrthogonalStep(pts, cursorSnapped, bendFirst === 'hv');
+      // User switched bend axis perpendicular to the port face:
+      // exit past the building card along the port normal first so the belt never scrapes
+      // along or cuts inside the source card (e.g. Position.Bottom on tall storage nodes).
+      const stubOut = getHandleOutPoint(start);
+      const stubDot =
+        (stubOut.x - start.x) * sNorm.x + (stubOut.y - start.y) * sNorm.y;
+      const exitPt: Point2D =
+        stubDot <= dot
+          ? stubOut
+          : {
+              x: startHoriz ? cursorSnapped.x : start.x,
+              y: startHoriz ? start.y : cursorSnapped.y,
+            };
+      pts.push(exitPt);
+      if (start.nodeBounds) {
+        const directTrial = simplifyOrthogonalPoints([
+          ...pts,
+          wantsHorizFirst
+            ? { x: cursorSnapped.x, y: exitPt.y }
+            : { x: exitPt.x, y: cursorSnapped.y },
+          cursorSnapped,
+        ]);
+        if (polylineHitsBox(directTrial, start.nodeBounds, 'source', -2)) {
+          const routed = routeOrthogonalAroundSingleBox(
+            stubOut,
+            cursorSnapped,
+            start.nodeBounds,
+            !startHoriz,
+          );
+          const safePts: Point2D[] = [{ x: start.x, y: start.y }, stubOut];
+          for (let i = 1; i < routed.length; i++) {
+            safePts.push(routed[i]);
+          }
+          return simplifyOrthogonalPoints(safePts);
+        }
+      }
+      appendOrthogonalStep(pts, cursorSnapped, wantsHorizFirst);
     }
     return simplifyOrthogonalPoints(pts);
   }
@@ -863,12 +919,21 @@ export function buildManualBeltPreviewPoints(params: {
   const firstDot =
     (firstWp.x - start.x) * sNorm.x + (firstWp.y - start.y) * sNorm.y;
   if (firstDot < 10) {
-    const stubOut = {
-      x: start.x + sNorm.x * BELT_EDGE_OFFSET,
-      y: start.y + sNorm.y * BELT_EDGE_OFFSET,
-    };
+    const stubOut = getHandleOutPoint(start);
     pts.push(stubOut);
-    appendOrthogonalStep(pts, firstWp, !startHoriz);
+    if (start.nodeBounds) {
+      const routed = routeOrthogonalAroundSingleBox(
+        stubOut,
+        firstWp,
+        start.nodeBounds,
+        !startHoriz,
+      );
+      for (let i = 1; i < routed.length; i++) {
+        pts.push(routed[i]);
+      }
+    } else {
+      appendOrthogonalStep(pts, firstWp, !startHoriz);
+    }
   } else {
     appendOrthogonalStep(pts, firstWp, startHoriz);
   }
@@ -1864,12 +1929,22 @@ export function resolveHandlePosition(
     const pos = matched.position ?? fallbackPosition;
     const hx = abs.x + matched.x;
     const hy = abs.y + matched.y;
+    const isCompact =
+      nodeData?.buildingId === 'belt_junction' ||
+      nodeData?.buildingId === 'underground_tunnel';
     switch (pos) {
       case Position.Top:
-        return { x: hx + matched.width / 2, y: hy, position: pos, nodeBounds };
+        return {
+          x: hx + matched.width / 2,
+          y: isCompact ? hy : Math.min(hy, nodeBounds.y),
+          position: pos,
+          nodeBounds,
+        };
       case Position.Right:
         return {
-          x: hx + matched.width,
+          x: isCompact
+            ? hx + matched.width
+            : Math.max(hx + matched.width, nodeBounds.x + nodeBounds.width),
           y: hy + matched.height / 2,
           position: pos,
           nodeBounds,
@@ -1877,13 +1952,20 @@ export function resolveHandlePosition(
       case Position.Bottom:
         return {
           x: hx + matched.width / 2,
-          y: hy + matched.height,
+          y: isCompact
+            ? hy + matched.height
+            : Math.max(hy + matched.height, nodeBounds.y + nodeBounds.height),
           position: pos,
           nodeBounds,
         };
       case Position.Left:
       default:
-        return { x: hx, y: hy + matched.height / 2, position: pos, nodeBounds };
+        return {
+          x: isCompact ? hx : Math.min(hx, nodeBounds.x),
+          y: hy + matched.height / 2,
+          position: pos,
+          nodeBounds,
+        };
     }
   }
 

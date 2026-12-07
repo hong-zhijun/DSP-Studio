@@ -79,7 +79,11 @@ interface CanvasInteractionState {
   clearActiveConnection: () => void;
 
   setManualBeltMode: (enabled: boolean) => void;
-  startManualBeltDraft: (sourceNodeId: string, sourceHandle: string) => void;
+  startManualBeltDraft: (
+    sourceNodeId: string,
+    sourceHandle: string,
+    initialBendFirst?: BendFirstAxis,
+  ) => void;
   updateManualBeltCursor: (
     cursorPos: { x: number; y: number } | null,
     blocked?: boolean,
@@ -238,7 +242,7 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
       }
     },
 
-    startManualBeltDraft: (sourceNodeId, sourceHandle) => {
+    startManualBeltDraft: (sourceNodeId, sourceHandle, initialBendFirst = 'hv') => {
       set({
         manualBeltDraft: {
           sourceNodeId,
@@ -246,7 +250,7 @@ export const useCanvasInteractionStore = create<CanvasInteractionState>(
           waypoints: [],
           cursorPos: null,
           layer: 'ground',
-          bendFirst: 'hv',
+          bendFirst: initialBendFirst,
           blocked: false,
           blockedReason: null,
           snappedTarget: null,

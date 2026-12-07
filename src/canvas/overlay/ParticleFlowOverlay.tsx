@@ -25,7 +25,7 @@ import {
 import { useCanvasInteractionStore } from '@/canvas/useCanvasInteractionStore';
 import { BELT_SPECS, type BeltTier } from '@/data/belts';
 import { BUILDINGS_BY_ID, type BuildingId } from '@/data/buildings';
-import { ITEMS_BY_ID, type ItemId } from '@/data/items';
+import { ITEMS_BY_ID, getPrimaryStoredItemId, type ItemId } from '@/data/items';
 import { getNodePorts } from '@/data/ports';
 import { RECIPES_BY_ID } from '@/data/recipes';
 import {
@@ -116,6 +116,120 @@ function getPredecodedBuildingIcon(buildingId: BuildingId): DecodedIcon | null {
   return null;
 }
 
+const MATRIX_SPECTRUM_ORDER: ReadonlyArray<{
+  itemId: ItemId;
+  paletteKey:
+    | 'matrixBlue'
+    | 'matrixRed'
+    | 'matrixYellow'
+    | 'matrixPurple'
+    | 'matrixGreen'
+    | 'matrixWhite';
+}> = [
+  { itemId: 'em_matrix', paletteKey: 'matrixBlue' },
+  { itemId: 'energy_matrix', paletteKey: 'matrixRed' },
+  { itemId: 'structure_matrix', paletteKey: 'matrixYellow' },
+  { itemId: 'information_matrix', paletteKey: 'matrixPurple' },
+  { itemId: 'gravity_matrix', paletteKey: 'matrixGreen' },
+  { itemId: 'universe_matrix', paletteKey: 'matrixWhite' },
+];
+
+function resolveMatrixLabActiveColors(
+  data: FactoryNodeData,
+  metric: NodeRuntimeMetrics | undefined,
+  palette: CanvasPalette,
+): string[] {
+  if (!data.enabled || !metric) return [];
+
+  const activeSet = new Set<ItemId>();
+  const inputs = metric.inputBuffers;
+  if (inputs && inputs.length > 0) {
+    for (let i = 0; i < inputs.length; i++) {
+      const buf = inputs[i];
+      if (buf.itemId && buf.amount > 0.01) {
+        activeSet.add(buf.itemId);
+      }
+    }
+  }
+
+  if (data.labMode !== 'research') {
+    const isProducing =
+      metric.status === 'RUN' || metric.throughputPerMin > 0.1;
+    const outputs = metric.outputBuffers;
+    if (outputs && outputs.length > 0) {
+      for (let i = 0; i < outputs.length; i++) {
+        const buf = outputs[i];
+        if (buf.itemId && (buf.amount > 0.01 || isProducing)) {
+          activeSet.add(buf.itemId);
+        }
+      }
+    }
+    if (isProducing && data.recipeId) {
+      const recipe = RECIPES_BY_ID[data.recipeId];
+      if (recipe) {
+        for (let i = 0; i < recipe.outputs.length; i++) {
+          activeSet.add(recipe.outputs[i].itemId);
+        }
+      }
+    }
+  }
+
+  if (activeSet.size === 0) return [];
+
+  const colors: string[] = [];
+  for (let i = 0; i < MATRIX_SPECTRUM_ORDER.length; i++) {
+    const ch = MATRIX_SPECTRUM_ORDER[i];
+    if (activeSet.has(ch.itemId)) {
+      colors.push(palette[ch.paletteKey]);
+    }
+  }
+  return colors;
+}
+
+function pointOnRectPerimeter(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  dist: number,
+): Point2D {
+  const perim = 2 * (w + h);
+  const d = ((dist % perim) + perim) % perim;
+  if (d <= w) return { x: x + d, y };
+  if (d <= w + h) return { x: x + w, y: y + (d - w) };
+  if (d <= 2 * w + h) return { x: x + w - (d - w - h), y: y + h };
+  return { x, y: y + h - (d - 2 * w - h) };
+}
+
+function traceRectPerimeterArc(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  tStart: number,
+  tSpan: number,
+): Point2D {
+  const perim = 2 * (w + h);
+  const startDist = (((tStart % 1) + 1) % 1) * perim;
+  const endDist = startDist + Math.max(0.001, Math.min(0.999, tSpan)) * perim;
+  const corners = [w, w + h, 2 * w + h, perim, perim + w, perim + w + h, perim + 2 * w + h];
+
+  const p0 = pointOnRectPerimeter(x, y, w, h, startDist);
+  ctx.beginPath();
+  ctx.moveTo(p0.x, p0.y);
+  for (let i = 0; i < corners.length; i++) {
+    const c = corners[i];
+    if (c > startDist && c < endDist) {
+      const pc = pointOnRectPerimeter(x, y, w, h, c);
+      ctx.lineTo(pc.x, pc.y);
+    }
+  }
+  const pEnd = pointOnRectPerimeter(x, y, w, h, endDist);
+  ctx.lineTo(pEnd.x, pEnd.y);
+  return pEnd;
+}
+
 function resolveNodeDisplayItemId(
   data: FactoryNodeData,
   metric: NodeRuntimeMetrics | undefined,
@@ -128,8 +242,9 @@ function resolveNodeDisplayItemId(
     return data.veinResource ?? 'iron_ore';
   }
   if (metric?.activeItemId) return metric.activeItemId;
-  if (metric?.storageSummary?.[0]?.itemId) {
-    return metric.storageSummary[0].itemId;
+  const primaryStored = getPrimaryStoredItemId(metric?.storageSummary);
+  if (primaryStored) {
+    return primaryStored;
   }
   if (data.storageOutFilter) return data.storageOutFilter;
   if (data.splitterFilterItem) return data.splitterFilterItem;
@@ -2141,6 +2256,175 @@ export function ParticleFlowOverlay() {
           fCtx.stroke();
         }
         if (hasTransformedForAlarm) {
+          fCtx.restore();
+        }
+      }
+
+      // Multi-color chromatic resonance effect on active Matrix Labs (1..6 active matrix colors)
+      if (zoom > 0.01 && nodeSpatial && nodeSpatial.matrixLabs.length > 0) {
+        let hasTransformedForLabs = false;
+        const labs = nodeSpatial.matrixLabs;
+        const tSec = now * 0.001;
+
+        for (let lIdx = 0; lIdx < labs.length; lIdx++) {
+          const labEntry = labs[lIdx];
+          const node = labEntry.node;
+          const nodeId = node.id;
+          const nMetric = runtime.nodesById[nodeId];
+          const activeColors = resolveMatrixLabActiveColors(
+            node.data,
+            nMetric,
+            palette,
+          );
+          if (activeColors.length === 0) continue;
+
+          const internal = nodeLookup.get(nodeId);
+          const ax = internal?.measured?.width
+            ? internal.internals.positionAbsolute.x
+            : labEntry.bounds.x;
+          const ay = internal?.measured?.width
+            ? internal.internals.positionAbsolute.y
+            : labEntry.bounds.y;
+          const nw = internal?.measured?.width ?? labEntry.bounds.width;
+          const nh = internal?.measured?.height ?? labEntry.bounds.height;
+
+          if (
+            ax + nw + 16 < viewMinX ||
+            ax - 16 > viewMaxX ||
+            ay + nh + 16 < viewMinY ||
+            ay - 52 > viewMaxY
+          ) {
+            continue;
+          }
+
+          if (!hasTransformedForLabs) {
+            fCtx.save();
+            fCtx.setTransform(dpr * zoom, 0, 0, dpr * zoom, dpr * vx, dpr * vy);
+            fCtx.lineCap = 'square';
+            fCtx.lineJoin = 'miter';
+            hasTransformedForLabs = true;
+          }
+
+          const colorCount = activeColors.length;
+          const isActiveRun =
+            nMetric?.status === 'RUN' || (nMetric?.throughputPerMin ?? 0) > 0.1;
+          const isMk2 = node.data.buildingId === 'matrix_lab_mk2';
+          const stackCount = Math.max(1, node.data.stackCount || 1);
+          const seed = hashString01(nodeId);
+
+          const padOut = 3.5;
+          const rx = ax - padOut;
+          const ry = ay - padOut;
+          const rw = nw + padOut * 2;
+          const rh = nh + padOut * 2;
+
+          // 1. Orbiting N-color segmented energy traces around perimeter
+          //    1 color -> 2 opposing streams in that color; N >= 2 -> N distinct colored streams
+          const streamCount = colorCount === 1 ? 2 : colorCount;
+          const orbitSpeed = isActiveRun ? (isMk2 ? 0.34 : 0.24) : 0.07;
+          const orbitBase = (tSec * orbitSpeed + seed) % 1;
+          const streamSpan = (isActiveRun ? 0.78 : 0.56) / streamCount;
+          const breath = isActiveRun
+            ? 0.8 + 0.2 * Math.sin(tSec * 4.2 + seed * 6.28)
+            : 0.45 + 0.15 * Math.sin(tSec * 2.1 + seed * 6.28);
+
+          for (let s = 0; s < streamCount; s++) {
+            const color = activeColors[s % colorCount];
+            const tStart = orbitBase + s / streamCount;
+
+            // Soft outer aura
+            const headPt = traceRectPerimeterArc(
+              fCtx,
+              rx,
+              ry,
+              rw,
+              rh,
+              tStart,
+              streamSpan,
+            );
+            fCtx.strokeStyle = color;
+            fCtx.lineWidth = isActiveRun ? 5.2 : 3.2;
+            fCtx.globalAlpha = (isActiveRun ? 0.22 : 0.11) * breath;
+            fCtx.stroke();
+
+            // Crisp core trace
+            fCtx.lineWidth = isActiveRun ? 2.1 : 1.4;
+            fCtx.globalAlpha = (isActiveRun ? 0.92 : 0.52) * breath;
+            fCtx.stroke();
+
+            // Leading square pulse head on active run
+            if (isActiveRun && zoom >= 0.28) {
+              fCtx.fillStyle = color;
+              fCtx.globalAlpha = 0.95;
+              fCtx.fillRect(headPt.x - 2, headPt.y - 2, 4, 4);
+            }
+          }
+
+          // 2. Corner CAD resonance brackets tinted by active matrix colors
+          const bx1 = rx - 2.5;
+          const by1 = ry - 2.5;
+          const bx2 = rx + rw + 2.5;
+          const by2 = ry + rh + 2.5;
+          const tick = 8;
+          const cornerStep =
+            colorCount > 1 ? Math.floor(tSec * (isActiveRun ? 2.4 : 0.8) + seed * 10) : 0;
+
+          fCtx.lineWidth = isActiveRun ? 2.1 : 1.5;
+          fCtx.globalAlpha = (isActiveRun ? 0.88 : 0.48) * breath;
+          const cornerCoords: ReadonlyArray<[number, number, number, number, number, number]> = [
+            [bx1, by1 + tick, bx1, by1, bx1 + tick, by1],
+            [bx2 - tick, by1, bx2, by1, bx2, by1 + tick],
+            [bx2, by2 - tick, bx2, by2, bx2 - tick, by2],
+            [bx1 + tick, by2, bx1, by2, bx1, by2 - tick],
+          ];
+          for (let c = 0; c < 4; c++) {
+            const [x1, y1, xm, ym, x2, y2] = cornerCoords[c];
+            fCtx.strokeStyle = activeColors[(c + cornerStep) % colorCount];
+            fCtx.beginPath();
+            fCtx.moveTo(x1, y1);
+            fCtx.lineTo(xm, ym);
+            fCtx.lineTo(x2, y2);
+            fCtx.stroke();
+          }
+
+          // 3. Ascending multi-color matrix hash cubes above running labs
+          if (isActiveRun && zoom >= 0.32) {
+            const cubeCount = Math.min(
+              12,
+              3 + colorCount + (isMk2 ? 2 : 0) + (stackCount >= 3 ? 2 : 0),
+            );
+            const riseHeight = 24 + colorCount * 3.5;
+            const riseSpeed = isMk2 ? 0.62 : 0.46;
+
+            for (let k = 0; k < cubeCount; k++) {
+              const color = activeColors[k % colorCount];
+              const u = (tSec * riseSpeed + k / cubeCount + seed * 3.7) % 1;
+              const xFrac = ((k * 0.6180339887 + seed * 1.7) % 1 + 1) % 1;
+              const cx = ax + 16 + xFrac * Math.max(20, nw - 32);
+              const cy = ay - 4 - u * riseHeight;
+              const fade =
+                u < 0.16 ? u / 0.16 : Math.max(0, (1 - u) / 0.84);
+              const sz = u < 0.5 ? 4 : 3;
+
+              // Subtle square aura
+              fCtx.fillStyle = color;
+              fCtx.globalAlpha = fade * 0.26;
+              fCtx.fillRect(cx - sz * 0.5 - 1.5, cy - sz * 0.5 - 1.5, sz + 3, sz + 3);
+
+              // Crisp matrix hash cube
+              fCtx.globalAlpha = fade * 0.92;
+              fCtx.fillRect(cx - sz * 0.5, cy - sz * 0.5, sz, sz);
+
+              // Faint vertical upload stem on multi-color (3+ colors) convergence
+              if (colorCount >= 3 && fade > 0.25) {
+                fCtx.globalAlpha = fade * 0.32;
+                fCtx.fillRect(cx - 0.5, cy + sz * 0.5, 1, 5);
+              }
+            }
+          }
+        }
+
+        if (hasTransformedForLabs) {
           fCtx.restore();
         }
       }

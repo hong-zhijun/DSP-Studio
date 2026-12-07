@@ -53,7 +53,9 @@ import {
   buildManualBeltPreviewPoints,
   computeUndergroundLegGeometry,
   findMagneticTargetPort,
+  getDefaultBendFirstForPosition,
   getEdgeSpatialIndex,
+  getHandleOutPoint,
   pickJunctionSideHandle,
   resolveHandlePosition,
   resolveNodeHandlePositionFromGraph,
@@ -2562,7 +2564,19 @@ function CanvasStageInner() {
                 if (interaction.manualBeltMode) {
                   e.stopPropagation();
                   e.preventDefault();
-                  interaction.startManualBeltDraft(nodeId, handleId);
+                  const rfInternal = rfStoreApi.getState().nodeLookup.get(nodeId);
+                  const startHandle = rfInternal
+                    ? resolveHandlePosition(rfInternal, 'source', handleId)
+                    : resolveNodeHandlePositionFromGraph(
+                        srcNode,
+                        'source',
+                        handleId,
+                      );
+                  interaction.startManualBeltDraft(
+                    nodeId,
+                    handleId,
+                    getDefaultBendFirstForPosition(startHandle.position),
+                  );
                   const flowPos = screenToFlowPosition({
                     x: e.clientX,
                     y: e.clientY,
@@ -2590,7 +2604,27 @@ function CanvasStageInner() {
           if (Math.hypot(e.clientX - press.clientX, e.clientY - press.clientY) < 6) {
             const interaction = useCanvasInteractionStore.getState();
             if (!interaction.manualBeltDraft) {
-              interaction.startManualBeltDraft(press.nodeId, press.handleId);
+              const currGraph = useGraphStore.getState().graphs[activeBoardId];
+              const srcNode = currGraph
+                ? getNodeSpatialIndex(currGraph.nodes).nodeById.get(press.nodeId)
+                : undefined;
+              const rfInternal = rfStoreApi.getState().nodeLookup.get(press.nodeId);
+              const startHandle = rfInternal
+                ? resolveHandlePosition(rfInternal, 'source', press.handleId)
+                : srcNode
+                  ? resolveNodeHandlePositionFromGraph(
+                      srcNode,
+                      'source',
+                      press.handleId,
+                    )
+                  : null;
+              interaction.startManualBeltDraft(
+                press.nodeId,
+                press.handleId,
+                startHandle
+                  ? getDefaultBendFirstForPosition(startHandle.position)
+                  : 'hv',
+              );
               const flowPos = screenToFlowPosition({
                 x: e.clientX,
                 y: e.clientY,
@@ -2938,7 +2972,27 @@ function CanvasStageInner() {
                     cursorLanePos: snapped,
                   });
                   if (res.ok) {
-                    interaction.startManualBeltDraft(res.exitNodeId, 'out-0');
+                    const nextGraph =
+                      useGraphStore.getState().graphs[activeBoardId];
+                    const exitNode = nextGraph
+                      ? getNodeSpatialIndex(nextGraph.nodes).nodeById.get(
+                          res.exitNodeId,
+                        )
+                      : undefined;
+                    const exitHandle = exitNode
+                      ? resolveNodeHandlePositionFromGraph(
+                          exitNode,
+                          'source',
+                          'out-0',
+                        )
+                      : null;
+                    interaction.startManualBeltDraft(
+                      res.exitNodeId,
+                      'out-0',
+                      exitHandle
+                        ? getDefaultBendFirstForPosition(exitHandle.position)
+                        : 'hv',
+                    );
                     evaluateManualDraftAtCursor(snapped, rawClickPos);
                   }
                   return;
@@ -3035,26 +3089,19 @@ function CanvasStageInner() {
                     const isStartHoriz =
                       startHandle.position === 'left' ||
                       startHandle.position === 'right';
+                    const perpDist = isStartHoriz
+                      ? Math.abs(snapped.y - startHandle.y)
+                      : Math.abs(snapped.x - startHandle.x);
                     if (
-                      (isStartHoriz && draft.bendFirst === 'vh') ||
-                      (!isStartHoriz && draft.bendFirst === 'hv')
+                      perpDist >= CANVAS_GRID_SIZE &&
+                      ((isStartHoriz && draft.bendFirst === 'vh') ||
+                        (!isStartHoriz && draft.bendFirst === 'hv'))
                     ) {
-                      const outStep =
-                        startHandle.position === 'right'
-                          ? 20
-                          : startHandle.position === 'left'
-                            ? -20
-                            : 0;
-                      const outStepY =
-                        startHandle.position === 'bottom'
-                          ? 20
-                          : startHandle.position === 'top'
-                            ? -20
-                            : 0;
+                      const stubOut = getHandleOutPoint(startHandle);
                       const elbow = snapPointToBeltLane(
                         isStartHoriz
-                          ? { x: startHandle.x + outStep, y: snapped.y }
-                          : { x: snapped.x, y: startHandle.y + outStepY },
+                          ? { x: stubOut.x, y: snapped.y }
+                          : { x: snapped.x, y: stubOut.y },
                       );
                       interaction.appendManualBeltWaypoint(elbow);
                     }

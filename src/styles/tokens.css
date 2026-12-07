@@ -35,6 +35,20 @@
   --accent-purple: #7c3aed;
   --accent-purple-soft: rgba(124, 58, 237, 0.12);
 
+  /* Matrix Lab 6-spectrum semantic tokens */
+  --matrix-blue: #0284c7;
+  --matrix-blue-soft: rgba(2, 132, 199, 0.16);
+  --matrix-red: #dc2626;
+  --matrix-red-soft: rgba(220, 38, 38, 0.16);
+  --matrix-yellow: #d97706;
+  --matrix-yellow-soft: rgba(217, 119, 6, 0.16);
+  --matrix-purple: #7c3aed;
+  --matrix-purple-soft: rgba(124, 58, 237, 0.16);
+  --matrix-green: #059669;
+  --matrix-green-soft: rgba(5, 150, 105, 0.16);
+  --matrix-white: #334155;
+  --matrix-white-soft: rgba(51, 65, 85, 0.14);
+
   /* CAD Grid & Wire tokens */
   --cad-grid-minor: rgba(100, 116, 139, 0.16);
   --cad-grid-major: rgba(100, 116, 139, 0.28);
@@ -76,6 +90,20 @@
   --accent-red-soft: rgba(248, 113, 113, 0.14);
   --accent-purple: #a78bfa;
   --accent-purple-soft: rgba(167, 139, 250, 0.14);
+
+  /* Matrix Lab 6-spectrum semantic tokens */
+  --matrix-blue: #38bdf8;
+  --matrix-blue-soft: rgba(56, 189, 248, 0.18);
+  --matrix-red: #f87171;
+  --matrix-red-soft: rgba(248, 113, 113, 0.18);
+  --matrix-yellow: #facc15;
+  --matrix-yellow-soft: rgba(250, 204, 21, 0.18);
+  --matrix-purple: #c084fc;
+  --matrix-purple-soft: rgba(192, 132, 252, 0.18);
+  --matrix-green: #34d399;
+  --matrix-green-soft: rgba(52, 211, 153, 0.18);
+  --matrix-white: #f1f5f9;
+  --matrix-white-soft: rgba(241, 245, 249, 0.16);
 
   /* CAD Grid & Wire tokens */
   --cad-grid-minor: rgba(56, 189, 248, 0.05);

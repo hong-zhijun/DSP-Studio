@@ -2392,7 +2392,8 @@ export class FixedTimestepEngine {
       node.buildingId === 'miner_mk2';
     if (!isTransferable) return 0;
 
-    const stored = Math.floor(state.storage[itemId] ?? 0);
+    const rawStored = state.storage[itemId] ?? 0;
+    const stored = Math.floor(rawStored);
     if (stored <= 0) return 0;
 
     const headroom = Math.floor(this.getBackpackHeadroom(itemId));
@@ -2400,6 +2401,15 @@ export class FixedTimestepEngine {
     if (moved <= 0) return 0;
 
     takeFromStorage(state, itemId, moved);
+    // When withdrawing all available whole units, also purge any sub-unit (< 1)
+    // fractional dust so the emptied item never lingers as a ghost icon or occupied slot.
+    if (moved === stored) {
+      const leftover = state.storage[itemId] ?? 0;
+      if (leftover > 0 && leftover < 1) {
+        delete state.storage[itemId];
+        delete state.storageSprayPoints[itemId];
+      }
+    }
     this.warehouse[itemId] = (this.warehouse[itemId] ?? 0) + moved;
     return moved;
   }
@@ -7328,6 +7338,9 @@ export class FixedTimestepEngine {
               amount: Number(amt.toFixed(1)),
             });
           }
+        }
+        if (storageSummary.length > 1) {
+          storageSummary.sort((a, b) => b.amount - a.amount);
         }
       }
 

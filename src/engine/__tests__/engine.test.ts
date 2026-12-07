@@ -25,6 +25,7 @@ import {
   SOLID_ORE_IDS,
   STORAGE_MK2_SLOTS_PER_STACK,
   calcStorageCapacityMetrics,
+  getPrimaryStoredItemId,
   getStorageSlotsPerStack,
   isConstructionMaterial,
   isMinableSolidVein,
@@ -5348,5 +5349,55 @@ describe('FixedTimestepEngine (DSP-Studio V6 Vanilla Parity)', () => {
     expect(tel.edges['e-full'].blocked).toBe(true);
     expect(tel.edges['e-full'].blockedReason).toBe('full');
     expect(tel.edges['e-full'].expectedItemId).toBeUndefined();
+  });
+
+  it('clears sub-unit fractional dust when withdrawing all whole units of item A so storage icon switches to remaining item B', () => {
+    const eng = new FixedTimestepEngine({ tickRateHz: 60 });
+    eng.initFromSnapshot(
+      {
+        activeBoardId: 'b1',
+        nodes: [
+          { id: 'box', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+        ],
+        edges: [],
+      },
+      makeEngineState({
+        warehouse: {},
+        nodeStates: {
+          box: {
+            inputs: {},
+            outputs: {},
+            // Item A inserted first with fractional residue (10.4), Item B inserted second (50)
+            storage: { iron_ore: 10.4, copper_ore: 50 },
+          },
+        },
+      }),
+      1,
+    );
+
+    // Before withdrawal, storageSummary is sorted descending so larger stack (copper_ore) leads
+    const beforeTel = eng.getTelemetrySnapshot();
+    expect(beforeTel.nodes.box.storageSummary?.[0]?.itemId).toBe('copper_ore');
+    expect(getPrimaryStoredItemId(beforeTel.nodes.box.storageSummary)).toBe('copper_ore');
+
+    // Withdraw all 10 whole units of iron_ore -> fractional 0.4 dust must be purged cleanly
+    const moved = eng.transferStorageToBackpack('box', 'iron_ore', 10);
+    expect(moved).toBe(10);
+
+    const afterTel = eng.getTelemetrySnapshot();
+    expect(afterTel.nodes.box.storageSummary).toEqual([
+      { itemId: 'copper_ore', amount: 50 },
+    ]);
+    expect(afterTel.nodes.box.storageUsedSlots).toBe(1);
+    expect(getPrimaryStoredItemId(afterTel.nodes.box.storageSummary)).toBe('copper_ore');
+
+    // Also verify getPrimaryStoredItemId ignores sub-unit dust even when unsorted
+    expect(
+      getPrimaryStoredItemId([
+        { itemId: 'iron_ore', amount: 0.4 },
+        { itemId: 'copper_ore', amount: 12 },
+      ]),
+    ).toBe('copper_ore');
+    expect(getPrimaryStoredItemId([{ itemId: 'iron_ore', amount: 0.4 }])).toBeNull();
   });
 });

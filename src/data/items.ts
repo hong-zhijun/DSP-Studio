@@ -1167,6 +1167,27 @@ export interface StorageCapacityMetrics {
 }
 
 /**
+ * Picks the primary item displayed on a storage container's card/inspector:
+ * chooses the item with the largest amount among entries with at least 1 whole unit
+ * (matching StorageContentsDialog / StorageTransferDialog), ignoring sub-unit fractional
+ * dust left over from continuous per-tick belt simulation.
+ */
+export function getPrimaryStoredItemId(
+  storageSummary: ReadonlyArray<{ itemId: ItemId; amount: number }> | undefined,
+): ItemId | null {
+  if (!storageSummary || storageSummary.length === 0) return null;
+  let bestId: ItemId | null = null;
+  let bestAmt = 0;
+  for (const entry of storageSummary) {
+    if (Math.floor(entry.amount) > 0 && entry.amount > bestAmt) {
+      bestAmt = entry.amount;
+      bestId = entry.itemId;
+    }
+  }
+  return bestId;
+}
+
+/**
  * Computes total stored item count and total/auto-limit item capacity for a slot-based
  * container (storage_mk1, storage_mk2, fluid_tank) taking vertical stackCount into account.
  */
