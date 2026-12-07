@@ -3190,9 +3190,21 @@ export const FactoryNode = memo(function FactoryNode({
                 : buildingDef.accent === 'purple'
                   ? 'border-l-quantum'
                   : 'border-l-teal';
+    const compactItemId: ItemId | null =
+      activeRecipe?.outputs[0]?.itemId ??
+      (data.buildingId === 'ore_vein'
+        ? (data.veinResource ?? 'iron_ore')
+        : null) ??
+      extractorItemId ??
+      storagePrimaryRefItemId ??
+      splitterFilterItem?.id ??
+      blueprintOutputItems[0] ??
+      runtime?.activeItemId ??
+      null;
+    const compactItem = compactItemId ? ITEMS_BY_ID[compactItemId] : null;
     const compactMetric =
       data.buildingId === 'ore_vein'
-        ? ITEMS_BY_ID[data.veinResource ?? 'iron_ore']?.name ?? data.label
+        ? (isVeinDepleted ? '枯竭' : headerMeta)
         : buildingDef.powerKw > 0 ||
             data.buildingId === 'thermal_power_plant' ||
             data.buildingId === 'mini_fusion_plant' ||
@@ -3203,6 +3215,15 @@ export const FactoryNode = memo(function FactoryNode({
           : isSlotStorageNode
             ? `${formatCompactStock(storedCount)}`
             : `${throughput.toFixed(1)}/m`;
+    const clampedBarPct = Math.round(
+      Math.max(0, Math.min(1, bufferRatio)) * 100,
+    );
+    const barFillClass =
+      faultTone === 'red'
+        ? 'bg-danger'
+        : faultTone === 'orange'
+          ? 'bg-amber'
+          : 'bg-teal';
 
     return (
       <AppContextMenu getItems={getMenuItems}>
@@ -3213,7 +3234,7 @@ export const FactoryNode = memo(function FactoryNode({
             useGraphStore.getState().setSelectedNodeId(id);
           }}
           className={cn(
-            'relative flex flex-col justify-between rounded-[4px] border border-l-[3px] bg-panel px-2.5 py-2 font-mono text-fg-primary select-none',
+            'relative flex flex-col justify-between overflow-visible rounded-[4px] border border-l-[3px] bg-panel font-mono text-fg-primary shadow-panel select-none',
             tierSpec.widthClass,
             stripeClass,
             isLockedTerrain && 'cursor-default',
@@ -3230,28 +3251,60 @@ export const FactoryNode = memo(function FactoryNode({
           )}
         >
           {handles}
-          <div className="flex items-center justify-between gap-1.5">
-            <span className="truncate text-[13px] font-bold leading-tight text-fg-primary">
-              [{shellCode}
-              {stackCount > 1 ? `×${stackCount}` : ''}] {displayTitle}
-            </span>
+          <div className="flex items-center justify-between gap-1.5 rounded-t-[3px] border-b border-subtle bg-header px-2 py-1.5">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <GameIcon
+                kind="building"
+                id={data.buildingId}
+                size={24}
+                alt={buildingDef.name}
+                fallbackCode={shellCode}
+                fallbackTone={buildingDef.accent}
+              />
+              <span className="truncate text-[12.5px] font-bold leading-tight text-fg-primary">
+                [{shellCode}
+                {stackCount > 1 ? `×${stackCount}` : ''}] {displayTitle}
+              </span>
+            </div>
             <StateTag tone={statusTone} className="shrink-0">
               {displayStatusLabel}
             </StateTag>
           </div>
-          <div className="flex items-baseline justify-between gap-1.5 border-t border-subtle pt-1.5 tabular-nums">
-            <span className="truncate text-[11.5px] font-semibold text-fg-secondary">
-              {activeRecipe?.name ?? headerMeta}
-            </span>
+          <div className="flex flex-1 items-center justify-between gap-1.5 px-2.5 py-1.5 tabular-nums">
+            <div className="flex min-w-0 items-center gap-1.5">
+              {compactItem ? (
+                <GameIcon
+                  kind="item"
+                  id={compactItem.id}
+                  size={20}
+                  alt={compactItem.name}
+                  fallbackCode={compactItem.shortCode}
+                  fallbackTone={compactItem.tone}
+                />
+              ) : null}
+              <span className="truncate text-[11.5px] font-semibold text-fg-secondary">
+                {activeRecipe?.name ?? compactItem?.name ?? headerMeta}
+              </span>
+            </div>
             <span
               className={cn(
-                'shrink-0 text-[15px] font-extrabold leading-tight',
+                'shrink-0 text-[14px] font-extrabold leading-tight',
                 TONE_TEXT_CLASS[statusTone],
               )}
             >
               {compactMetric}
             </span>
           </div>
+          {showBufferBar ? (
+            <div className="px-2.5 pb-1.5">
+              <div className="h-[5px] w-full overflow-hidden rounded-[2px] bg-cell">
+                <div
+                  style={{ width: `${clampedBarPct}%` }}
+                  className={cn('h-full rounded-[2px]', barFillClass)}
+                />
+              </div>
+            </div>
+          ) : null}
         </div>
       </AppContextMenu>
     );

@@ -21,9 +21,10 @@ import {
 } from '@/canvas/layoutCollision';
 import { useCanvasInteractionStore } from '@/canvas/useCanvasInteractionStore';
 import { BELT_SPECS, type BeltTier } from '@/data/belts';
-import { BUILDINGS_BY_ID } from '@/data/buildings';
+import { BUILDINGS_BY_ID, type BuildingId } from '@/data/buildings';
 import { ITEMS_BY_ID, type ItemId } from '@/data/items';
 import { getNodePorts } from '@/data/ports';
+import { RECIPES_BY_ID } from '@/data/recipes';
 import {
   SORTER_SPECS,
   countEdgeSorters,
@@ -34,14 +35,19 @@ import { useGraphStore, usePreferencesStore, useRuntimeStore } from '@/stores';
 import { getCanvasPalette, type CanvasPalette } from '@/styles/canvasPalette';
 import type {
   EngineeringEdgeData,
+  FactoryNodeData,
   ProliferatorTier,
   SemanticTone,
 } from '@/types';
 
 type DecodedIcon = ImageBitmap | HTMLImageElement;
 
-// Singleton pre-decoded item icon bitmap cache (zero decode jank during rAF)
+// Singleton pre-decoded item & building icon bitmap caches (zero decode jank during rAF)
 const itemIconCache = new Map<ItemId, DecodedIcon | 'loading' | 'failed'>();
+const buildingIconCache = new Map<
+  BuildingId,
+  DecodedIcon | 'loading' | 'failed'
+>();
 
 function getPredecodedItemIcon(itemId: ItemId): DecodedIcon | null {
   const cached = itemIconCache.get(itemId);
@@ -72,6 +78,66 @@ function getPredecodedItemIcon(itemId: ItemId): DecodedIcon | null {
   img.onerror = () => {
     itemIconCache.set(itemId, 'failed');
   };
+  return null;
+}
+
+function getPredecodedBuildingIcon(buildingId: BuildingId): DecodedIcon | null {
+  const cached = buildingIconCache.get(buildingId);
+  if (cached && cached !== 'loading' && cached !== 'failed') {
+    return cached;
+  }
+  if (cached === 'loading' || cached === 'failed') {
+    return null;
+  }
+
+  buildingIconCache.set(buildingId, 'loading');
+  const img = new Image();
+  img.decoding = 'async';
+  img.src = `/icons/buildings/${buildingId}.png`;
+  img.onload = () => {
+    if (typeof createImageBitmap === 'function') {
+      createImageBitmap(img)
+        .then((bmp) => {
+          buildingIconCache.set(buildingId, bmp);
+        })
+        .catch(() => {
+          buildingIconCache.set(buildingId, img);
+        });
+    } else {
+      buildingIconCache.set(buildingId, img);
+    }
+  };
+  img.onerror = () => {
+    buildingIconCache.set(buildingId, 'failed');
+  };
+  return null;
+}
+
+function resolveNodeDisplayItemId(
+  data: FactoryNodeData,
+  metric: NodeRuntimeMetrics | undefined,
+): ItemId | null {
+  if (data.recipeId) {
+    const r = RECIPES_BY_ID[data.recipeId];
+    if (r?.outputs[0]?.itemId) return r.outputs[0].itemId;
+  }
+  if (data.buildingId === 'ore_vein') {
+    return data.veinResource ?? 'iron_ore';
+  }
+  if (metric?.activeItemId) return metric.activeItemId;
+  if (metric?.storageSummary?.[0]?.itemId) {
+    return metric.storageSummary[0].itemId;
+  }
+  if (data.storageOutFilter) return data.storageOutFilter;
+  if (data.splitterFilterItem) return data.splitterFilterItem;
+  if (data.buildingId === 'water_pump') return 'water';
+  if (data.buildingId === 'oil_extractor') return 'crude_oil';
+  if (data.buildingId === 'blueprint_module' && data.blueprint) {
+    for (let i = 0; i < data.blueprint.outputPorts.length; i++) {
+      const pItem = data.blueprint.outputPorts[i].itemId;
+      if (pItem) return pItem;
+    }
+  }
   return null;
 }
 
@@ -470,7 +536,7 @@ function drawMacroSchematicNodes(
 
   if (visibleCards.length === 0) return;
 
-  // Pass 1: Batched card body fill (1 GPU draw call for thousands of cards)
+  // Pass 1: Batched card body fill, header strip fill, and inner data-slot fill (always drawn at every zoom)
   ctx.fillStyle = palette.bgPanel;
   ctx.beginPath();
   for (let i = 0; i < visibleCards.length; i++) {
@@ -479,21 +545,42 @@ function drawMacroSchematicNodes(
   }
   ctx.fill();
 
-  // Pass 2: Batched header strip fill
-  if (zoom >= 0.11) {
-    ctx.fillStyle = palette.bgHeader;
-    ctx.beginPath();
-    for (let i = 0; i < visibleCards.length; i++) {
-      const b = visibleCards[i].bounds;
-      ctx.rect(b.x + 1, b.y + 1, b.width - 2, Math.min(24, b.height - 2));
-    }
-    ctx.fill();
+  ctx.fillStyle = palette.bgHeader;
+  ctx.beginPath();
+  for (let i = 0; i < visibleCards.length; i++) {
+    const b = visibleCards[i].bounds;
+    ctx.rect(b.x + 1, b.y + 1, b.width - 2, Math.min(34, b.height * 0.34));
   }
+  ctx.fill();
 
-  // Pass 3: Batched normal / selected / conflicting borders
-  const borderWidth = Math.max(1.1, 0.9 / Math.max(zoom, 0.2));
+  ctx.fillStyle = palette.bgCell;
+  ctx.beginPath();
+  for (let i = 0; i < visibleCards.length; i++) {
+    const b = visibleCards[i].bounds;
+    const hdrH = Math.min(34, b.height * 0.34);
+    const slotY = b.y + hdrH + 7;
+    const slotH = Math.max(18, b.height - hdrH - 22);
+    ctx.rect(b.x + 9, slotY, b.width - 18, slotH);
+    // Bottom segmented bar track
+    ctx.rect(b.x + 9, b.y + b.height - 10, b.width - 18, 5);
+  }
+  ctx.fill();
+
+  // Pass 2: Header divider + card borders (normal / selected / conflicting)
+  const borderWidth = Math.max(1.2, 1.15 / Math.max(zoom, 0.06));
   const selectedCards: IndexedNodeEntry[] = [];
   const conflictCards: IndexedNodeEntry[] = [];
+
+  ctx.strokeStyle = palette.borderSubtle;
+  ctx.lineWidth = Math.max(1, 0.8 / Math.max(zoom, 0.12));
+  ctx.beginPath();
+  for (let i = 0; i < visibleCards.length; i++) {
+    const b = visibleCards[i].bounds;
+    const hdrY = b.y + Math.min(34, b.height * 0.34);
+    ctx.moveTo(b.x + 1, hdrY);
+    ctx.lineTo(b.x + b.width - 1, hdrY);
+  }
+  ctx.stroke();
 
   ctx.strokeStyle = palette.borderStrong;
   ctx.lineWidth = borderWidth;
@@ -515,7 +602,7 @@ function drawMacroSchematicNodes(
 
   if (selectedCards.length > 0) {
     ctx.strokeStyle = palette.tealSoft;
-    ctx.lineWidth = Math.max(4, 3 / Math.max(zoom, 0.2));
+    ctx.lineWidth = Math.max(4, 3 / Math.max(zoom, 0.08));
     ctx.beginPath();
     for (let i = 0; i < selectedCards.length; i++) {
       const b = selectedCards[i].bounds;
@@ -524,7 +611,7 @@ function drawMacroSchematicNodes(
     ctx.stroke();
 
     ctx.strokeStyle = palette.teal;
-    ctx.lineWidth = Math.max(2, 1.5 / Math.max(zoom, 0.2));
+    ctx.lineWidth = Math.max(2, 1.6 / Math.max(zoom, 0.08));
     ctx.beginPath();
     for (let i = 0; i < selectedCards.length; i++) {
       const b = selectedCards[i].bounds;
@@ -535,7 +622,7 @@ function drawMacroSchematicNodes(
 
   if (conflictCards.length > 0) {
     ctx.strokeStyle = palette.red;
-    ctx.lineWidth = Math.max(2.4, 1.8 / Math.max(zoom, 0.2));
+    ctx.lineWidth = Math.max(2.4, 1.8 / Math.max(zoom, 0.08));
     ctx.beginPath();
     for (let i = 0; i < conflictCards.length; i++) {
       const b = conflictCards[i].bounds;
@@ -544,9 +631,8 @@ function drawMacroSchematicNodes(
     ctx.stroke();
   }
 
-  // Pass 4: Batched 3px left semantic status bars + bottom buffer fill
+  // Pass 3: Batched 3px left semantic status bars, top-right status badge pills, and bottom progress fill
   const accentBuckets = new Map<string, IndexedNodeEntry[]>();
-  const showBufferBar = zoom >= 0.16;
   for (let i = 0; i < visibleCards.length; i++) {
     const entry = visibleCards[i];
     const col = resolveNodeSemanticColor(
@@ -562,89 +648,174 @@ function drawMacroSchematicNodes(
     bucket.push(entry);
   }
 
-  const barW = Math.max(3, 1.8 / Math.max(zoom, 0.25));
+  const barW = Math.max(3.5, 2 / Math.max(zoom, 0.08));
   for (const [col, list] of accentBuckets) {
     ctx.fillStyle = col;
     ctx.beginPath();
     for (let i = 0; i < list.length; i++) {
       const entry = list[i];
       const b = entry.bounds;
+      // Left 3px accent bar
       ctx.rect(b.x, b.y, barW, b.height);
-      if (showBufferBar) {
-        const m = nodesById[entry.node.id];
-        const ratio = Math.max(
-          0,
-          Math.min(1, m?.bufferRatio ?? m?.loadRatio ?? 0),
+      // Top-right status badge pill
+      ctx.rect(b.x + b.width - 44, b.y + 8, 36, 16);
+      // Bottom buffer/load progress fill
+      const m = nodesById[entry.node.id];
+      const ratio = Math.max(
+        0,
+        Math.min(1, m?.bufferRatio ?? m?.loadRatio ?? (entry.node.data.enabled ? 0.65 : 0)),
+      );
+      if (ratio > 0.03) {
+        ctx.rect(
+          b.x + 9,
+          b.y + b.height - 10,
+          (b.width - 18) * ratio,
+          5,
         );
-        if (ratio > 0.04) {
-          ctx.rect(
-            b.x + 8,
-            b.y + b.height - 9,
-            (b.width - 16) * ratio,
-            4,
-          );
-        }
       }
     }
     ctx.fill();
   }
 
-  // Pass 5: Crisp [CODE] + Label & Square Port Terminals when readable (zoom >= 0.18 and bounded count)
-  if (zoom >= 0.18 && visibleCards.length <= 900) {
-    ctx.fillStyle = palette.blue;
-    ctx.beginPath();
-    for (let i = 0; i < visibleCards.length; i++) {
-      const entry = visibleCards[i];
-      const ports = getNodePorts(entry.node.data);
-      for (let p = 0; p < ports.inputs.length; p++) {
-        const h = resolveNodeHandlePositionFromGraph(
-          entry.node,
-          'target',
-          ports.inputs[p].id,
-        );
-        ctx.rect(h.x - 3.5, h.y - 3.5, 7, 7);
-      }
+  // Pass 4: Batched Square Input (blue) & Output (teal) Port Terminals (always drawn at every zoom)
+  const portHalf = Math.max(4, 1.5 / Math.max(zoom, 0.08));
+  const portSize = portHalf * 2;
+  ctx.fillStyle = palette.blue;
+  ctx.beginPath();
+  for (let i = 0; i < visibleCards.length; i++) {
+    const entry = visibleCards[i];
+    const ports = getNodePorts(entry.node.data);
+    for (let p = 0; p < ports.inputs.length; p++) {
+      const h = resolveNodeHandlePositionFromGraph(
+        entry.node,
+        'target',
+        ports.inputs[p].id,
+      );
+      ctx.rect(h.x - portHalf, h.y - portHalf, portSize, portSize);
     }
-    ctx.fill();
+  }
+  ctx.fill();
 
-    ctx.fillStyle = palette.teal;
-    ctx.beginPath();
-    for (let i = 0; i < visibleCards.length; i++) {
-      const entry = visibleCards[i];
-      const ports = getNodePorts(entry.node.data);
-      for (let p = 0; p < ports.outputs.length; p++) {
-        const h = resolveNodeHandlePositionFromGraph(
-          entry.node,
-          'source',
-          ports.outputs[p].id,
-        );
-        ctx.rect(h.x - 3.5, h.y - 3.5, 7, 7);
-      }
+  ctx.fillStyle = palette.teal;
+  ctx.beginPath();
+  for (let i = 0; i < visibleCards.length; i++) {
+    const entry = visibleCards[i];
+    const ports = getNodePorts(entry.node.data);
+    for (let p = 0; p < ports.outputs.length; p++) {
+      const h = resolveNodeHandlePositionFromGraph(
+        entry.node,
+        'source',
+        ports.outputs[p].id,
+      );
+      ctx.rect(h.x - portHalf, h.y - portHalf, portSize, portSize);
     }
-    ctx.fill();
+  }
+  ctx.fill();
 
-    ctx.font =
-      '700 11px "JetBrains Mono", "SFMono-Regular", Consolas, "PingFang SC", monospace';
-    ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left';
-    ctx.fillStyle = palette.fgPrimary;
+  // Pass 5: Pre-decoded Building Icon & Recipe/Resource Item Icon inside every card (hardware ImageBitmap)
+  if (visibleCards.length <= 4500) {
     for (let i = 0; i < visibleCards.length; i++) {
       const entry = visibleCards[i];
       const b = entry.bounds;
       const data = entry.node.data;
+      const metric = nodesById[entry.node.id];
+      const hdrH = Math.min(34, b.height * 0.34);
+
+      const bIcon = getPredecodedBuildingIcon(data.buildingId);
+      if (bIcon) {
+        const bSz = Math.min(24, hdrH - 6);
+        ctx.drawImage(bIcon, b.x + 8, b.y + (hdrH - bSz) / 2, bSz, bSz);
+      }
+
+      const itemId = resolveNodeDisplayItemId(data, metric);
+      if (itemId) {
+        const iIcon = getPredecodedItemIcon(itemId);
+        if (iIcon) {
+          const slotY = b.y + hdrH + 7;
+          const slotH = Math.max(18, b.height - hdrH - 22);
+          const iSz = Math.min(24, slotH - 4);
+          ctx.drawImage(
+            iIcon,
+            b.x + 14,
+            slotY + (slotH - iSz) / 2,
+            iSz,
+            iSz,
+          );
+        }
+      }
+    }
+  }
+
+  // Pass 6: Crisp typography when >= 0.11, or batched crisp text-density bars when < 0.11 (sub-pixel glyph scale)
+  if (zoom >= 0.11 && visibleCards.length <= 1600) {
+    ctx.font =
+      '700 11.5px "JetBrains Mono", "SFMono-Regular", Consolas, "PingFang SC", monospace';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    for (let i = 0; i < visibleCards.length; i++) {
+      const entry = visibleCards[i];
+      const b = entry.bounds;
+      const data = entry.node.data;
+      const metric = nodesById[entry.node.id];
+      const hdrH = Math.min(34, b.height * 0.34);
       const code =
         data.buildingId === 'blueprint_module'
           ? (data.blueprint?.code ?? 'MOD')
           : (BUILDINGS_BY_ID[data.buildingId]?.code ?? 'UNT');
-      const stackTxt = data.stackCount > 1 ? ` ×${data.stackCount}` : '';
-      const rawTitle = `[${code}] ${data.label}${stackTxt}`;
-      const maxChars = Math.max(8, Math.floor((b.width - 20) / 7));
+      const stackTxt = data.stackCount > 1 ? `×${data.stackCount}` : '';
+      const rawTitle = `[${code}${stackTxt}] ${data.label}`;
+      const maxChars = Math.max(7, Math.floor((b.width - 84) / 7));
       const title =
         rawTitle.length > maxChars
           ? `${rawTitle.slice(0, maxChars - 1)}…`
           : rawTitle;
-      ctx.fillText(title, b.x + 9, b.y + 13);
+      ctx.fillStyle = palette.fgPrimary;
+      ctx.fillText(title, b.x + 36, b.y + hdrH / 2 + 0.5);
+
+      const slotY = b.y + hdrH + 7;
+      const slotH = Math.max(18, b.height - hdrH - 22);
+      const itemId = resolveNodeDisplayItemId(data, metric);
+      const subName = data.recipeId
+        ? (RECIPES_BY_ID[data.recipeId]?.name ?? data.label)
+        : itemId
+          ? (ITEMS_BY_ID[itemId]?.name ?? data.label)
+          : data.label;
+      ctx.fillStyle = palette.fgSecondary;
+      ctx.fillText(
+        subName.length > 10 ? `${subName.slice(0, 9)}…` : subName,
+        b.x + 42,
+        slotY + slotH / 2 + 0.5,
+      );
     }
+  } else {
+    // Sub-pixel glyph scale (< 11% zoom): render crisp schematic text bars so cards keep full visual weight
+    ctx.fillStyle = palette.fgPrimary;
+    ctx.globalAlpha = 0.78;
+    ctx.beginPath();
+    for (let i = 0; i < visibleCards.length; i++) {
+      const b = visibleCards[i].bounds;
+      const hdrH = Math.min(34, b.height * 0.34);
+      ctx.rect(b.x + 36, b.y + hdrH / 2 - 4, Math.max(36, b.width - 92), 8);
+    }
+    ctx.fill();
+
+    ctx.fillStyle = palette.fgSecondary;
+    ctx.globalAlpha = 0.62;
+    ctx.beginPath();
+    for (let i = 0; i < visibleCards.length; i++) {
+      const b = visibleCards[i].bounds;
+      const hdrH = Math.min(34, b.height * 0.34);
+      const slotY = b.y + hdrH + 7;
+      const slotH = Math.max(18, b.height - hdrH - 22);
+      ctx.rect(
+        b.x + 42,
+        slotY + slotH / 2 - 4,
+        Math.max(40, b.width - 64),
+        8,
+      );
+    }
+    ctx.fill();
+    ctx.globalAlpha = 1;
   }
 }
 
@@ -1025,6 +1196,9 @@ export function ParticleFlowOverlay() {
         const macroRailBuckets = isExtremeMacroBeltLod
           ? new Map<string, Point2D[][]>()
           : null;
+        const macroCargoBuckets = isExtremeMacroBeltLod
+          ? new Map<string, number[]>()
+          : null;
 
         edgeSpatial.forEachInRect(
           viewMinX,
@@ -1261,14 +1435,40 @@ export function ParticleFlowOverlay() {
                     ? palette.orange
                     : tierStyle.rail;
 
-            // Extreme macro belt LOD (< 0.22): batch polylines by color so 30,000 belts take < 1ms
-            if (macroRailBuckets) {
+            // Extreme macro belt LOD (< 0.22): batch double-rail polylines + cargo pulses by color so 30,000 belts stay at 60Hz with full cargo motion!
+            if (macroRailBuckets && macroCargoBuckets) {
               let bucket = macroRailBuckets.get(railColor);
               if (!bucket) {
                 bucket = [];
                 macroRailBuckets.set(railColor, bucket);
               }
               bucket.push(geom.points);
+
+              const fillProgressMacro =
+                edgeMetric?.fillProgress ?? (hasCargo || isBlocked ? 1 : 0);
+              if ((hasCargo || isBlocked) && fillProgressMacro > 0.01) {
+                const spacingMacro = isBlocked ? 36 : 48;
+                const speedMultMacro = hasCargo ? 0.55 + utilization * 0.45 : 0;
+                const offsetMacro = isBlocked
+                  ? 14
+                  : (elapsedSec * tierStyle.speedPxPerSec * speedMultMacro +
+                      eIdx * 13) %
+                    spacingMacro;
+                const maxDistMacro = Math.min(
+                  geom.totalLen - 10,
+                  Math.max(10, geom.totalLen * fillProgressMacro),
+                );
+                let cBucket = macroCargoBuckets.get(itemColor);
+                if (!cBucket) {
+                  cBucket = [];
+                  macroCargoBuckets.set(itemColor, cBucket);
+                }
+                for (let d = offsetMacro; d < maxDistMacro; d += spacingMacro) {
+                  if (d < 10) continue;
+                  const pt = sampleGeometryAtDistance(geom, d);
+                  cBucket.push(pt.x, pt.y);
+                }
+              }
               return;
             }
 
@@ -1428,11 +1628,13 @@ export function ParticleFlowOverlay() {
           },
         );
 
-        // Flush extreme-macro batched belt polylines (<= 6 GPU stroke calls for 30,000+ belts)
+        // Flush extreme-macro batched double-rail belt polylines & flowing cargo pulses (<= 14 GPU draw calls total for 30,000+ belts!)
         if (macroRailBuckets && macroRailBuckets.size > 0) {
           ctx.lineCap = 'butt';
           ctx.lineJoin = 'round';
-          ctx.lineWidth = Math.max(10, 1.5 / Math.max(zoom, 0.06));
+          const outerW = Math.max(14, 2.2 / Math.max(zoom, 0.06));
+          const innerW = Math.max(9, 1.1 / Math.max(zoom, 0.06));
+          ctx.lineWidth = outerW;
           for (const [col, polylines] of macroRailBuckets) {
             ctx.strokeStyle = col;
             ctx.beginPath();
@@ -1444,6 +1646,33 @@ export function ParticleFlowOverlay() {
               }
             }
             ctx.stroke();
+          }
+
+          ctx.strokeStyle = palette.beltBed;
+          ctx.lineWidth = innerW;
+          ctx.beginPath();
+          for (const polylines of macroRailBuckets.values()) {
+            for (let i = 0; i < polylines.length; i++) {
+              const pts = polylines[i];
+              for (let p = 0; p < pts.length; p++) {
+                if (p === 0) ctx.moveTo(pts[p].x, pts[p].y);
+                else ctx.lineTo(pts[p].x, pts[p].y);
+              }
+            }
+          }
+          ctx.stroke();
+
+          if (macroCargoBuckets && macroCargoBuckets.size > 0) {
+            const pulseSz = Math.max(8, 2.2 / Math.max(zoom, 0.06));
+            const halfSz = pulseSz / 2;
+            for (const [col, coords] of macroCargoBuckets) {
+              ctx.fillStyle = col;
+              ctx.beginPath();
+              for (let i = 0; i < coords.length; i += 2) {
+                ctx.rect(coords[i] - halfSz, coords[i + 1] - halfSz, pulseSz, pulseSz);
+              }
+              ctx.fill();
+            }
           }
         }
       }

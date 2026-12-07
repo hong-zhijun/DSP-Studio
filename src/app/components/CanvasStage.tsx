@@ -484,13 +484,11 @@ function CadGridBackdrop() {
   );
 }
 
-const COMPACT_LOD_ENTER_ZOOM = 0.44;
-const COMPACT_LOD_EXIT_ZOOM = 0.48;
-const MACRO_ENTER_ZOOM = 0.24;
-const MACRO_EXIT_ZOOM = 0.27;
-const MACRO_NODE_BUDGET_ENTER = 260;
-const MACRO_NODE_BUDGET_EXIT = 210;
-const MACRO_SELECTED_DOM_CAP = 48;
+const COMPACT_LOD_ENTER_ZOOM = 0.42;
+const COMPACT_LOD_EXIT_ZOOM = 0.46;
+const MACRO_NODE_BUDGET_ENTER = 700;
+const MACRO_NODE_BUDGET_EXIT = 580;
+const MACRO_SELECTED_DOM_CAP = 64;
 
 interface ViewportTileState {
   minX: number;
@@ -498,7 +496,6 @@ interface ViewportTileState {
   maxX: number;
   maxY: number;
   nodeLod: NodeDomLod;
-  macroByZoom: boolean;
 }
 
 function computeInitialViewportTile(vp: {
@@ -508,14 +505,13 @@ function computeInitialViewportTile(vp: {
 }): ViewportTileState {
   const z = Math.max(vp.zoom || 1, 0.06);
   const pad = 360 / z;
-  const step = 180 / z;
+  const step = 200 / z;
   return {
     minX: Math.floor((-vp.x / z - pad) / step) * step,
     minY: Math.floor((-vp.y / z - pad) / step) * step,
     maxX: Math.ceil(((1600 - vp.x) / z + pad) / step) * step,
     maxY: Math.ceil(((960 - vp.y) / z + pad) / step) * step,
     nodeLod: z < COMPACT_LOD_ENTER_ZOOM ? 'compact' : 'full',
-    macroByZoom: z < MACRO_ENTER_ZOOM,
   };
 }
 
@@ -995,18 +991,20 @@ function CanvasStageInner() {
             : z < COMPACT_LOD_ENTER_ZOOM
               ? 'compact'
               : 'full';
-        const nextMacroByZoom = prev.macroByZoom
-          ? z < MACRO_EXIT_ZOOM
-          : z < MACRO_ENTER_ZOOM;
 
-        // While inside macro-by-zoom band, Canvas 2D draws all non-promoted nodes across the viewport;
-        // skip tile quantization updates completely for 0-re-render 60Hz pan/zoom.
-        if (nextMacroByZoom && prev.macroByZoom && nextLod === prev.nodeLod) {
+        // If the entire board fits within DOM budget, viewport tile bounds never affect domNodes;
+        // skip tile quantization updates completely for 0-re-render 60Hz pan/zoom at all zoom levels!
+        const activeNodesLen =
+          useGraphStore.getState().graphs[activeBoardId]?.nodes.length ?? 0;
+        if (
+          activeNodesLen <= MACRO_NODE_BUDGET_EXIT &&
+          nextLod === prev.nodeLod
+        ) {
           return prev;
         }
 
-        const pad = 320 / z;
-        const step = 180 / z;
+        const pad = 360 / z;
+        const step = 200 / z;
         const qMinX = Math.floor((-tx / z - pad) / step) * step;
         const qMinY = Math.floor((-ty / z - pad) / step) * step;
         const qMaxX = Math.ceil(((w - tx) / z + pad) / step) * step;
@@ -1017,8 +1015,7 @@ function CanvasStageInner() {
           qMinY === prev.minY &&
           qMaxX === prev.maxX &&
           qMaxY === prev.maxY &&
-          nextLod === prev.nodeLod &&
-          nextMacroByZoom === prev.macroByZoom
+          nextLod === prev.nodeLod
         ) {
           return prev;
         }
@@ -1028,7 +1025,6 @@ function CanvasStageInner() {
           maxX: qMaxX,
           maxY: qMaxY,
           nodeLod: nextLod,
-          macroByZoom: nextMacroByZoom,
         };
       });
     };
@@ -1091,8 +1087,8 @@ function CanvasStageInner() {
       };
     }
 
-    // Small-board fast path when not in macro zoom: mount all nodes with zero virtualization overhead
-    if (rawNodes.length <= MACRO_NODE_BUDGET_EXIT && !viewSlice.macroByZoom) {
+    // Board within DOM budget (<= 580 nodes): keep all nodes mounted at EVERY zoom level (6% ~ 250%)
+    if (rawNodes.length <= MACRO_NODE_BUDGET_EXIT) {
       prevMacroActiveRef.current = false;
       const idSet = new Set<string>();
       let mutated = false;
@@ -1129,28 +1125,26 @@ function CanvasStageInner() {
       pinnedIds.add(domEdges[i].target);
     }
 
-    let isMacro = viewSlice.macroByZoom;
+    let isMacro = false;
     const viewportCandidates: Node<FactoryNodeData>[] = [];
+    const budget = prevMacroActiveRef.current
+      ? MACRO_NODE_BUDGET_EXIT
+      : MACRO_NODE_BUDGET_ENTER;
 
-    if (!isMacro) {
-      const budget = prevMacroActiveRef.current
-        ? MACRO_NODE_BUDGET_EXIT
-        : MACRO_NODE_BUDGET_ENTER;
-      nodeSpatial.forEachInRect(
-        viewSlice.minX,
-        viewSlice.minY,
-        viewSlice.maxX,
-        viewSlice.maxY,
-        (entry) => {
-          viewportCandidates.push(entry.node);
-          if (viewportCandidates.length > budget) {
-            isMacro = true;
-            return true;
-          }
-          return false;
-        },
-      );
-    }
+    nodeSpatial.forEachInRect(
+      viewSlice.minX,
+      viewSlice.minY,
+      viewSlice.maxX,
+      viewSlice.maxY,
+      (entry) => {
+        viewportCandidates.push(entry.node);
+        if (viewportCandidates.length > budget) {
+          isMacro = true;
+          return true;
+        }
+        return false;
+      },
+    );
 
     prevMacroActiveRef.current = isMacro;
     const idSet = new Set<string>();
