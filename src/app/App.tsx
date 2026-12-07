@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AppToaster,
   AppTooltipProvider,
@@ -14,6 +14,10 @@ import { CanvasStage } from './components/CanvasStage';
 import { EnergyStatusDrawer } from './components/EnergyStatusDrawer';
 import { LeftPaletteSidebar } from './components/LeftPaletteSidebar';
 import { NeighborsDrawer } from './components/NeighborsDrawer';
+import {
+  OnboardingGuide,
+  type OnboardingPhase,
+} from './components/OnboardingGuide';
 import { PlanetSelectorDialog } from './components/PlanetSelectorDialog';
 import { ProfileDialog } from './components/ProfileDialog';
 import { RightTelemetrySidebar } from './components/RightTelemetrySidebar';
@@ -28,6 +32,10 @@ function WorkbenchShell() {
 
   const leftSidebarOpen = usePreferencesStore((s) => s.leftSidebarOpen);
   const rightSidebarOpen = usePreferencesStore((s) => s.rightSidebarOpen);
+  const hasCompletedOnboarding = usePreferencesStore(
+    (s) => s.hasCompletedOnboarding,
+  );
+  const isVisitor = useAuthStore((s) => s.visitorMode.active);
 
   const [planetSelectorOpen, setPlanetSelectorOpen] = useState(false);
   const [storageOpen, setStorageOpen] = useState(false);
@@ -36,6 +44,24 @@ function WorkbenchShell() {
   const [techTreeOpen, setTechTreeOpen] = useState(false);
   const [neighborsOpen, setNeighborsOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [onboardingPhase, setOnboardingPhase] = useState<OnboardingPhase>(() =>
+    !hasCompletedOnboarding && !isVisitor ? 'intro' : 'closed',
+  );
+  const [onboardingStepIndex, setOnboardingStepIndex] = useState(0);
+  const prevVisitorRef = useRef(isVisitor);
+
+  // Close active onboarding only when transitioning into visitor mode
+  useEffect(() => {
+    if (isVisitor && !prevVisitorRef.current && onboardingPhase !== 'closed') {
+      setOnboardingPhase('closed');
+    }
+    prevVisitorRef.current = isVisitor;
+  }, [isVisitor, onboardingPhase]);
+
+  const handleOpenOnboarding = () => {
+    setOnboardingStepIndex(0);
+    setOnboardingPhase('intro');
+  };
 
   // Global workbench shortcuts: T (toggle tech tree) & Ctrl/Cmd+S (open storage dialog)
   useEffect(() => {
@@ -94,6 +120,7 @@ function WorkbenchShell() {
         onOpenTechTree={() => setTechTreeOpen(true)}
         onOpenNeighbors={() => setNeighborsOpen(true)}
         onOpenProfile={() => setProfileOpen(true)}
+        onOpenOnboarding={handleOpenOnboarding}
       />
 
       <main className="flex min-h-0 flex-1 overflow-hidden">
@@ -118,6 +145,12 @@ function WorkbenchShell() {
       <TechTreeDialog open={techTreeOpen} onOpenChange={setTechTreeOpen} />
       <NeighborsDrawer open={neighborsOpen} onOpenChange={setNeighborsOpen} />
       <ProfileDialog open={profileOpen} onOpenChange={setProfileOpen} />
+      <OnboardingGuide
+        phase={onboardingPhase}
+        stepIndex={onboardingStepIndex}
+        onPhaseChange={setOnboardingPhase}
+        onStepIndexChange={setOnboardingStepIndex}
+      />
     </div>
   );
 }

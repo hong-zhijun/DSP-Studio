@@ -29,17 +29,21 @@ export interface PreferencesState {
   activeBeltTier: BeltTier;
   activeSorterTier: SorterTier;
   flightOverlayMode: FlightOverlayMode;
+  hasCompletedOnboarding: boolean;
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   syncSystemTheme: () => void;
   toggleLeftSidebar: () => void;
   toggleRightSidebar: () => void;
+  setLeftSidebarOpen: (open: boolean) => void;
+  setRightSidebarOpen: (open: boolean) => void;
   setShowGrid: (show: boolean) => void;
   setSimulationSpeed: (speed: SimulationSpeed) => void;
   setActiveBeltTier: (tier: BeltTier) => void;
   setActiveSorterTier: (tier: SorterTier) => void;
   setFlightOverlayMode: (mode: FlightOverlayMode) => void;
   cycleFlightOverlayMode: () => void;
+  setHasCompletedOnboarding: (completed: boolean) => void;
 }
 
 const FLIGHT_OVERLAY_ORDER: readonly FlightOverlayMode[] = [
@@ -60,6 +64,7 @@ export const usePreferencesStore = create<PreferencesState>()(
       activeBeltTier: 1,
       activeSorterTier: 1,
       flightOverlayMode: 'all',
+      hasCompletedOnboarding: false,
 
       setTheme: (theme) =>
         set({
@@ -86,6 +91,10 @@ export const usePreferencesStore = create<PreferencesState>()(
       toggleRightSidebar: () =>
         set((state) => ({ rightSidebarOpen: !state.rightSidebarOpen })),
 
+      setLeftSidebarOpen: (leftSidebarOpen) => set({ leftSidebarOpen }),
+
+      setRightSidebarOpen: (rightSidebarOpen) => set({ rightSidebarOpen }),
+
       setShowGrid: (showGrid) => set({ showGrid }),
 
       setSimulationSpeed: (simulationSpeed) => set({ simulationSpeed }),
@@ -102,6 +111,9 @@ export const usePreferencesStore = create<PreferencesState>()(
         const next = FLIGHT_OVERLAY_ORDER[(idx + 1) % FLIGHT_OVERLAY_ORDER.length];
         set({ flightOverlayMode: next });
       },
+
+      setHasCompletedOnboarding: (hasCompletedOnboarding) =>
+        set({ hasCompletedOnboarding }),
     }),
     {
       name: 'dsp-studio:preferences',
@@ -114,6 +126,7 @@ export const usePreferencesStore = create<PreferencesState>()(
         activeBeltTier: state.activeBeltTier,
         activeSorterTier: state.activeSorterTier,
         flightOverlayMode: state.flightOverlayMode,
+        hasCompletedOnboarding: state.hasCompletedOnboarding,
       }),
       onRehydrateStorage: () => (state) => {
         if (state) {

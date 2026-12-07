@@ -286,6 +286,7 @@ export function CanvasToolbar() {
   return (
     <>
       <div
+        data-tour="canvas-toolbar"
         className="pointer-events-auto absolute bottom-3.5 left-3.5 z-20 flex flex-wrap items-center gap-1 rounded-[4px] border border-subtle bg-panel p-1 shadow-panel"
         onContextMenu={(e) => e.stopPropagation()}
       >

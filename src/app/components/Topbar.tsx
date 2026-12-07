@@ -9,6 +9,7 @@ import {
   FlaskConical,
   Globe,
   Grid3X3,
+  HelpCircle,
   LogOut,
   Moon,
   MoreHorizontal,
@@ -84,6 +85,7 @@ export interface TopbarProps {
   onOpenTechTree: () => void;
   onOpenNeighbors: () => void;
   onOpenProfile: () => void;
+  onOpenOnboarding: () => void;
 }
 
 const REGULAR_TECH_COUNT = TECH_TREE_LIST.filter((t) => !t.isInfinite).length;
@@ -102,6 +104,7 @@ export function Topbar({
   onOpenTechTree,
   onOpenNeighbors,
   onOpenProfile,
+  onOpenOnboarding,
 }: TopbarProps) {
   const confirm = useConfirm();
 
@@ -523,6 +526,7 @@ export function Topbar({
           >
             <button
               type="button"
+              data-tour="topbar-planet"
               onClick={onOpenPlanetSelector}
               aria-label="打开星图切换行星"
               className={cn(
@@ -585,6 +589,7 @@ export function Topbar({
           {/* Power Grid Pill */}
           <button
             type="button"
+            data-tour="topbar-energy"
             onClick={onToggleEnergyPanel}
             title={`当前星球电网供电满足率 ${powerSatPct}%（点击打开太阳戴森球与电网状态）`}
             className={cn(
@@ -744,6 +749,7 @@ export function Topbar({
             <AppButton
               size="xs"
               variant={activeTech ? 'primary' : 'default'}
+              data-tour="topbar-tech"
               onClick={onOpenTechTree}
               className="h-7 max-w-[206px] gap-1 px-2 text-[11.5px] leading-none tabular-nums"
               aria-label="打开星际科技树"
@@ -780,6 +786,7 @@ export function Topbar({
           <IconButton
             size="sm"
             active={energyPanelOpen}
+            data-tour="topbar-energy-btn"
             tooltip="太阳戴森球与电网状态面板"
             onClick={onToggleEnergyPanel}
             aria-label="打开太阳戴森球与电网状态面板"
@@ -886,6 +893,15 @@ export function Topbar({
               }
             />
           ) : null}
+
+          <IconButton
+            size="sm"
+            onClick={onOpenOnboarding}
+            tooltip="新手引导与玩法说明"
+            aria-label="打开新手引导与玩法说明"
+          >
+            <HelpCircle className="h-3.5 w-3.5 text-teal" />
+          </IconButton>
 
           <IconButton
             size="sm"

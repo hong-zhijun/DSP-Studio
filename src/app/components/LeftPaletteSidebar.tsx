@@ -784,7 +784,10 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
 
   return (
     <>
-      <aside className="flex h-full w-[244px] shrink-0 flex-col border-r border-subtle bg-panel">
+      <aside
+        data-tour="left-palette"
+        className="flex h-full w-[244px] shrink-0 flex-col border-r border-subtle bg-panel"
+      >
         <div className="space-y-1.5 border-b border-subtle p-2.5">
           <SearchFilterInput
             value={query}

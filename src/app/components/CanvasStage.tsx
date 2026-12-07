@@ -2355,6 +2355,7 @@ function CanvasStageInner() {
     <AppContextMenu items={canvasContextItems}>
       <section
         ref={stageContainerRef}
+        data-tour="canvas-stage"
         aria-label="CAD 工程画布工作区"
         onDragOver={handleDragOver}
         onDrop={handleDrop}

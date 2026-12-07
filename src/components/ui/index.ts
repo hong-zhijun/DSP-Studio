@@ -18,6 +18,12 @@ export {
 } from './AppInput';
 export { AppPopover, type AppPopoverProps } from './AppPopover';
 export { AppSelect, type AppSelectOption, type AppSelectProps } from './AppSelect';
+export {
+  AppSpotlightTour,
+  type AppSpotlightTourProps,
+  type SpotlightPlacement,
+  type SpotlightTourStep,
+} from './AppSpotlightTour';
 export { AppSwitch, type AppSwitchProps } from './AppSwitch';
 export {
   AppTabs,

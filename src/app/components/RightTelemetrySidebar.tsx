@@ -4114,7 +4114,10 @@ export function RightTelemetrySidebar() {
   }, [activeGraph, nodesById, selectedEdge, selectedNode]);
 
   return (
-    <aside className="flex h-full w-[306px] shrink-0 flex-col gap-3 overflow-y-auto border-l border-subtle bg-panel p-3">
+    <aside
+      data-tour="right-inspector"
+      className="flex h-full w-[306px] shrink-0 flex-col gap-3 overflow-y-auto border-l border-subtle bg-panel p-3"
+    >
       {/* Node / Edge Inspector */}
       <ModuleBox
         title="INSPECTOR // 节点与连线配置"
