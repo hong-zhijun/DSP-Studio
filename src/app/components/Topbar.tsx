@@ -12,6 +12,7 @@ import {
   LogOut,
   Moon,
   MoreHorizontal,
+  Orbit,
   PanelLeft,
   PanelRight,
   RotateCcw,
@@ -74,9 +75,12 @@ import {
 } from './PlanetSelectorDialog';
 
 export interface TopbarProps {
+  telemetryOpen: boolean;
+  energyPanelOpen: boolean;
   onOpenPlanetSelector: () => void;
   onOpenStorage: () => void;
   onOpenTelemetry: () => void;
+  onToggleEnergyPanel: () => void;
   onOpenTechTree: () => void;
   onOpenNeighbors: () => void;
   onOpenProfile: () => void;
@@ -89,9 +93,12 @@ function formatMw(kw: number): string {
 }
 
 export function Topbar({
+  telemetryOpen,
+  energyPanelOpen,
   onOpenPlanetSelector,
   onOpenStorage,
   onOpenTelemetry,
+  onToggleEnergyPanel,
   onOpenTechTree,
   onOpenNeighbors,
   onOpenProfile,
@@ -305,101 +312,71 @@ export function Topbar({
     await resetEverythingFromScratch();
   };
 
-  const moreMenuItems: AppMenuEntry[] = [
-    { type: 'label', id: 'm-lbl-1', label: 'WORKBENCH // 工作台操作' },
-    {
-      id: 'm-tech',
-      label: '打开星际科技树',
-      icon: <FlaskConical className="h-3.5 w-3.5 text-sky" />,
-      shortcut: 'T',
-      onSelect: onOpenTechTree,
-    },
-    {
-      id: 'm-neighbors',
-      label: '浏览同事星系',
-      icon: <Globe className="h-3.5 w-3.5 text-teal" />,
-      onSelect: onOpenNeighbors,
-    },
-    {
-      id: 'm-telemetry',
-      label: '打开全局遥测抽屉',
-      icon: <Activity className="h-3.5 w-3.5" />,
-      shortcut: 'P',
-      onSelect: onOpenTelemetry,
-    },
-    {
-      id: 'm-storage',
-      label: '存档与导入导出',
-      icon: <Database className="h-3.5 w-3.5" />,
-      shortcut: 'Ctrl+S',
-      onSelect: onOpenStorage,
-    },
-    ...(!isVisitor
-      ? ([
-          { type: 'separator', id: 'm-sep-align' },
-          {
-            id: 'm-align-grid',
-            label: '一键对齐画布到 20px 网格',
-            icon: <Grid3X3 className="h-3.5 w-3.5 text-teal" />,
-            onSelect: () => {
-              tryAlignActiveBoardToGrid();
-            },
+  const moreMenuItems: AppMenuEntry[] = !isVisitor
+    ? [
+        { type: 'label', id: 'm-lbl-1', label: 'WORKBENCH // 画布维护' },
+        {
+          id: 'm-align-grid',
+          label: '一键对齐画布到 20px 网格',
+          icon: <Grid3X3 className="h-3.5 w-3.5 text-teal" />,
+          onSelect: () => {
+            tryAlignActiveBoardToGrid();
           },
-          { type: 'separator', id: 'm-sep-1' },
-          {
-            id: 'm-clear',
-            label: '拆除当前画布自建设施',
-            icon: <Trash2 className="h-3.5 w-3.5" />,
-            danger: true,
-            onSelect: () => {
-              void confirm({
-                title: 'CLEAR BUILDINGS',
-                subtitle: '拆除当前画布自建设施',
-                tone: 'danger',
-                confirmText: '确认拆除并退还建材',
-                message:
-                  '将拆除当前画布上的所有自建设施（保留矿脉与着陆舱）并退还建材。',
-              }).then((ok) => {
-                if (ok) {
-                  clearBoardWithRefund();
-                  toast.warning('已拆除当前画布自建设施');
-                }
-              });
-            },
+        },
+        { type: 'separator', id: 'm-sep-1' },
+        {
+          id: 'm-clear',
+          label: '拆除当前画布自建设施',
+          icon: <Trash2 className="h-3.5 w-3.5" />,
+          danger: true,
+          onSelect: () => {
+            void confirm({
+              title: 'CLEAR BUILDINGS',
+              subtitle: '拆除当前画布自建设施',
+              tone: 'danger',
+              confirmText: '确认拆除并退还建材',
+              message:
+                '将拆除当前画布上的所有自建设施（保留矿脉与着陆舱）并退还建材。',
+            }).then((ok) => {
+              if (ok) {
+                clearBoardWithRefund();
+                toast.warning('已拆除当前画布自建设施');
+              }
+            });
           },
-          {
-            id: 'm-reset',
-            label: '重置为初始地中海母星',
-            icon: <RotateCcw className="h-3.5 w-3.5" />,
-            onSelect: () => {
-              void confirm({
-                title: 'RESET PLANET',
-                subtitle: '重置为初始地中海母星',
-                tone: 'warning',
-                confirmText: '确认重置',
-                message:
-                  '将重置整个工作区与科技进度为初始 [01] 地中海母星开局状态。',
-              }).then((ok) => {
-                if (ok) {
-                  void resetWorkspaceToStarterPlanet().then(() => {
-                    toast.info('已重置为初始地中海母星');
-                  });
-                }
-              });
-            },
+        },
+        {
+          id: 'm-reset',
+          label: '重置为初始地中海母星',
+          icon: <RotateCcw className="h-3.5 w-3.5" />,
+          onSelect: () => {
+            void confirm({
+              title: 'RESET PLANET',
+              subtitle: '重置为初始地中海母星',
+              tone: 'warning',
+              confirmText: '确认重置',
+              message:
+                '将重置整个工作区与科技进度为初始 [01] 地中海母星开局状态。',
+            }).then((ok) => {
+              if (ok) {
+                void resetWorkspaceToStarterPlanet().then(() => {
+                  toast.info('已重置为初始地中海母星');
+                });
+              }
+            });
           },
-          {
-            id: 'm-reset-everything',
-            label: '重置一切',
-            icon: <Eraser className="h-3.5 w-3.5 text-danger" />,
-            danger: true,
-            onSelect: () => {
-              void handleResetEverything();
-            },
+        },
+        {
+          id: 'm-reset-everything',
+          label: '重置一切',
+          icon: <Eraser className="h-3.5 w-3.5 text-danger" />,
+          danger: true,
+          onSelect: () => {
+            void handleResetEverything();
           },
-        ] satisfies AppMenuEntry[])
-      : []),
-  ];
+        },
+      ]
+    : [];
 
   const operatorDisplayName = user?.displayName?.trim() || user?.username || 'UNKNOWN';
   const visitorDisplayName =
@@ -423,23 +400,7 @@ export function Topbar({
       icon: <UserPen className="h-3.5 w-3.5 text-teal" />,
       onSelect: onOpenProfile,
     },
-    {
-      id: 'op-storage',
-      label: '多存档管理',
-      icon: <Database className="h-3.5 w-3.5 text-sky" />,
-      shortcut: 'Ctrl+S',
-      onSelect: onOpenStorage,
-    },
     { type: 'separator', id: 'op-sep-1' },
-    {
-      id: 'op-sync',
-      label: '立即同步至云端',
-      icon: <Cloud className="h-3.5 w-3.5 text-teal" />,
-      disabled: isVisitor,
-      onSelect: () => {
-        void syncSaveToCloudNow(false);
-      },
-    },
     {
       id: 'op-logout',
       label: '退出登录 (Logout)',
@@ -462,7 +423,7 @@ export function Topbar({
       <header className="flex h-[46px] items-center justify-between gap-2 border-b border-subtle bg-panel px-2.5 text-[13px]">
         {/* Left Zone: Brand + Worker Telemetry + Sidebar Toggles */}
         <div className="flex min-w-0 items-center gap-1.5">
-          <div className="flex shrink-0 items-center gap-1.5 rounded-[3px] border border-teal bg-teal-soft px-1.5 py-[2px]">
+          <div className="flex h-7 shrink-0 items-center gap-1.5 rounded-[3px] border border-teal bg-teal-soft px-2">
             <img
               src="/logo.png"
               alt="DSP-Studio Logo"
@@ -471,7 +432,7 @@ export function Topbar({
               draggable={false}
               className="h-[18px] w-[18px] shrink-0 aspect-square object-contain"
             />
-            <span className="text-[12px] font-bold tracking-wider text-teal">
+            <span className="text-[12px] font-bold leading-none tracking-wider text-teal">
               DSP//STUDIO
             </span>
           </div>
@@ -483,10 +444,10 @@ export function Topbar({
             <span>{tickRateHz.toFixed(0)}Hz</span>
           </div>
 
-          <div className="mx-0.5 h-4 w-px bg-subtle" />
+          <div className="mx-0.5 h-4 w-px shrink-0 bg-subtle" />
 
           <IconButton
-            size="xs"
+            size="sm"
             variant="ghost"
             active={leftSidebarOpen}
             tooltip={leftSidebarOpen ? '折叠左侧建筑栏' : '展开左侧建筑栏'}
@@ -496,12 +457,12 @@ export function Topbar({
             <PanelLeft className="h-3.5 w-3.5" />
           </IconButton>
           <IconButton
-            size="xs"
+            size="sm"
             variant="ghost"
             active={rightSidebarOpen}
-            tooltip={rightSidebarOpen ? '折叠右侧遥测栏' : '展开右侧遥测栏'}
+            tooltip={rightSidebarOpen ? '折叠右侧检视栏' : '展开右侧检视栏'}
             onClick={toggleRightSidebar}
-            aria-label="切换右侧遥测栏"
+            aria-label="切换右侧检视栏"
           >
             <PanelRight className="h-3.5 w-3.5" />
           </IconButton>
@@ -565,7 +526,7 @@ export function Topbar({
               onClick={onOpenPlanetSelector}
               aria-label="打开星图切换行星"
               className={cn(
-                'group inline-flex max-w-[340px] cursor-pointer items-center gap-2 rounded-[3px] border bg-cell px-2 py-[3px] text-[12px] text-fg-primary transition-colors hover:bg-hover',
+                'group inline-flex h-7 max-w-[340px] cursor-pointer items-center gap-2 rounded-[3px] border bg-cell px-2 text-[12px] leading-none text-fg-primary transition-colors hover:bg-hover',
                 alertedBoardEntries.length > 0
                   ? hasCriticalAlert
                     ? 'border-danger/80 hover:border-danger'
@@ -619,25 +580,27 @@ export function Topbar({
           </AppTooltip>
         </nav>
 
-        {/* Right Zone: Power Grid + 6-Color Matrix Rates + Victory Badge + Tech Tree + Neighbors + Cloud + Theme */}
+        {/* Right Zone: Power Grid + 6-Color Matrix Rates + Victory Badge + Tech Tree + Neighbors + Energy/Telemetry/Sync/Save/More/User/Theme */}
         <div className="flex shrink-0 items-center gap-1.5">
           {/* Power Grid Pill */}
           <button
             type="button"
-            onClick={onOpenTelemetry}
-            title={`当前星球电网供电满足率 ${powerSatPct}%（点击查看全局遥测）`}
+            onClick={onToggleEnergyPanel}
+            title={`当前星球电网供电满足率 ${powerSatPct}%（点击打开太阳戴森球与电网状态）`}
             className={cn(
-              'hidden items-center gap-1.5 rounded-[3px] border bg-cell px-2 py-1 text-[12px] transition-colors lg:flex cursor-pointer tabular-nums',
-              powerTone === 'danger'
-                ? 'border-danger text-danger'
-                : powerTone === 'amber'
-                  ? 'border-amber text-amber'
-                  : 'border-subtle hover:border-teal text-fg-primary',
+              'hidden h-7 items-center gap-1.5 rounded-[3px] border bg-cell px-2 text-[11.5px] leading-none transition-colors lg:inline-flex cursor-pointer tabular-nums',
+              energyPanelOpen
+                ? 'border-teal bg-teal-soft text-teal'
+                : powerTone === 'danger'
+                  ? 'border-danger text-danger'
+                  : powerTone === 'amber'
+                    ? 'border-amber text-amber'
+                    : 'border-subtle hover:border-teal text-fg-primary',
             )}
           >
             <Zap
               className={cn(
-                'h-3.5 w-3.5',
+                'h-3.5 w-3.5 shrink-0',
                 powerTone === 'danger'
                   ? 'text-danger'
                   : powerTone === 'amber'
@@ -681,7 +644,7 @@ export function Topbar({
             <button
               type="button"
               onClick={onOpenTechTree}
-              className="hidden items-center gap-1.5 rounded-[3px] border border-subtle bg-cell px-2 py-1 text-[11px] leading-none transition-colors hover:border-sky xl:flex cursor-pointer tabular-nums"
+              className="hidden h-7 items-center gap-1.5 rounded-[3px] border border-subtle bg-cell px-2 text-[11px] leading-none transition-colors hover:border-sky xl:inline-flex cursor-pointer tabular-nums"
             >
               <span className="inline-flex items-center gap-0.5 font-semibold text-sky">
                 <GameIcon
@@ -762,9 +725,9 @@ export function Topbar({
               <button
                 type="button"
                 onClick={onOpenTechTree}
-                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[3px] border border-teal bg-teal-soft px-2 py-[3px] text-[11px] font-bold tracking-wider text-teal transition-colors hover:bg-cell tabular-nums"
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[3px] border border-teal bg-teal-soft px-2 text-[11px] font-bold leading-none tracking-wider text-teal transition-colors hover:bg-cell tabular-nums"
               >
-                <Trophy className="h-3 w-3 shrink-0" />
+                <Trophy className="h-3.5 w-3.5 shrink-0" />
                 <span className="hidden 2xl:inline">
                   ★ MISSION COMPLETE
                   {totalInfiniteLevels > 0 ? ` · ∞Lv.${totalInfiniteLevels}` : ''}
@@ -782,10 +745,10 @@ export function Topbar({
               size="xs"
               variant={activeTech ? 'primary' : 'default'}
               onClick={onOpenTechTree}
-              className="max-w-[206px] gap-1 tabular-nums"
+              className="h-7 max-w-[206px] gap-1 px-2 text-[11.5px] leading-none tabular-nums"
               aria-label="打开星际科技树"
             >
-              <FlaskConical className="h-3 w-3 shrink-0" />
+              <FlaskConical className="h-3.5 w-3.5 shrink-0" />
               <span className="min-w-0 truncate">
                 {activeTech
                   ? `${activeTech.name}${activeTechLevelSuffix} ${activeTechPct}%`
@@ -804,16 +767,55 @@ export function Topbar({
             size="xs"
             variant={isVisitor ? 'primary' : 'default'}
             onClick={onOpenNeighbors}
-            className="gap-1"
+            className="h-7 gap-1 px-2 text-[11.5px] leading-none"
             title="浏览同事星球并只读观摩"
           >
-            <Globe className="h-3 w-3 text-sky" />
+            <Globe className="h-3.5 w-3.5 shrink-0 text-sky" />
             <span className="hidden sm:inline">[星系邻居]</span>
           </AppButton>
 
+          <div className="mx-0.5 h-4 w-px shrink-0 bg-subtle" />
+
+          {/* Standalone Dyson Shell & Power Grid Status Panel Toggle */}
+          <IconButton
+            size="sm"
+            active={energyPanelOpen}
+            tooltip="太阳戴森球与电网状态面板"
+            onClick={onToggleEnergyPanel}
+            aria-label="打开太阳戴森球与电网状态面板"
+          >
+            <Orbit
+              className={cn(
+                'h-3.5 w-3.5',
+                energyPanelOpen
+                  ? 'text-teal'
+                  : powerTone === 'danger'
+                    ? 'text-danger'
+                    : 'text-amber',
+              )}
+            />
+          </IconButton>
+
+          {/* Global Production & Logistics Telemetry Drawer Toggle (Icon-only) */}
+          <IconButton
+            size="sm"
+            active={telemetryOpen}
+            tooltip="全局生产与物流遥测"
+            shortcut="P"
+            onClick={onOpenTelemetry}
+            aria-label="打开全局遥测面板"
+          >
+            <Activity
+              className={cn(
+                'h-3.5 w-3.5',
+                telemetryOpen ? 'text-teal' : 'text-sky',
+              )}
+            />
+          </IconButton>
+
           {/* Cloud Sync Button */}
           <IconButton
-            size="xs"
+            size="sm"
             disabled={isVisitor || cloudSyncStatus === 'syncing'}
             tooltip={
               isVisitor
@@ -837,23 +839,31 @@ export function Topbar({
             />
           </IconButton>
 
+          {/* Storage / Save Import & Export (Single Entry) */}
           <IconButton
-            size="xs"
-            tooltip="多存档管理与导入导出 (Ctrl+S)"
+            size="sm"
+            tooltip="多存档管理与导入导出"
+            shortcut="Ctrl+S"
             onClick={onOpenStorage}
             aria-label="打开多存档管理"
           >
             <Database className="h-3.5 w-3.5" />
           </IconButton>
 
-          <AppDropdownMenu
-            items={moreMenuItems}
-            trigger={
-              <IconButton size="xs" tooltip="更多工作台操作" aria-label="更多操作">
-                <MoreHorizontal className="h-3.5 w-3.5" />
-              </IconButton>
-            }
-          />
+          {moreMenuItems.length > 0 ? (
+            <AppDropdownMenu
+              items={moreMenuItems}
+              trigger={
+                <IconButton
+                  size="sm"
+                  tooltip="画布维护与重置操作"
+                  aria-label="画布维护操作"
+                >
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                </IconButton>
+              }
+            />
+          ) : null}
 
           {user ? (
             <AppDropdownMenu
@@ -868,9 +878,9 @@ export function Topbar({
                       ? `用户名：${operatorDisplayName}（账号：${user.username}）`
                       : `用户名：${operatorDisplayName}`
                   }
-                  className="inline-flex max-w-[140px] gap-1"
+                  className="inline-flex h-7 max-w-[140px] gap-1 px-2 text-[11.5px] leading-none"
                 >
-                  <User className="h-3 w-3 shrink-0 text-teal" />
+                  <User className="h-3.5 w-3.5 shrink-0 text-teal" />
                   <span className="truncate">{operatorDisplayName}</span>
                 </AppButton>
               }
@@ -878,7 +888,7 @@ export function Topbar({
           ) : null}
 
           <IconButton
-            size="xs"
+            size="sm"
             onClick={toggleTheme}
             tooltip={resolvedTheme === 'dark' ? '切换浅色工作台' : '切换深色终端'}
             aria-label="切换深浅主题"

@@ -73,6 +73,7 @@ import type {
 import type {
   BoardAlertSummary,
   BoardPowerMetrics,
+  EdgeBlockedReason,
   EdgeRuntimeMetrics,
   EngineBoardDescriptor,
   EngineEdgeDescriptor,
@@ -154,6 +155,8 @@ interface EdgeSimState {
   smoothedFlowPerMin: number;
   lastItemId: ItemId | null;
   blocked: boolean;
+  blockedReason?: EdgeBlockedReason;
+  expectedItemId?: ItemId | null;
   active: boolean;
   stackLayers: 1 | 2 | 4;
   sprayLevel: ProliferatorTier;
@@ -3681,6 +3684,8 @@ export class FixedTimestepEngine {
       if (!src || !tgt || !src.enabled || !tgt.enabled) {
         eState.active = false;
         eState.blocked = false;
+        eState.blockedReason = undefined;
+        eState.expectedItemId = undefined;
         eState.sorterBottlenecked = false;
         eState.stackLayers = 1;
         eState.sprayLevel = 0;
@@ -3978,6 +3983,8 @@ export class FixedTimestepEngine {
         let pulled = 0;
         let delivered = 0;
         let targetBlocked = false;
+        let targetBlockedReason: EdgeBlockedReason | undefined;
+        let targetExpectedItemId: ItemId | null = null;
 
         // 1. Pull cargo from source onto belt tail (governed by source sorter & belt capacity)
         if (
@@ -4026,6 +4033,13 @@ export class FixedTimestepEngine {
           );
           if (headroom <= 0.00001) {
             targetBlocked = true;
+            if (!this.isTargetPortCompatibleWithItem(tgt, tgtState, tgtHandle, cargoItem)) {
+              targetBlockedReason = 'mismatch';
+              targetExpectedItemId = this.resolveExpectedTargetItemId(tgt, tgtState, tgtHandle);
+            } else {
+              targetBlockedReason = 'full';
+              targetExpectedItemId = null;
+            }
           } else {
             const wantDeliver = Math.min(
               eState.inFlightAmount,
@@ -4074,6 +4088,8 @@ export class FixedTimestepEngine {
             // Incompatible item waiting at source
             eState.active = false;
             eState.blocked = true;
+            eState.blockedReason = 'mismatch';
+            eState.expectedItemId = this.resolveExpectedTargetItemId(tgt, tgtState, tgtHandle);
             eState.lastItemId = itemId;
           } else {
             eState.leadProgress =
@@ -4086,11 +4102,15 @@ export class FixedTimestepEngine {
             }
             eState.active = false;
             eState.blocked = false;
+            eState.blockedReason = undefined;
+            eState.expectedItemId = undefined;
           }
           eState.smoothedFlowPerMin += (0 - eState.smoothedFlowPerMin) * emaAlpha;
         } else if (targetBlocked && pulled <= 0.000001) {
           eState.active = false;
           eState.blocked = true;
+          eState.blockedReason = targetBlockedReason ?? 'full';
+          eState.expectedItemId = targetBlockedReason === 'mismatch' ? targetExpectedItemId : undefined;
           eState.smoothedFlowPerMin += (0 - eState.smoothedFlowPerMin) * emaAlpha;
         } else {
           const flowMoved = delivered > 0.000001 ? delivered : pulled;
@@ -4101,6 +4121,8 @@ export class FixedTimestepEngine {
             flowMoved > 0.000001 ||
             (eState.inFlightAmount > 0.00001 && eState.leadProgress < 1 - 1e-6);
           eState.blocked = false;
+          eState.blockedReason = undefined;
+          eState.expectedItemId = undefined;
         }
 
         eState.sorterBottlenecked =
@@ -4115,6 +4137,8 @@ export class FixedTimestepEngine {
       if (!itemId || available <= 0.00001) {
         eState.active = false;
         eState.blocked = false;
+        eState.blockedReason = undefined;
+        eState.expectedItemId = undefined;
         eState.leadProgress = 0;
         eState.sorterBottlenecked = false;
         eState.smoothedFlowPerMin += (0 - eState.smoothedFlowPerMin) * emaAlpha;
@@ -4125,6 +4149,13 @@ export class FixedTimestepEngine {
       if (headroom <= 0.00001) {
         eState.active = false;
         eState.blocked = true;
+        if (!this.isTargetPortCompatibleWithItem(tgt, tgtState, tgtHandle, itemId)) {
+          eState.blockedReason = 'mismatch';
+          eState.expectedItemId = this.resolveExpectedTargetItemId(tgt, tgtState, tgtHandle);
+        } else {
+          eState.blockedReason = 'full';
+          eState.expectedItemId = undefined;
+        }
         eState.leadProgress = 1;
         eState.sorterBottlenecked = false;
         eState.lastItemId = itemId;
@@ -4155,6 +4186,8 @@ export class FixedTimestepEngine {
         eState.sprayLevel = sprayPointsToTier(movedAvgSprayPoints);
         eState.active = true;
         eState.blocked = false;
+        eState.blockedReason = undefined;
+        eState.expectedItemId = undefined;
         eState.leadProgress = 1;
         eState.sorterBottlenecked =
           Number.isFinite(minSorterCapPerMin) &&
@@ -6641,6 +6674,45 @@ export class FixedTimestepEngine {
     return { itemId: null, available: 0 };
   }
 
+  private resolveExpectedTargetItemId(
+    tgt: InternalSimNode,
+    tgtState: NodeSimState,
+    tgtHandle: string,
+  ): ItemId | null {
+    switch (tgt.buildingId) {
+      case 'matrix_lab':
+      case 'matrix_lab_mk2':
+        if (tgt.labMode === 'research') return null;
+        return tgtState.inputs[tgtHandle]?.itemId ?? null;
+      case 'mini_fusion_plant':
+        return 'deuteron_fuel_rod';
+      case 'artificial_star':
+        return 'antimatter_fuel_rod';
+      case 'ray_receiver':
+        return 'graviton_lens';
+      case 'energy_exchanger': {
+        const mode = tgt.exchangerMode ?? 'standby';
+        if (mode === 'charge') return 'accumulator';
+        if (mode === 'discharge') return 'accumulator_full';
+        return null;
+      }
+      case 'em_rail_ejector':
+        return 'solar_sail';
+      case 'vertical_launching_silo':
+        return 'small_carrier_rocket';
+      case 'landing_pod':
+      case 'storage_mk1':
+      case 'storage_mk2':
+      case 'fluid_tank':
+      case 'planetary_logistics_station':
+      case 'interstellar_logistics_station':
+      case 'thermal_power_plant':
+        return null;
+      default:
+        return tgtState.inputs[tgtHandle]?.itemId ?? null;
+    }
+  }
+
   private isTargetPortCompatibleWithItem(
     tgt: InternalSimNode,
     tgtState: NodeSimState,
@@ -7443,6 +7515,14 @@ export class FixedTimestepEngine {
           : 0,
         active,
         blocked: Boolean(eState?.blocked),
+        ...(eState?.blocked && eState.blockedReason
+          ? { blockedReason: eState.blockedReason }
+          : {}),
+        ...(eState?.blocked &&
+        eState.blockedReason === 'mismatch' &&
+        eState.expectedItemId
+          ? { expectedItemId: eState.expectedItemId }
+          : {}),
         itemId,
         itemTone,
         stackLayers,

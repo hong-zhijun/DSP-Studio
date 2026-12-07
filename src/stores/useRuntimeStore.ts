@@ -305,6 +305,8 @@ function areEdgeMetricsEqual(
     prev.flowSpeed === next.flowSpeed &&
     prev.active === next.active &&
     prev.blocked === next.blocked &&
+    prev.blockedReason === next.blockedReason &&
+    prev.expectedItemId === next.expectedItemId &&
     prev.itemId === next.itemId &&
     prev.itemTone === next.itemTone &&
     prev.stackLayers === next.stackLayers &&

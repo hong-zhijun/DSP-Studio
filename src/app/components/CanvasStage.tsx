@@ -600,6 +600,11 @@ function EdgeQuickPopover({
   const sprayLevel: ProliferatorTier = edgeRuntime?.sprayLevel ?? 0;
   const sprayInfo = formatEdgeSprayLabel(sprayLevel);
   const isBlocked = Boolean(edgeRuntime?.blocked);
+  const isMismatch = isBlocked && edgeRuntime?.blockedReason === 'mismatch';
+  const expectedItem =
+    isMismatch && edgeRuntime?.expectedItemId
+      ? ITEMS_BY_ID[edgeRuntime.expectedItemId] ?? null
+      : null;
   const utilizationPct = Math.round((edgeRuntime?.utilization ?? 0) * 100);
   const carriedItemId = edgeRuntime?.itemId ?? edge.data?.itemId ?? null;
   const carriedItem = carriedItemId ? ITEMS_BY_ID[carriedItemId] : null;
@@ -663,9 +668,23 @@ function EdgeQuickPopover({
                     : 'muted'
             }
           >
-            {isBlocked ? 'BLOCKED' : `${utilizationPct}%`}
+            {isBlocked ? (isMismatch ? '错料' : 'BLOCKED') : `${utilizationPct}%`}
           </StateTag>
         </div>
+
+        {isBlocked ? (
+          <div className="rounded-[3px] border border-danger/45 border-l-2 border-l-danger bg-danger-soft/50 px-2 py-1.5 text-[10.5px] leading-snug text-danger">
+            {isMismatch
+              ? carriedItem && expectedItem
+                ? `物料不匹配：上游送入「${carriedItem.name}」，但目标端口需要「${expectedItem.name}」，请检查接口顺序或配方。`
+                : expectedItem
+                  ? `物料不匹配：目标端口仅接收「${expectedItem.name}」，请检查上游物料或接口顺序。`
+                  : carriedItem
+                    ? `物料不匹配：上游送入「${carriedItem.name}」，目标端口不接收该类型物料。`
+                    : '物料不匹配：上游物料与目标端口要求不符。'
+              : '下游堵塞：目标输入缓冲已满，产线处于背压停滞状态。'}
+          </div>
+        ) : null}
 
         {!isVeinCoupling ? (
           <>

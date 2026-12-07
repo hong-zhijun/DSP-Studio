@@ -11,6 +11,7 @@ import { useAuthStore, usePreferencesStore } from '@/stores';
 import { ThemeProvider } from './ThemeProvider';
 import { AuthPage } from './components/AuthPage';
 import { CanvasStage } from './components/CanvasStage';
+import { EnergyStatusDrawer } from './components/EnergyStatusDrawer';
 import { LeftPaletteSidebar } from './components/LeftPaletteSidebar';
 import { NeighborsDrawer } from './components/NeighborsDrawer';
 import { PlanetSelectorDialog } from './components/PlanetSelectorDialog';
@@ -31,6 +32,7 @@ function WorkbenchShell() {
   const [planetSelectorOpen, setPlanetSelectorOpen] = useState(false);
   const [storageOpen, setStorageOpen] = useState(false);
   const [telemetryOpen, setTelemetryOpen] = useState(false);
+  const [energyPanelOpen, setEnergyPanelOpen] = useState(false);
   const [techTreeOpen, setTechTreeOpen] = useState(false);
   const [neighborsOpen, setNeighborsOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -83,9 +85,12 @@ function WorkbenchShell() {
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden select-none bg-base text-fg-primary">
       <Topbar
+        telemetryOpen={telemetryOpen}
+        energyPanelOpen={energyPanelOpen}
         onOpenPlanetSelector={() => setPlanetSelectorOpen(true)}
         onOpenStorage={() => setStorageOpen(true)}
-        onOpenTelemetry={() => setTelemetryOpen(true)}
+        onOpenTelemetry={() => setTelemetryOpen((prev) => !prev)}
+        onToggleEnergyPanel={() => setEnergyPanelOpen((prev) => !prev)}
         onOpenTechTree={() => setTechTreeOpen(true)}
         onOpenNeighbors={() => setNeighborsOpen(true)}
         onOpenProfile={() => setProfileOpen(true)}
@@ -105,6 +110,10 @@ function WorkbenchShell() {
         onOpenTechTree={() => setTechTreeOpen(true)}
       />
       <StorageDialog open={storageOpen} onOpenChange={setStorageOpen} />
+      <EnergyStatusDrawer
+        open={energyPanelOpen}
+        onOpenChange={setEnergyPanelOpen}
+      />
       <TelemetryDrawer open={telemetryOpen} onOpenChange={setTelemetryOpen} />
       <TechTreeDialog open={techTreeOpen} onOpenChange={setTechTreeOpen} />
       <NeighborsDrawer open={neighborsOpen} onOpenChange={setNeighborsOpen} />

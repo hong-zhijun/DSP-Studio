@@ -1313,8 +1313,18 @@ export function ParticleFlowOverlay() {
               const prefix = isUnderground
                 ? (edgeData?.label ?? '地下隧道')
                 : BELT_SPECS[beltTier].code;
+              const isMismatch =
+                isBlocked && edgeMetric?.blockedReason === 'mismatch';
+              const expectedItemName =
+                isMismatch && edgeMetric?.expectedItemId
+                  ? ITEMS_BY_ID[edgeMetric.expectedItemId]?.name ?? null
+                  : null;
               const statusTxt = isBlocked
-                ? `${prefix} · BLOCKED`
+                ? isMismatch
+                  ? expectedItemName
+                    ? `${prefix} · 错料(需${expectedItemName})`
+                    : `${prefix} · 物料不匹配`
+                  : `${prefix} · BLOCKED`
                 : isOverloaded
                   ? `${prefix} · FULL ${flowRate.toFixed(0)}/${cap.toFixed(0)}/m`
                   : `${prefix} · ${flowRate.toFixed(0)}/m`;

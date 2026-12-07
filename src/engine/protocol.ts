@@ -157,6 +157,8 @@ export interface NodeRuntimeMetrics {
   activeTick: number;
 }
 
+export type EdgeBlockedReason = 'full' | 'mismatch';
+
 export interface EdgeRuntimeMetrics {
   edgeId: string;
   utilization: number;
@@ -165,6 +167,8 @@ export interface EdgeRuntimeMetrics {
   flowSpeed: number;
   active: boolean;
   blocked: boolean;
+  blockedReason?: EdgeBlockedReason;
+  expectedItemId?: ItemId | null;
   itemId: ItemId | null;
   itemTone: SemanticTone;
   stackLayers?: 1 | 2 | 4;

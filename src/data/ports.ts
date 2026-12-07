@@ -767,6 +767,110 @@ function getValidationEdgeLookup(
   return lookup;
 }
 
+function inferSourcePortItemId(
+  nodeId: string,
+  handleId: string,
+  nodes: readonly MinimalNodeForValidation[],
+  edges: readonly MinimalEdgeForValidation[],
+  nodeMap: Map<string, MinimalNodeForValidation> | null,
+  edgeLookup: EdgeOccupancyLookup | null,
+  visited: Set<string>,
+  depth = 0,
+): ItemId | undefined {
+  if (depth > 16) return undefined;
+  const visitKey = `${nodeId}::${handleId}`;
+  if (visited.has(visitKey)) return undefined;
+  visited.add(visitKey);
+
+  const node = nodeMap
+    ? nodeMap.get(nodeId)
+    : nodes.find((n) => n.id === nodeId);
+  if (!node) return undefined;
+
+  const getIncoming = (targetId: string): readonly MinimalEdgeForValidation[] =>
+    edgeLookup
+      ? (edgeLookup.incomingByTarget.get(targetId) ?? [])
+      : edges.filter((e) => e.target === targetId);
+
+  let effectiveData = node.data;
+  if (
+    node.data.buildingId === 'orbital_collector' &&
+    node.data.veinResource !== 'fire_ice'
+  ) {
+    const coupledFireIce = getIncoming(node.id).some((e) => {
+      const vein = nodeMap
+        ? nodeMap.get(e.source)
+        : nodes.find((n) => n.id === e.source);
+      return (
+        vein?.data.buildingId === 'ore_vein' &&
+        vein.data.veinResource === 'fire_ice'
+      );
+    });
+    if (coupledFireIce) {
+      effectiveData = { ...node.data, veinResource: 'fire_ice' };
+    }
+  }
+
+  const outPort = getNodePorts(effectiveData).outputs.find(
+    (p) => p.id === handleId,
+  );
+  if (!outPort) return undefined;
+  if (outPort.itemId) return outPort.itemId;
+
+  const bId = node.data.buildingId;
+  let traceHandles: readonly string[] | null = null;
+  if (bId === 'underground_tunnel') {
+    traceHandles = node.data.tunnelRole === 'exit' ? ['ug-in'] : ['in-0'];
+  } else if (
+    bId === 'traffic_monitor' ||
+    bId === 'spray_coater' ||
+    bId === 'miner_mk1' ||
+    bId === 'miner_mk2' ||
+    bId === 'water_pump'
+  ) {
+    traceHandles = ['in-0'];
+  } else if (bId === 'automatic_piler' || bId === 'splitter') {
+    traceHandles = ['in-0', 'in-1'];
+  } else if (bId === 'belt_junction') {
+    traceHandles = ['in-0', 'in-1', 'in-2'];
+  }
+
+  if (!traceHandles) return undefined;
+
+  const incoming = getIncoming(node.id).filter((e) =>
+    traceHandles!.includes(e.targetHandle ?? 'in-0'),
+  );
+  if (incoming.length === 0) return undefined;
+
+  let resolved: ItemId | undefined;
+  for (const edge of incoming) {
+    const upstreamNode = nodeMap
+      ? nodeMap.get(edge.source)
+      : nodes.find((n) => n.id === edge.source);
+    if (!upstreamNode) return undefined;
+    const upstreamHandle =
+      edge.sourceHandle ?? getNodePorts(upstreamNode.data).outputs[0]?.id;
+    if (!upstreamHandle) return undefined;
+    const item = inferSourcePortItemId(
+      edge.source,
+      upstreamHandle,
+      nodes,
+      edges,
+      nodeMap,
+      edgeLookup,
+      visited,
+      depth + 1,
+    );
+    if (!item) return undefined;
+    if (resolved === undefined) {
+      resolved = item;
+    } else if (resolved !== item) {
+      return undefined;
+    }
+  }
+  return resolved;
+}
+
 export function validateConnection(
   candidate: ConnectionCandidate,
   nodes: readonly MinimalNodeForValidation[],
@@ -937,45 +1041,57 @@ export function validateConnection(
     };
   }
 
-  if (srcPort.itemId) {
+  const effectiveSrcItemId =
+    srcPort.itemId ??
+    inferSourcePortItemId(
+      sourceNode.id,
+      srcPort.id,
+      nodes,
+      edges,
+      nodeMap,
+      edgeLookup,
+      new Set<string>(),
+    );
+
+  if (effectiveSrcItemId) {
     if (
       targetNode.data.buildingId === 'spray_coater' &&
       tgtPort.id === 'in-1' &&
-      !getProliferatorTierForItem(srcPort.itemId)
+      !getProliferatorTierForItem(effectiveSrcItemId)
     ) {
       return {
         valid: false,
-        reason: `喷涂机药剂口仅接收增产剂 Mk.I ~ Mk.III，不支持 ${ITEMS_BY_ID[srcPort.itemId].name}。`,
+        reason: `喷涂机药剂口仅接收增产剂 Mk.I ~ Mk.III，不支持 ${ITEMS_BY_ID[effectiveSrcItemId].name}。`,
       };
     }
-    if (tgtPort.kind === 'fluid' && !isFluidItem(srcPort.itemId)) {
+    if (tgtPort.kind === 'fluid' && !isFluidItem(effectiveSrcItemId)) {
       return {
         valid: false,
-        reason: `储液罐仅支持接收流体（水、原油、精炼油、硫酸、氢、重氢），不支持 ${ITEMS_BY_ID[srcPort.itemId].name}。`,
+        reason: `储液罐仅支持接收流体（水、原油、精炼油、硫酸、氢、重氢），不支持 ${ITEMS_BY_ID[effectiveSrcItemId].name}。`,
       };
     }
-    if (tgtPort.kind === 'fuel' && !isThermalFuel(srcPort.itemId)) {
+    if (tgtPort.kind === 'fuel' && !isThermalFuel(effectiveSrcItemId)) {
       return {
         valid: false,
-        reason: `火力发电厂仅支持燃烧煤矿、高能石墨、原油、精炼油、氢或氢燃料棒，不支持 ${ITEMS_BY_ID[srcPort.itemId].name}。`,
+        reason: `火力发电厂仅支持燃烧煤矿、高能石墨、原油、精炼油、氢或氢燃料棒，不支持 ${ITEMS_BY_ID[effectiveSrcItemId].name}。`,
       };
     }
-    if (tgtPort.kind === 'material' && !isBuildingMaterial(srcPort.itemId)) {
+    if (tgtPort.kind === 'material' && !isBuildingMaterial(effectiveSrcItemId)) {
       return {
         valid: false,
-        reason: `该端口仅接收工程建材（当前产出：${ITEMS_BY_ID[srcPort.itemId].name}）。`,
+        reason: `该端口仅接收工程建材（当前产出：${ITEMS_BY_ID[effectiveSrcItemId].name}）。`,
       };
     }
-    if (tgtPort.kind === 'matrix' && !isResearchMatrix(srcPort.itemId)) {
+    if (tgtPort.kind === 'matrix' && !isResearchMatrix(effectiveSrcItemId)) {
       return {
         valid: false,
-        reason: `矩阵研究站科研上传口仅接收六色科研矩阵，不支持 ${ITEMS_BY_ID[srcPort.itemId].name}。`,
+        reason: `矩阵研究站科研上传口仅接收六色科研矩阵，不支持 ${ITEMS_BY_ID[effectiveSrcItemId].name}。`,
       };
     }
-    if (tgtPort.kind === 'item' && tgtPort.itemId && tgtPort.itemId !== srcPort.itemId) {
+    if (tgtPort.kind === 'item' && tgtPort.itemId && tgtPort.itemId !== effectiveSrcItemId) {
       return {
         valid: false,
-        reason: `物料不匹配：该端口需要 ${ITEMS_BY_ID[tgtPort.itemId].name}，但上游产出 ${ITEMS_BY_ID[srcPort.itemId].name}。`,
+        reason: `物料不匹配：该端口需要 ${ITEMS_BY_ID[tgtPort.itemId].name}，但上游产出 ${ITEMS_BY_ID[effectiveSrcItemId].name}。`,
       };
     }
   }

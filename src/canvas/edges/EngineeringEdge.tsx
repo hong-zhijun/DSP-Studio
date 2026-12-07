@@ -143,6 +143,11 @@ export const EngineeringEdge = memo(function EngineeringEdge({
   const stackLayers = runtime?.stackLayers ?? 1;
   const sprayLevel: ProliferatorTier = runtime?.sprayLevel ?? 0;
   const isBlocked = Boolean(runtime?.blocked);
+  const isMismatch = isBlocked && runtime?.blockedReason === 'mismatch';
+  const expectedItem =
+    isMismatch && runtime?.expectedItemId
+      ? ITEMS_BY_ID[runtime.expectedItemId] ?? null
+      : null;
   const isOverloaded = !isBlocked && !isVeinCoupling && utilization > 0.92;
   const isActive = Boolean(runtime?.active);
 
@@ -419,7 +424,11 @@ export const EngineeringEdge = memo(function EngineeringEdge({
             <span>·</span>
             <span>
               {isBlocked
-                ? 'BLOCKED'
+                ? isMismatch
+                  ? expectedItem
+                    ? `错料(需${expectedItem.name})`
+                    : '物料不匹配'
+                  : 'BLOCKED'
                 : selected && !isVeinCoupling
                   ? `${flowRate.toFixed(0)} / ${capacityPerMin.toFixed(0)} /m`
                   : isOverloaded

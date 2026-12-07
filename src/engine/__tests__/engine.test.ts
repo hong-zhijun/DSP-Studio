@@ -5262,4 +5262,91 @@ describe('FixedTimestepEngine (DSP-Studio V6 Vanilla Parity)', () => {
       4,
     );
   });
+
+  it('infers upstream items through underground tunnels during validation and distinguishes mismatch vs full blocked edges', () => {
+    // 1. Upstream item inference through underground tunnel in validateConnection
+    const nodes = [
+      { id: 'asm', data: { buildingId: 'assembler_mk1' as const, label: '磁线圈厂', enabled: true, stackCount: 1, recipeId: 'craft_magnetic_coil' as const } },
+      { id: 'box', data: { buildingId: 'storage_mk1' as const, label: '无过滤箱', enabled: true, stackCount: 1 } },
+      { id: 't-in', data: { buildingId: 'underground_tunnel' as const, label: 'T01↓', enabled: true, stackCount: 1, tunnelRole: 'entry' as const } },
+      { id: 't-out', data: { buildingId: 'underground_tunnel' as const, label: 'T01↑', enabled: true, stackCount: 1, tunnelRole: 'exit' as const } },
+      { id: 't2-in', data: { buildingId: 'underground_tunnel' as const, label: 'T02↓', enabled: true, stackCount: 1, tunnelRole: 'entry' as const } },
+      { id: 't2-out', data: { buildingId: 'underground_tunnel' as const, label: 'T02↑', enabled: true, stackCount: 1, tunnelRole: 'exit' as const } },
+      { id: 'lab', data: { buildingId: 'matrix_lab' as const, label: '研究站', enabled: true, stackCount: 1, labMode: 'craft' as const, recipeId: 'matrix_blue' as const } },
+    ];
+    const edges = [
+      { id: 'e1', source: 'asm', sourceHandle: 'out-0', target: 't-in', targetHandle: 'in-0' },
+      { id: 'e2', source: 't-in', sourceHandle: 'ug-out', target: 't-out', targetHandle: 'ug-in' },
+      { id: 'e3', source: 'box', sourceHandle: 'out-0', target: 't2-in', targetHandle: 'in-0' },
+      { id: 'e4', source: 't2-in', sourceHandle: 'ug-out', target: 't2-out', targetHandle: 'ug-in' },
+    ];
+
+    // Tunnel carrying magnetic_coil: accepted on matrix_blue in-0 (magnetic_coil), rejected on in-1 (circuit_board)
+    expect(
+      validateConnection(
+        { source: 't-out', sourceHandle: 'out-0', target: 'lab', targetHandle: 'in-0' },
+        nodes,
+        edges,
+      ).valid,
+    ).toBe(true);
+    const mismatchConn = validateConnection(
+      { source: 't-out', sourceHandle: 'out-0', target: 'lab', targetHandle: 'in-1' },
+      nodes,
+      edges,
+    );
+    expect(mismatchConn.valid).toBe(false);
+    expect(mismatchConn.reason).toContain('电路板');
+    expect(mismatchConn.reason).toContain('磁线圈');
+
+    // Tunnel from unfiltered storage box: unknown item at connect time, stays allowed
+    expect(
+      validateConnection(
+        { source: 't2-out', sourceHandle: 'out-0', target: 'lab', targetHandle: 'in-1' },
+        nodes,
+        edges,
+      ).valid,
+    ).toBe(true);
+
+    // 2. Runtime blockedReason: 'mismatch' (with expectedItemId) vs 'full'
+    const eng = new FixedTimestepEngine({ tickRateHz: 60 });
+    eng.initFromSnapshot(
+      {
+        activeBoardId: 'b1',
+        nodes: [
+          { id: 'box-coil', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1, storageOutFilter: 'magnetic_coil' },
+          { id: 't-in', boardId: 'b1', buildingId: 'underground_tunnel', enabled: true, stackCount: 1, tunnelRole: 'entry' },
+          { id: 't-out', boardId: 'b1', buildingId: 'underground_tunnel', enabled: true, stackCount: 1, tunnelRole: 'exit' },
+          { id: 'lab-mismatch', boardId: 'b1', buildingId: 'matrix_lab', enabled: true, stackCount: 1, labMode: 'craft', recipeId: 'matrix_blue' },
+          { id: 'box-full-src', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1, storageOutFilter: 'magnetic_coil' },
+          { id: 'lab-full', boardId: 'b1', buildingId: 'matrix_lab', enabled: true, stackCount: 1, labMode: 'craft', recipeId: 'matrix_blue' },
+        ],
+        edges: [
+          { id: 'e-in', boardId: 'b1', source: 'box-coil', sourceHandle: 'out-0', target: 't-in', targetHandle: 'in-0', beltTier: 1, billedSegments: 1 },
+          { id: 'e-ug', boardId: 'b1', source: 't-in', sourceHandle: 'ug-out', target: 't-out', targetHandle: 'ug-in', beltTier: 1, billedSegments: 1, isUnderground: true },
+          { id: 'e-mismatch', boardId: 'b1', source: 't-out', sourceHandle: 'out-0', target: 'lab-mismatch', targetHandle: 'in-1', beltTier: 1, billedSegments: 1 },
+          { id: 'e-full', boardId: 'b1', source: 'box-full-src', sourceHandle: 'out-0', target: 'lab-full', targetHandle: 'in-0', beltTier: 1, billedSegments: 1 },
+        ],
+      },
+      makeEngineState({
+        nodeStates: {
+          'box-coil': { inputs: {}, outputs: {}, storage: { magnetic_coil: 50 } },
+          'box-full-src': { inputs: {}, outputs: {}, storage: { magnetic_coil: 100 } },
+          'lab-full': { inputs: { 'in-0': { itemId: 'magnetic_coil', amount: 12 } }, outputs: {} },
+        },
+      }),
+      1,
+    );
+
+    for (let i = 0; i < 600; i++) eng.stepOnce(1 / 60);
+    const tel = eng.getTelemetrySnapshot();
+
+    expect(tel.edges['e-mismatch'].blocked).toBe(true);
+    expect(tel.edges['e-mismatch'].blockedReason).toBe('mismatch');
+    expect(tel.edges['e-mismatch'].expectedItemId).toBe('circuit_board');
+    expect(tel.edges['e-mismatch'].itemId).toBe('magnetic_coil');
+
+    expect(tel.edges['e-full'].blocked).toBe(true);
+    expect(tel.edges['e-full'].blockedReason).toBe('full');
+    expect(tel.edges['e-full'].expectedItemId).toBeUndefined();
+  });
 });

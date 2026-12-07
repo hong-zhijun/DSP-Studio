@@ -69,11 +69,12 @@ const ZoomPercentButton = memo(function ZoomPercentButton({
 }) {
   const zoomPct = useStore((s) => Math.round(s.transform[2] * 100));
   return (
-    <AppTooltip side="top" content="重置缩放至 100%">
+    <AppTooltip side="top" content="点击重置缩放至 100%">
       <AppButton
         size="xs"
+        variant="ghost"
         onClick={onReset}
-        className="min-w-[52px] tabular-nums"
+        className="h-[22px] min-w-[44px] rounded-[2px] px-1.5 text-[11px] font-semibold leading-none text-fg-primary tabular-nums"
       >
         {zoomPct}%
       </AppButton>
@@ -288,8 +289,27 @@ export function CanvasToolbar() {
         className="pointer-events-auto absolute bottom-3.5 left-3.5 z-20 flex flex-wrap items-center gap-1 rounded-[4px] border border-subtle bg-panel p-1 shadow-panel"
         onContextMenu={(e) => e.stopPropagation()}
       >
+        {/* Group 1: 铺线与建造参数（模式 -> 传送带等级 -> 分拣器等级） */}
+        {!isVisitor ? (
+          <AppTooltip
+            side="top"
+            content="手动铺带 [B]：点输出口起笔 → 单击空白打拐点 → [R] 切地上/地下跨线 → [Tab] 切拐向 → 双击/[Enter] 截断留半截带"
+          >
+            <AppButton
+              size="xs"
+              active={manualBeltMode}
+              variant={manualBeltMode ? 'primary' : 'default'}
+              onClick={() => setManualBeltMode(!manualBeltMode)}
+              className="h-7 gap-1 px-2 text-[11px] leading-none tabular-nums"
+            >
+              <Route className="h-3.5 w-3.5 shrink-0" />
+              <span>[手动铺带]</span>
+            </AppButton>
+          </AppTooltip>
+        ) : null}
+
         {/* Active Belt Tier Selector (Mk.I / Mk.II / Mk.III) */}
-        <div className="flex items-center gap-0.5 rounded-[3px] border border-subtle bg-base p-0.5">
+        <div className="inline-flex h-7 items-center gap-0.5 rounded-[3px] border border-subtle bg-base p-[2px]">
           {BELT_TIER_LIST.map((spec) => {
             const unlocked = spec.tier <= maxUnlockedTier;
             const selected = unlocked && effectiveBeltTier === spec.tier;
@@ -328,7 +348,7 @@ export function CanvasToolbar() {
                   variant="ghost"
                   onClick={() => handleSelectBeltTier(spec.tier)}
                   className={cn(
-                    'h-auto rounded-[2px] px-1.5 py-0.5 text-[10.5px] font-bold leading-none tabular-nums',
+                    'h-[22px] gap-1 rounded-[2px] px-1.5 text-[11px] font-bold leading-none tabular-nums',
                     selected
                       ? spec.tier === 3
                         ? 'border-sky bg-sky-soft text-sky hover:bg-sky-soft'
@@ -343,13 +363,13 @@ export function CanvasToolbar() {
                   <GameIcon
                     kind="building"
                     id={spec.iconId}
-                    size={14}
+                    size={13}
                     alt={spec.name}
                     fallbackCode={spec.code}
                     fallbackTone={unlocked ? spec.tone : 'muted'}
                   />
                   <span>{spec.code}</span>
-                  {!unlocked ? <Lock className="h-2.5 w-2.5" /> : null}
+                  {!unlocked ? <Lock className="h-2.5 w-2.5 shrink-0" /> : null}
                 </AppButton>
               </AppTooltip>
             );
@@ -373,7 +393,11 @@ export function CanvasToolbar() {
                 </div>
               }
             >
-              <StateTag tone="blue" bordered className="ml-0.5 cursor-default">
+              <StateTag
+                tone="blue"
+                bordered
+                className="ml-0.5 inline-flex h-[22px] cursor-default items-center leading-none"
+              >
                 集装 ×{maxBeltStack}
               </StateTag>
             </AppTooltip>
@@ -381,7 +405,7 @@ export function CanvasToolbar() {
         </div>
 
         {/* Active Sorter (Claw) Tier Selector (爪I / 爪II / 爪III / 爪IV) */}
-        <div className="flex items-center gap-0.5 rounded-[3px] border border-subtle bg-base p-0.5">
+        <div className="inline-flex h-7 items-center gap-0.5 rounded-[3px] border border-subtle bg-base p-[2px]">
           {SORTER_TIER_LIST.map((spec) => {
             const unlocked = spec.tier <= maxUnlockedSorterTier;
             const selected = unlocked && effectiveSorterTier === spec.tier;
@@ -425,7 +449,7 @@ export function CanvasToolbar() {
                   variant="ghost"
                   onClick={() => handleSelectSorterTier(spec.tier)}
                   className={cn(
-                    'h-auto rounded-[2px] px-1.5 py-0.5 text-[10.5px] font-bold leading-none tabular-nums',
+                    'h-[22px] gap-0.5 rounded-[2px] px-1.5 text-[11px] font-bold leading-none tabular-nums',
                     selected
                       ? spec.tier === 4
                         ? 'border-quantum bg-quantum-soft text-quantum hover:bg-quantum-soft'
@@ -440,61 +464,178 @@ export function CanvasToolbar() {
                   )}
                 >
                   <span>{spec.code}</span>
-                  {!unlocked ? <Lock className="h-2.5 w-2.5" /> : null}
+                  {!unlocked ? <Lock className="h-2.5 w-2.5 shrink-0" /> : null}
                 </AppButton>
               </AppTooltip>
             );
           })}
         </div>
 
+        {/* Group 2: 画布编辑历史与选中批量升级 */}
         {!isVisitor ? (
           <>
-            <AppTooltip
-              side="top"
-              content="手动铺带 [B]：点输出口起笔 → 单击空白打拐点 → [R] 切地上/地下跨线 → [Tab] 切拐向 → 双击/[Enter] 截断留半截带"
+            <div className="mx-0.5 h-4 w-px shrink-0 bg-subtle" />
+
+            <IconButton
+              size="sm"
+              tooltip="撤销画布布局移动/旋转"
+              tooltipSide="top"
+              shortcut="Ctrl+Z"
+              disabled={!canUndo}
+              onClick={() => tryUndoGraphAction()}
+              aria-label="撤销"
             >
-              <AppButton
-                size="xs"
-                active={manualBeltMode}
-                variant={manualBeltMode ? 'primary' : 'default'}
-                onClick={() => setManualBeltMode(!manualBeltMode)}
-                className="gap-1 tabular-nums"
+              <Undo2 className="h-3.5 w-3.5" />
+            </IconButton>
+
+            <IconButton
+              size="sm"
+              tooltip="重做画布布局移动/旋转"
+              tooltipSide="top"
+              shortcut="Ctrl+Y"
+              disabled={!canRedo}
+              onClick={() => tryRedoGraphAction()}
+              aria-label="重做"
+            >
+              <Redo2 className="h-3.5 w-3.5" />
+            </IconButton>
+
+            {batchPreview.beltCount > 0 ? (
+              <AppTooltip
+                side="top"
+                content={
+                  <div className="space-y-1 text-[11px] tabular-nums">
+                    <div className="font-bold text-fg-primary">
+                      一键升带 · {batchPreview.beltCount} 条 →{' '}
+                      {BELT_SPECS[batchPreview.beltTargetTier].name}
+                    </div>
+                    {Object.keys(batchPreview.beltSpend).length > 0 ? (
+                      <div className="text-amber">
+                        预计补扣：{formatUnitCost(batchPreview.beltSpend)}
+                      </div>
+                    ) : (
+                      <div className="text-teal">无需额外材料</div>
+                    )}
+                    {Object.keys(batchPreview.beltRefund).length > 0 ? (
+                      <div className="text-teal">
+                        预计退还：{formatUnitCost(batchPreview.beltRefund)}
+                      </div>
+                    ) : null}
+                  </div>
+                }
               >
-                <Route className="h-3 w-3" />
-                <span>[手动铺带]</span>
-              </AppButton>
-            </AppTooltip>
+                <AppButton
+                  size="xs"
+                  variant="primary"
+                  onClick={() => tryBatchUpgradeSelectedBelts()}
+                  className="h-7 gap-1 px-2 text-[11px] leading-none tabular-nums"
+                >
+                  <span>[⬆ 升带 · {batchPreview.beltCount}]</span>
+                </AppButton>
+              </AppTooltip>
+            ) : null}
+
+            {batchPreview.sorterEdgeCount > 0 ? (
+              <AppTooltip
+                side="top"
+                content={
+                  <div className="space-y-1 text-[11px] tabular-nums">
+                    <div className="font-bold text-fg-primary">
+                      一键升爪 · {batchPreview.sorterUnitCount} 只 ({batchPreview.sorterEdgeCount} 条线) →{' '}
+                      {SORTER_SPECS[batchPreview.sorterTargetTier].shortLabel}
+                    </div>
+                    {Object.keys(batchPreview.sorterSpend).length > 0 ? (
+                      <div className="text-amber">
+                        预计补扣：{formatUnitCost(batchPreview.sorterSpend)}
+                      </div>
+                    ) : (
+                      <div className="text-teal">无需额外材料</div>
+                    )}
+                  </div>
+                }
+              >
+                <AppButton
+                  size="xs"
+                  variant="primary"
+                  onClick={() => tryBatchUpgradeSelectedSorters()}
+                  className="h-7 gap-1 px-2 text-[11px] leading-none tabular-nums"
+                >
+                  <span>[⬆ 升爪 · {batchPreview.sorterUnitCount}]</span>
+                </AppButton>
+              </AppTooltip>
+            ) : null}
+
+            {batchPreview.buildingCount > 0 ? (
+              <AppTooltip
+                side="top"
+                content={
+                  <div className="space-y-1 text-[11px] tabular-nums">
+                    <div className="font-bold text-fg-primary">
+                      一键升机 · {batchPreview.buildingCount} 座同系建筑升至最高已解锁等级
+                    </div>
+                    {Object.keys(batchPreview.buildingSpend).length > 0 ? (
+                      <div className="text-amber">
+                        预计补扣：{formatUnitCost(batchPreview.buildingSpend)}
+                      </div>
+                    ) : (
+                      <div className="text-teal">无需额外补扣</div>
+                    )}
+                    {Object.keys(batchPreview.buildingRefund).length > 0 ? (
+                      <div className="text-teal">
+                        预计退还：{formatUnitCost(batchPreview.buildingRefund)}
+                      </div>
+                    ) : null}
+                  </div>
+                }
+              >
+                <AppButton
+                  size="xs"
+                  variant="primary"
+                  onClick={() => tryBatchUpgradeSelectedBuildings()}
+                  className="h-7 gap-1 px-2 text-[11px] leading-none tabular-nums"
+                >
+                  <span>[⬆ 升机 · {batchPreview.buildingCount}]</span>
+                </AppButton>
+              </AppTooltip>
+            ) : null}
           </>
         ) : null}
 
-        <div className="mx-0.5 h-4 w-px bg-subtle" />
+        <div className="mx-0.5 h-4 w-px shrink-0 bg-subtle" />
+
+        {/* Group 3: 视口缩放与导航定位（缩放 -/100%/+ -> 自适应 -> 重置原点 -> 资源定位） */}
+        <div className="inline-flex h-7 items-center gap-0.5 rounded-[3px] border border-subtle bg-base p-[2px]">
+          <IconButton
+            size="xs"
+            variant="ghost"
+            tooltip="缩小视口"
+            tooltipSide="top"
+            shortcut="-"
+            onClick={() => void zoomOut({ duration: 150 })}
+            aria-label="缩小视口"
+            className="h-[22px] w-[22px] rounded-[2px]"
+          >
+            <Minus className="h-3.5 w-3.5" />
+          </IconButton>
+
+          <ZoomPercentButton onReset={handleResetZoom} />
+
+          <IconButton
+            size="xs"
+            variant="ghost"
+            tooltip="放大视口"
+            tooltipSide="top"
+            shortcut="+"
+            onClick={() => void zoomIn({ duration: 150 })}
+            aria-label="放大视口"
+            className="h-[22px] w-[22px] rounded-[2px]"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </IconButton>
+        </div>
 
         <IconButton
-          size="xs"
-          tooltip="放大视口"
-          tooltipSide="top"
-          shortcut="+"
-          onClick={() => void zoomIn({ duration: 150 })}
-          aria-label="放大视口"
-        >
-          <Plus className="h-3.5 w-3.5" />
-        </IconButton>
-
-        <IconButton
-          size="xs"
-          tooltip="缩小视口"
-          tooltipSide="top"
-          shortcut="-"
-          onClick={() => void zoomOut({ duration: 150 })}
-          aria-label="缩小视口"
-        >
-          <Minus className="h-3.5 w-3.5" />
-        </IconButton>
-
-        <ZoomPercentButton onReset={handleResetZoom} />
-
-        <IconButton
-          size="xs"
+          size="sm"
           tooltip="自适应居中全图"
           tooltipSide="top"
           shortcut="F"
@@ -505,57 +646,14 @@ export function CanvasToolbar() {
         </IconButton>
 
         <IconButton
-          size="xs"
-          active={isFullscreen}
-          tooltip={isFullscreen ? '退出全屏' : '进入全屏'}
-          tooltipSide="top"
-          onClick={() => void handleToggleFullscreen()}
-          aria-label={isFullscreen ? '退出全屏' : '进入全屏'}
-        >
-          {isFullscreen ? (
-            <Minimize2 className="h-3.5 w-3.5" />
-          ) : (
-            <Maximize2 className="h-3.5 w-3.5" />
-          )}
-        </IconButton>
-
-        <IconButton
-          size="xs"
+          size="sm"
           tooltip="重置坐标原点"
           tooltipSide="top"
           onClick={handleResetZoom}
           aria-label="重置坐标原点"
         >
-          <RotateCcw className="h-3 w-3" />
+          <RotateCcw className="h-3.5 w-3.5" />
         </IconButton>
-
-        <div className="mx-0.5 h-4 w-px bg-subtle" />
-
-        <IconButton
-          size="xs"
-          tooltip="撤销画布布局移动/旋转"
-          tooltipSide="top"
-          shortcut="Ctrl+Z"
-          disabled={isVisitor || !canUndo}
-          onClick={() => tryUndoGraphAction()}
-          aria-label="撤销"
-        >
-          <Undo2 className="h-3.5 w-3.5" />
-        </IconButton>
-
-        <IconButton
-          size="xs"
-          tooltip="重做画布布局移动/旋转"
-          tooltipSide="top"
-          shortcut="Ctrl+Y"
-          disabled={isVisitor || !canRedo}
-          onClick={() => tryRedoGraphAction()}
-          aria-label="重做"
-        >
-          <Redo2 className="h-3.5 w-3.5" />
-        </IconButton>
-
-        <div className="mx-0.5 h-4 w-px bg-subtle" />
 
         <AppPopover
           open={veinLocatorOpen}
@@ -569,13 +667,13 @@ export function CanvasToolbar() {
               size="xs"
               active={veinLocatorOpen}
               disabled={totalVeinCount === 0}
-              className="gap-1 tabular-nums"
+              className="h-7 gap-1 px-2 text-[11px] leading-none tabular-nums"
               title="按资源类型与序号快速定位画布上的矿脉节点"
               aria-label="筛选并定位资源矿脉"
             >
-              <Radar className="h-3.5 w-3.5 text-teal" />
+              <Radar className="h-3.5 w-3.5 shrink-0 text-teal" />
               <span>[资源定位]</span>
-              <span className="rounded-[2px] border border-subtle bg-base px-1 text-[10px] text-fg-muted">
+              <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-[2px] border border-subtle bg-base px-1 text-[10px] leading-none text-fg-muted">
                 {totalVeinCount}
               </span>
             </AppButton>
@@ -700,10 +798,11 @@ export function CanvasToolbar() {
           </div>
         </AppPopover>
 
-        <div className="mx-0.5 h-4 w-px bg-subtle" />
+        <div className="mx-0.5 h-4 w-px shrink-0 bg-subtle" />
 
+        {/* Group 4: 显示图层与全屏 */}
         <IconButton
-          size="xs"
+          size="sm"
           active={showGrid}
           tooltip={showGrid ? '隐藏 CAD 网格' : '显示 CAD 网格'}
           tooltipSide="top"
@@ -721,11 +820,11 @@ export function CanvasToolbar() {
             size="xs"
             active={flightOverlayMode !== 'off'}
             onClick={cycleFlightOverlayMode}
-            className="gap-1 tabular-nums"
+            className="h-7 gap-1 px-2 text-[11px] leading-none tabular-nums"
           >
             <Plane
               className={cn(
-                'h-3 w-3',
+                'h-3.5 w-3.5 shrink-0',
                 flightOverlayMode === 'all'
                   ? 'text-sky'
                   : flightOverlayMode === 'selected'
@@ -737,133 +836,20 @@ export function CanvasToolbar() {
           </AppButton>
         </AppTooltip>
 
-        {/* 暂时注释掉页面上封装子模块的按钮
-        <AppButton
-          size="xs"
-          variant={selectedNodeIds.length >= 2 ? 'primary' : 'default'}
-          onClick={handleOpenPack}
-          className="gap-1 tabular-nums"
+        <IconButton
+          size="sm"
+          active={isFullscreen}
+          tooltip={isFullscreen ? '退出全屏' : '进入全屏'}
+          tooltipSide="top"
+          onClick={() => void handleToggleFullscreen()}
+          aria-label={isFullscreen ? '退出全屏' : '进入全屏'}
         >
-          <Package className="h-3 w-3 text-quantum" />
-          <span>
-            {isVisitor
-              ? selectedNodeIds.length >= 2
-                ? `[提取同事蓝图 · ${selectedNodeIds.length}]`
-                : '[蓝图分享码]'
-              : selectedNodeIds.length >= 2
-                ? `[封装子模块 · ${selectedNodeIds.length}]`
-                : '[封装 / 分享码]'}
-          </span>
-        </AppButton>
-        */}
-
-        {!isVisitor &&
-        (batchPreview.beltCount > 0 ||
-          batchPreview.sorterEdgeCount > 0 ||
-          batchPreview.buildingCount > 0) ? (
-          <>
-            <div className="mx-0.5 h-4 w-px bg-subtle" />
-
-            {batchPreview.beltCount > 0 ? (
-              <AppTooltip
-                side="top"
-                content={
-                  <div className="space-y-1 text-[11px] tabular-nums">
-                    <div className="font-bold text-fg-primary">
-                      一键升带 · {batchPreview.beltCount} 条 →{' '}
-                      {BELT_SPECS[batchPreview.beltTargetTier].name}
-                    </div>
-                    {Object.keys(batchPreview.beltSpend).length > 0 ? (
-                      <div className="text-amber">
-                        预计补扣：{formatUnitCost(batchPreview.beltSpend)}
-                      </div>
-                    ) : (
-                      <div className="text-teal">无需额外材料</div>
-                    )}
-                    {Object.keys(batchPreview.beltRefund).length > 0 ? (
-                      <div className="text-teal">
-                        预计退还：{formatUnitCost(batchPreview.beltRefund)}
-                      </div>
-                    ) : null}
-                  </div>
-                }
-              >
-                <AppButton
-                  size="xs"
-                  variant="primary"
-                  onClick={() => tryBatchUpgradeSelectedBelts()}
-                  className="gap-1 tabular-nums"
-                >
-                  <span>[⬆ 升带 · {batchPreview.beltCount}]</span>
-                </AppButton>
-              </AppTooltip>
-            ) : null}
-
-            {batchPreview.sorterEdgeCount > 0 ? (
-              <AppTooltip
-                side="top"
-                content={
-                  <div className="space-y-1 text-[11px] tabular-nums">
-                    <div className="font-bold text-fg-primary">
-                      一键升爪 · {batchPreview.sorterUnitCount} 只 ({batchPreview.sorterEdgeCount} 条线) →{' '}
-                      {SORTER_SPECS[batchPreview.sorterTargetTier].shortLabel}
-                    </div>
-                    {Object.keys(batchPreview.sorterSpend).length > 0 ? (
-                      <div className="text-amber">
-                        预计补扣：{formatUnitCost(batchPreview.sorterSpend)}
-                      </div>
-                    ) : (
-                      <div className="text-teal">无需额外材料</div>
-                    )}
-                  </div>
-                }
-              >
-                <AppButton
-                  size="xs"
-                  variant="primary"
-                  onClick={() => tryBatchUpgradeSelectedSorters()}
-                  className="gap-1 tabular-nums"
-                >
-                  <span>[⬆ 升爪 · {batchPreview.sorterUnitCount}]</span>
-                </AppButton>
-              </AppTooltip>
-            ) : null}
-
-            {batchPreview.buildingCount > 0 ? (
-              <AppTooltip
-                side="top"
-                content={
-                  <div className="space-y-1 text-[11px] tabular-nums">
-                    <div className="font-bold text-fg-primary">
-                      一键升机 · {batchPreview.buildingCount} 座同系建筑升至最高已解锁等级
-                    </div>
-                    {Object.keys(batchPreview.buildingSpend).length > 0 ? (
-                      <div className="text-amber">
-                        预计补扣：{formatUnitCost(batchPreview.buildingSpend)}
-                      </div>
-                    ) : (
-                      <div className="text-teal">无需额外补扣</div>
-                    )}
-                    {Object.keys(batchPreview.buildingRefund).length > 0 ? (
-                      <div className="text-teal">
-                        预计退还：{formatUnitCost(batchPreview.buildingRefund)}
-                      </div>
-                    ) : null}
-                  </div>
-                }
-              >
-                <AppButton
-                  size="xs"
-                  variant="primary"
-                  onClick={() => tryBatchUpgradeSelectedBuildings()}
-                  className="gap-1 tabular-nums"
-                >
-                  <span>[⬆ 升机 · {batchPreview.buildingCount}]</span>
-                </AppButton>
-              </AppTooltip>
-            ) : null}
-          </>
-        ) : null}
+          {isFullscreen ? (
+            <Minimize2 className="h-3.5 w-3.5" />
+          ) : (
+            <Maximize2 className="h-3.5 w-3.5" />
+          )}
+        </IconButton>
       </div>
 
       {/* 暂时注释掉页面上封装子模块弹窗
