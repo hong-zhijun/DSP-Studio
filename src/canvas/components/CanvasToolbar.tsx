@@ -301,7 +301,7 @@ export function CanvasToolbar() {
               active={manualBeltMode}
               variant={manualBeltMode ? 'primary' : 'default'}
               onClick={() => setManualBeltMode(!manualBeltMode)}
-              className="h-7 gap-1 px-2 text-[11px] leading-none tabular-nums"
+              className="h-7 gap-1 px-2 text-[11px] leading-normal tabular-nums"
             >
               <Route className="h-3.5 w-3.5 shrink-0" />
               <span>[手动铺带]</span>
@@ -529,7 +529,7 @@ export function CanvasToolbar() {
                   size="xs"
                   variant="primary"
                   onClick={() => tryBatchUpgradeSelectedBelts()}
-                  className="h-7 gap-1 px-2 text-[11px] leading-none tabular-nums"
+                  className="h-7 gap-1 px-2 text-[11px] leading-normal tabular-nums"
                 >
                   <span>[⬆ 升带 · {batchPreview.beltCount}]</span>
                 </AppButton>
@@ -559,7 +559,7 @@ export function CanvasToolbar() {
                   size="xs"
                   variant="primary"
                   onClick={() => tryBatchUpgradeSelectedSorters()}
-                  className="h-7 gap-1 px-2 text-[11px] leading-none tabular-nums"
+                  className="h-7 gap-1 px-2 text-[11px] leading-normal tabular-nums"
                 >
                   <span>[⬆ 升爪 · {batchPreview.sorterUnitCount}]</span>
                 </AppButton>
@@ -593,7 +593,7 @@ export function CanvasToolbar() {
                   size="xs"
                   variant="primary"
                   onClick={() => tryBatchUpgradeSelectedBuildings()}
-                  className="h-7 gap-1 px-2 text-[11px] leading-none tabular-nums"
+                  className="h-7 gap-1 px-2 text-[11px] leading-normal tabular-nums"
                 >
                   <span>[⬆ 升机 · {batchPreview.buildingCount}]</span>
                 </AppButton>
@@ -668,7 +668,7 @@ export function CanvasToolbar() {
               size="xs"
               active={veinLocatorOpen}
               disabled={totalVeinCount === 0}
-              className="h-7 gap-1 px-2 text-[11px] leading-none tabular-nums"
+              className="h-7 gap-1 px-2 text-[11px] leading-normal tabular-nums"
               title="按资源类型与序号快速定位画布上的矿脉节点"
               aria-label="筛选并定位资源矿脉"
             >
@@ -821,7 +821,7 @@ export function CanvasToolbar() {
             size="xs"
             active={flightOverlayMode !== 'off'}
             onClick={cycleFlightOverlayMode}
-            className="h-7 gap-1 px-2 text-[11px] leading-none tabular-nums"
+            className="h-7 gap-1 px-2 text-[11px] leading-normal tabular-nums"
           >
             <Plane
               className={cn(
