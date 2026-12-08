@@ -302,7 +302,20 @@ export function getEffectivePortSorterRatePerMin(
   return rate;
 }
 
-export function computeSorterBuildCost(
+export function getSorterItemId(tier: SorterTier): ItemId {
+  switch (tier) {
+    case 2:
+      return 'sorter_mk2';
+    case 3:
+      return 'sorter_mk3';
+    case 4:
+      return 'sorter_mk4';
+    default:
+      return 'sorter_mk1';
+  }
+}
+
+export function computeSorterRawMaterialCost(
   tier: SorterTier,
   sorterCount: number,
 ): MaterialCost {
@@ -316,6 +329,18 @@ export function computeSorterBuildCost(
     }
   }
   return out;
+}
+
+/**
+ * Placement cost (in finished sorter items) for mounting `sorterCount` sorter endpoints.
+ */
+export function computeSorterBuildCost(
+  tier: SorterTier,
+  sorterCount: number,
+): MaterialCost {
+  const count = Math.max(0, Math.floor(sorterCount || 0));
+  if (count <= 0) return {};
+  return { [getSorterItemId(tier)]: count };
 }
 
 export function computeSorterTransitionDelta(

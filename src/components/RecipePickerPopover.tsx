@@ -1,10 +1,17 @@
 import { ArrowRight, Check, ChevronDown, Lock } from 'lucide-react';
-import { useState } from 'react';
-import { AppPopover, GameIcon } from '@/components/ui';
+import { useMemo, useState } from 'react';
+import { AppButton, AppPopover, GameIcon, SearchFilterInput } from '@/components/ui';
 import { ITEMS_BY_ID } from '@/data/items';
-import type { RecipeDef, RecipeId } from '@/data/recipes';
+import {
+  isBuildingRecipe,
+  isLogisticsCarrierRecipe,
+  type RecipeDef,
+  type RecipeId,
+} from '@/data/recipes';
 import { getRequiredTechForRecipe } from '@/data/techTree';
 import { cn } from '@/lib/cn';
+
+type RecipeCategoryTab = 'all' | 'component' | 'carrier' | 'building';
 
 export interface RecipePickerPopoverProps {
   recipes: RecipeDef[];
@@ -32,13 +39,57 @@ export function RecipePickerPopover({
   onSelect,
 }: RecipePickerPopoverProps) {
   const [internalOpen, setInternalOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [categoryTab, setCategoryTab] = useState<RecipeCategoryTab>('all');
   const isControlled = controlledOpen !== undefined;
   const open = isControlled ? controlledOpen : internalOpen;
 
   const setOpen = (next: boolean) => {
     if (!isControlled) setInternalOpen(next);
+    if (!next) {
+      setSearchQuery('');
+    }
     onOpenChange?.(next);
   };
+
+  const hasBuildingRecipes = useMemo(
+    () => recipes.some((r) => isBuildingRecipe(r)),
+    [recipes],
+  );
+  const hasCarrierRecipes = useMemo(
+    () => recipes.some((r) => isLogisticsCarrierRecipe(r)),
+    [recipes],
+  );
+  const showCategoryTabs = hasBuildingRecipes || hasCarrierRecipes;
+  const showSearch = recipes.length > 10;
+
+  const filteredRecipes = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return recipes.filter((r) => {
+      if (showCategoryTabs && categoryTab !== 'all' && !q) {
+        if (categoryTab === 'building' && !isBuildingRecipe(r)) return false;
+        if (categoryTab === 'carrier' && !isLogisticsCarrierRecipe(r)) return false;
+        if (
+          categoryTab === 'component' &&
+          (isBuildingRecipe(r) || isLogisticsCarrierRecipe(r))
+        ) {
+          return false;
+        }
+      }
+      if (!q) return true;
+      if (r.name.toLowerCase().includes(q) || r.id.toLowerCase().includes(q)) {
+        return true;
+      }
+      return r.outputs.some((o) => {
+        const item = ITEMS_BY_ID[o.itemId];
+        return (
+          item &&
+          (item.name.toLowerCase().includes(q) ||
+            item.shortCode.toLowerCase().includes(q))
+        );
+      });
+    });
+  }, [recipes, searchQuery, categoryTab, showCategoryTabs]);
 
   const activeRecipe = activeRecipeId
     ? recipes.find((r) => r.id === activeRecipeId)
@@ -98,11 +149,50 @@ export function RecipePickerPopover({
       side={variant === 'node' ? 'bottom' : 'left'}
       align={variant === 'node' ? 'start' : 'start'}
       title="RECIPE // 选择生产配方"
-      className="nodrag nopan w-[304px] max-w-[90vw] p-2"
+      className="nodrag nopan w-[328px] max-w-[92vw] p-2"
       trigger={trigger}
     >
-      <div className="max-h-[360px] space-y-1.5 overflow-y-auto pr-0.5">
-        {open ? recipes.map((recipe) => {
+      {showSearch || showCategoryTabs ? (
+        <div className="mb-2 space-y-1.5 border-b border-subtle pb-2">
+          {showSearch ? (
+            <SearchFilterInput
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onClear={() => setSearchQuery('')}
+              placeholder="搜索配方 / 建筑 / 运输机..."
+            />
+          ) : null}
+          {showCategoryTabs ? (
+            <div className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  { key: 'all', label: '全部' },
+                  { key: 'component', label: '工业零件' },
+                  ...(hasCarrierRecipes
+                    ? [{ key: 'carrier', label: '物流载具' }]
+                    : []),
+                  ...(hasBuildingRecipes
+                    ? [{ key: 'building', label: '建筑设施' }]
+                    : []),
+                ] as Array<{ key: RecipeCategoryTab; label: string }>
+              ).map((tab) => (
+                <AppButton
+                  key={tab.key}
+                  size="xs"
+                  active={categoryTab === tab.key}
+                  onClick={() => setCategoryTab(tab.key)}
+                >
+                  {tab.label}
+                </AppButton>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      <div className="max-h-[340px] space-y-1.5 overflow-y-auto pr-0.5">
+        {open ? (
+          filteredRecipes.length > 0 ? (
+            filteredRecipes.map((recipe) => {
           const locked = !unlockedRecipeIds.has(recipe.id);
           const isSelected = activeRecipeId === recipe.id;
           const reqTech = locked ? getRequiredTechForRecipe(recipe.id) : undefined;
@@ -242,7 +332,13 @@ export function RecipePickerPopover({
               ) : null}
             </button>
           );
-        }) : null}
+            })
+          ) : (
+            <div className="rounded-[3px] border border-subtle bg-base px-2.5 py-4 text-center text-[11.5px] text-fg-muted">
+              未匹配到相关配方，可清空搜索词重试
+            </div>
+          )
+        ) : null}
       </div>
     </AppPopover>
   );

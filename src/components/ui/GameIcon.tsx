@@ -1,4 +1,5 @@
 import { memo, useState } from 'react';
+import { ITEMS_BY_ID, type ItemId } from '@/data/items';
 import { cn } from '@/lib/cn';
 import type { SemanticTone } from '@/types';
 
@@ -43,10 +44,14 @@ export const GameIcon = memo(function GameIcon({
   fallbackTone = 'teal',
   className,
 }: GameIconProps) {
+  const effectiveKind =
+    kind === 'item' && ITEMS_BY_ID[id as ItemId]?.iconKind === 'building'
+      ? 'building'
+      : kind;
   const src =
-    kind === 'item'
+    effectiveKind === 'item'
       ? `/icons/items/${id}.png`
-      : kind === 'building'
+      : effectiveKind === 'building'
         ? `/icons/buildings/${id}.png`
         : `/icons/planets/${id}.png`;
   const [failedSrc, setFailedSrc] = useState<string | null>(() =>

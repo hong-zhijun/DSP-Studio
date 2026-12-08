@@ -11,8 +11,12 @@ import {
   ITEMS_LIST,
   PROLIFERATOR_SPECS,
   SOLID_ORE_IDS,
+  STARTER_BUILDINGS,
   STARTER_MATERIALS,
+  calcBuildingBagUsedSlots,
   calcInventoryUsedSlots,
+  calcMaterialBackpackUsedSlots,
+  calcPartitionedSlotHeadroom,
   calcSlotHeadroom,
   getItemStackSize,
   getProliferatorTierForItem,
@@ -46,6 +50,7 @@ import {
   buildEnqueuedResearchQueue,
   canResearchTech,
   getBackpackSlotLimit,
+  getBuildingBagSlotLimit,
   getEffectiveMiningMultiplier,
   getInfiniteTechLevel,
   getLogisticsBonusMultiplier,
@@ -436,6 +441,11 @@ function cloneStarterWarehouse(): Partial<Record<ItemId, number>> {
   const out: Partial<Record<ItemId, number>> = {};
   for (const key of BUILDING_MATERIAL_IDS) {
     out[key] = STARTER_MATERIALS[key] ?? 0;
+  }
+  for (const [rawId, qty] of Object.entries(STARTER_BUILDINGS)) {
+    if (typeof qty === 'number' && qty > 0) {
+      out[rawId as ItemId] = qty;
+    }
   }
   return out;
 }
@@ -1058,7 +1068,10 @@ export class FixedTimestepEngine {
           ? this.sanitizeSpeed(speedOverride)
           : this.sanitizeSpeed(engineState.speed ?? 1);
 
-      this.warehouse = cloneStarterWarehouse();
+      this.warehouse = {};
+      for (const key of BUILDING_MATERIAL_IDS) {
+        this.warehouse[key] = STARTER_MATERIALS[key] ?? 0;
+      }
       if (engineState.materials) {
         for (const key of BUILDING_MATERIAL_IDS) {
           const val = engineState.materials[key];
@@ -1973,11 +1986,24 @@ export class FixedTimestepEngine {
   }
 
   getBackpackUsedSlots(): number {
-    return calcInventoryUsedSlots(this.warehouse);
+    return calcMaterialBackpackUsedSlots(this.warehouse);
+  }
+
+  getBuildingBagSlotLimit(): number {
+    return getBuildingBagSlotLimit(this.unlockedTechIds);
+  }
+
+  getBuildingBagUsedSlots(): number {
+    return calcBuildingBagUsedSlots(this.warehouse);
   }
 
   getBackpackHeadroom(itemId: ItemId): number {
-    return calcSlotHeadroom(this.warehouse, itemId, this.getBackpackSlotLimit());
+    return calcPartitionedSlotHeadroom(
+      this.warehouse,
+      itemId,
+      this.getBackpackSlotLimit(),
+      this.getBuildingBagSlotLimit(),
+    );
   }
 
   private getAutoSyncBackpackHeadroom(itemId: ItemId): number {
@@ -2243,8 +2269,9 @@ export class FixedTimestepEngine {
     if (!plan.ok || plan.steps.length === 0) return false;
 
     const slotLimit = this.getBackpackSlotLimit();
+    const buildingSlotLimit = this.getBuildingBagSlotLimit();
 
-    // Verify resulting net output (including remaining net outputs of pending craftQueue) fits in Backpack slots
+    // Verify resulting net output (including remaining net outputs of pending craftQueue) fits in partitioned Backpack / Building Bag slots
     const simulated: Partial<Record<ItemId, number>> = { ...this.warehouse };
     for (const [rawId, need] of Object.entries(plan.leafInputs)) {
       if (typeof need !== 'number' || need <= 0) continue;
@@ -2268,13 +2295,21 @@ export class FixedTimestepEngine {
     for (const [rawId, netAmt] of Object.entries(plan.netOutputs)) {
       if (typeof netAmt !== 'number' || netAmt <= 0) continue;
       const itemId = rawId as ItemId;
-      const headroom = calcSlotHeadroom(simulated, itemId, slotLimit);
+      const headroom = calcPartitionedSlotHeadroom(
+        simulated,
+        itemId,
+        slotLimit,
+        buildingSlotLimit,
+      );
       if (headroom + 0.00001 < netAmt) {
         return false;
       }
       simulated[itemId] = (simulated[itemId] ?? 0) + netAmt;
     }
-    if (calcInventoryUsedSlots(simulated) > slotLimit) {
+    if (
+      calcMaterialBackpackUsedSlots(simulated) > slotLimit ||
+      calcBuildingBagUsedSlots(simulated) > buildingSlotLimit
+    ) {
       return false;
     }
 
@@ -7625,6 +7660,7 @@ export class FixedTimestepEngine {
 
     const backpackTotals = this.getBackpackTotals();
     const backpackUsedSlots = this.getBackpackUsedSlots();
+    const buildingBagUsedSlots = this.getBuildingBagUsedSlots();
     const craftQueueCopy = this.craftQueue.map((j) => ({
       ...j,
       progressSec: Number(j.progressSec.toFixed(2)),
@@ -7765,6 +7801,8 @@ export class FixedTimestepEngine {
         backpackQuotas: { ...this.backpackQuotas },
         backpackUsedSlots,
         backpackSlotLimit: this.getBackpackSlotLimit(),
+        buildingBagUsedSlots,
+        buildingBagSlotLimit: this.getBuildingBagSlotLimit(),
         maxBeltStack: getMaxBeltStack(this.unlockedTechIds),
         craftQueue: craftQueueCopy,
         unlockedTechIds: [...this.unlockedTechIds],

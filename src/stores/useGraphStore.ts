@@ -29,6 +29,7 @@ import {
 } from '@/data/belts';
 import {
   BUILDINGS_BY_ID,
+  getBuildingPlacementCost,
   type BuildingId,
   type MaterialCost,
 } from '@/data/buildings';
@@ -154,8 +155,8 @@ export function computeNodeTotalBuildCost(data: FactoryNodeData): MaterialCost {
   }
   const def = BUILDINGS_BY_ID[data.buildingId];
   if (!def) return {};
-  return scaleMaterialCost(
-    def.buildCost,
+  return getBuildingPlacementCost(
+    data.buildingId,
     Math.max(1, data.stackCount || 1),
   );
 }

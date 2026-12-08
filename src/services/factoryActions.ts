@@ -30,17 +30,20 @@ import {
 import {
   BUILDINGS_BY_ID,
   computeBuildingTransitionDelta,
+  getBuildingPlacementCost,
   getBuildingUpgradeChain,
   type BuildingId,
   type MaterialCost,
 } from '@/data/buildings';
 import {
   BACKPACK_SLOT_LIMIT,
+  BUILDING_BAG_SLOT_LIMIT,
   ITEMS_BY_ID,
   SOLID_ORE_IDS,
   STORAGE_SLOTS_PER_STACK,
-  calcSlotHeadroom,
+  calcPartitionedSlotHeadroom,
   getStorageSlotsPerStack,
+  isBuildingItem,
   isResearchMatrix,
   type ItemId,
 } from '@/data/items';
@@ -110,7 +113,6 @@ import {
   mergeMaterialCosts,
   negateMaterialCost,
   registerBeforeLogoutHandler,
-  scaleMaterialCost,
   useAuthStore,
   useGraphStore,
   usePreferencesStore,
@@ -276,16 +278,16 @@ export function tryPlaceUndergroundTunnelPair(
   const preferredTier = usePreferencesStore.getState().activeBeltTier;
   const beltTier = Math.min(preferredTier, maxTier) as BeltTier;
 
-  const def = BUILDINGS_BY_ID.underground_tunnel;
+  const housingCost = getBuildingPlacementCost('underground_tunnel', 1);
   const spanPx = Math.hypot(exitPos.x - entryPos.x, exitPos.y - entryPos.y);
   const defaultSpanSegments = computeBeltSegmentsFromLength(spanPx);
   const beltCost = computeBeltBuildCost(beltTier, defaultSpanSegments);
-  const totalCost = mergeMaterialCosts(def.buildCost, beltCost);
+  const totalCost = mergeMaterialCosts(housingCost, beltCost);
 
   const afford = canAffordMaterialCost(runtimeGlobal.warehouse, totalCost, 1);
   if (!afford.ok) {
-    toast.warning('背包材料不足，无法部署地下隧道', {
-      description: `缺少：${formatMaterialSummary(afford.missing)}`,
+    toast.warning('建筑栏成品不足，无法部署地下隧道', {
+      description: `缺少：${formatMaterialSummary(afford.missing)}（可在制造台生产或手动合成）`,
     });
     return false;
   }
@@ -371,15 +373,16 @@ export function tryPlaceBuilding(
     targetPos = free;
   }
 
-  const afford = canAffordMaterialCost(runtimeGlobal.warehouse, def.buildCost, 1);
+  const placementCost = getBuildingPlacementCost(buildingId, 1);
+  const afford = canAffordMaterialCost(runtimeGlobal.warehouse, placementCost, 1);
   if (!afford.ok) {
-    toast.warning('背包建材不足', {
-      description: `缺少：${formatMaterialSummary(afford.missing)}（可右键画布储物仓取出到背包，或在背包中手搓）`,
+    toast.warning('建筑成品库存不足', {
+      description: `缺少：${formatMaterialSummary(afford.missing)}（可在左侧建筑栏快捷手搓，或在制造台量产后用小飞机自动补货）`,
     });
     return false;
   }
 
-  applyMaterialDelta(negateMaterialCost(def.buildCost, 1));
+  applyMaterialDelta(negateMaterialCost(placementCost, 1));
   const node = useGraphStore.getState().addBuildingNode(buildingId, targetPos);
   toast.success('已部署设施', {
     description: `[${def.code}] ${node.data.label}`,
@@ -930,7 +933,7 @@ export function tryCommitUndergroundBeltLeg(params: {
 
   const ugSegments = computeBeltSegmentsFromLength(leg.spanPx);
   const ugBeltCost = computeBeltBuildCost(beltTier, ugSegments);
-  const housingCost = BUILDINGS_BY_ID.underground_tunnel.buildCost;
+  const housingCost = getBuildingPlacementCost('underground_tunnel', 1);
 
   const totalCost = mergeMaterialCosts(
     prefixBeltCost,
@@ -1516,10 +1519,10 @@ export function tryConvertEdgeToTunnel(edgeId: string): boolean {
   }
 
   const runtimeGlobal = useRuntimeStore.getState().global;
-  const housingCost = BUILDINGS_BY_ID.underground_tunnel.buildCost;
+  const housingCost = getBuildingPlacementCost('underground_tunnel', 1);
   const afford = canAffordMaterialCost(runtimeGlobal.warehouse, housingCost, 1);
   if (!afford.ok) {
-    toast.warning('背包材料不足，无法建造隧道出入口', {
+    toast.warning('建筑栏成品不足，无法建造隧道出入口', {
       description: `缺少：${formatMaterialSummary(afford.missing)}`,
     });
     return false;
@@ -1969,22 +1972,24 @@ export function tryChangeNodeStackCount(
     }
   }
 
-  const def = BUILDINGS_BY_ID[node.data.buildingId];
   if (diff > 0) {
+    const stackCost = getBuildingPlacementCost(node.data.buildingId, diff);
     const afford = canAffordMaterialCost(
       runtimeGlobal.warehouse,
-      def.buildCost,
-      diff,
+      stackCost,
+      1,
     );
     if (!afford.ok) {
-      toast.warning('建材不足，无法增加阵列/堆叠层数', {
+      toast.warning('建筑成品不足，无法增加阵列/堆叠层数', {
         description: `缺少：${formatMaterialSummary(afford.missing)}`,
       });
       return false;
     }
-    applyMaterialDelta(negateMaterialCost(def.buildCost, diff));
+    applyMaterialDelta(negateMaterialCost(stackCost, 1));
   } else {
-    applyMaterialDelta(scaleMaterialCost(def.buildCost, Math.abs(diff)));
+    applyMaterialDelta(
+      getBuildingPlacementCost(node.data.buildingId, Math.abs(diff)),
+    );
   }
 
   graphState.updateNodeData(nodeId, { stackCount: clamped });
@@ -2283,9 +2288,11 @@ export function handMineResource(itemId: ItemId, amount = 5): boolean {
   }
   const runtimeGlobal = useRuntimeStore.getState().global;
   const slotLimit = runtimeGlobal.backpackSlotLimit || BACKPACK_SLOT_LIMIT;
+  const buildingSlotLimit =
+    runtimeGlobal.buildingBagSlotLimit || BUILDING_BAG_SLOT_LIMIT;
   const warehouse = runtimeGlobal.warehouse;
   const headroom = Math.floor(
-    calcSlotHeadroom(warehouse, itemId, slotLimit),
+    calcPartitionedSlotHeadroom(warehouse, itemId, slotLimit, buildingSlotLimit),
   );
   const gain = Math.min(amount, headroom);
   if (gain <= 0) {
@@ -2348,6 +2355,8 @@ export function enqueueManualCraft(recipeId: RecipeId, count = 1): boolean {
   }
 
   const craftSlotLimit = runtimeGlobal.backpackSlotLimit || BACKPACK_SLOT_LIMIT;
+  const craftBuildingSlotLimit =
+    runtimeGlobal.buildingBagSlotLimit || BUILDING_BAG_SLOT_LIMIT;
   for (const queued of runtimeGlobal.craftQueue) {
     const qRecipe = RECIPES_BY_ID[queued.recipeId];
     if (!qRecipe) continue;
@@ -2364,10 +2373,16 @@ export function enqueueManualCraft(recipeId: RecipeId, count = 1): boolean {
   for (const [rawId, netAmt] of Object.entries(plan.netOutputs)) {
     if (typeof netAmt !== 'number' || netAmt <= 0) continue;
     const itemId = rawId as ItemId;
-    const headroom = calcSlotHeadroom(simulated, itemId, craftSlotLimit);
+    const headroom = calcPartitionedSlotHeadroom(
+      simulated,
+      itemId,
+      craftSlotLimit,
+      craftBuildingSlotLimit,
+    );
     if (headroom < netAmt) {
-      toast.warning('背包格位空间不足，无法容纳合成产物', {
-        description: `请先清理背包格位或存入储物仓后再手搓。`,
+      const bagLabel = isBuildingItem(itemId) ? '建筑栏' : '物料背包';
+      toast.warning(`${bagLabel}格位空间不足，无法容纳合成产物`, {
+        description: `请先清理${bagLabel}格位或存入储物仓后再手搓。`,
       });
       return false;
     }
@@ -2414,8 +2429,15 @@ export function transferFromStorageToBackpack(
   if (amount <= 0) return false;
   const runtime = useRuntimeStore.getState();
   const slotLimit = runtime.global.backpackSlotLimit || BACKPACK_SLOT_LIMIT;
+  const buildingSlotLimit =
+    runtime.global.buildingBagSlotLimit || BUILDING_BAG_SLOT_LIMIT;
   const headroom = Math.floor(
-    calcSlotHeadroom(runtime.global.warehouse, itemId, slotLimit),
+    calcPartitionedSlotHeadroom(
+      runtime.global.warehouse,
+      itemId,
+      slotLimit,
+      buildingSlotLimit,
+    ),
   );
   if (headroom <= 0) {
     toast.warning('背包格位已满，无法继续取出', {
@@ -2481,8 +2503,15 @@ export function extractEdgeCargoToBackpack(edgeId: string): boolean {
 
   const whole = Math.floor(rawAmt);
   const slotLimit = runtime.global.backpackSlotLimit || BACKPACK_SLOT_LIMIT;
+  const buildingSlotLimit =
+    runtime.global.buildingBagSlotLimit || BUILDING_BAG_SLOT_LIMIT;
   const headroom = Math.floor(
-    calcSlotHeadroom(runtime.global.warehouse, itemId, slotLimit),
+    calcPartitionedSlotHeadroom(
+      runtime.global.warehouse,
+      itemId,
+      slotLimit,
+      buildingSlotLimit,
+    ),
   );
   if (whole > 0 && headroom <= 0) {
     toast.warning('背包格位已满，无法取出传送带物料', {
@@ -4684,6 +4713,8 @@ export function adjustLogisticsWarpers(
 
   const warehouse = runtime.global.warehouse;
   const slotLimit = runtime.global.backpackSlotLimit || BACKPACK_SLOT_LIMIT;
+  const buildingSlotLimit =
+    runtime.global.buildingBagSlotLimit || BUILDING_BAG_SLOT_LIMIT;
 
   if (requestedDelta > 0) {
     const space = Math.max(0, MAX_STATION_WARPERS_UI - current);
@@ -4715,7 +4746,12 @@ export function adjustLogisticsWarpers(
     return false;
   }
   const headroom = Math.floor(
-    calcSlotHeadroom(warehouse, 'space_warper', slotLimit),
+    calcPartitionedSlotHeadroom(
+      warehouse,
+      'space_warper',
+      slotLimit,
+      buildingSlotLimit,
+    ),
   );
   if (headroom <= 0) {
     toast.warning('背包格位已满，无法取回空间翘曲器');
@@ -4775,6 +4811,8 @@ export function trySetStorageBotCount(
 
   const warehouse = runtime.global.warehouse;
   const slotLimit = runtime.global.backpackSlotLimit || BACKPACK_SLOT_LIMIT;
+  const buildingSlotLimit =
+    runtime.global.buildingBagSlotLimit || BUILDING_BAG_SLOT_LIMIT;
 
   if (requestedDelta > 0) {
     const space = Math.max(0, MAX_STORAGE_BOTS_UI - current);
@@ -4808,7 +4846,12 @@ export function trySetStorageBotCount(
     return false;
   }
   const headroom = Math.floor(
-    calcSlotHeadroom(warehouse, 'logistics_bot', slotLimit),
+    calcPartitionedSlotHeadroom(
+      warehouse,
+      'logistics_bot',
+      slotLimit,
+      buildingSlotLimit,
+    ),
   );
   if (headroom <= 0) {
     toast.warning('背包格位已满，无法取回配送运输机');

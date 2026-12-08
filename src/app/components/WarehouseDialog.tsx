@@ -1,6 +1,7 @@
 import {
   Backpack,
   Box,
+  Building2,
   Check,
   Eye,
   Hammer,
@@ -25,7 +26,9 @@ import {
   ITEMS_LIST,
   STARTER_MATERIALS,
   calcItemSlots,
+  isBuildingItem,
   isConstructionMaterial,
+  isLogisticsCarrierItem,
   type BuildingMaterialId,
   type ItemDef,
   type ItemId,
@@ -52,10 +55,25 @@ const BACKPACK_QUOTA_PRESETS: ReadonlyArray<{
 }> = [
   { label: '不限 (默认)', value: null },
   { label: '禁补 (0)', value: 0 },
+  { label: '20', value: 20 },
+  { label: '50', value: 50 },
   { label: '100', value: 100 },
   { label: '200', value: 200 },
   { label: '400', value: 400 },
   { label: '800', value: 800 },
+];
+
+const BUILDING_QUOTA_PRESETS: ReadonlyArray<{
+  label: string;
+  value: number | null;
+}> = [
+  { label: '不限 (默认)', value: null },
+  { label: '禁补 (0)', value: 0 },
+  { label: '10', value: 10 },
+  { label: '30', value: 30 },
+  { label: '50', value: 50 },
+  { label: '100', value: 100 },
+  { label: '300', value: 300 },
 ];
 
 export interface WarehouseDialogProps {
@@ -67,6 +85,7 @@ export interface WarehouseDialogProps {
 type FilterKey =
   | 'in_backpack'
   | 'all'
+  | 'building'
   | 'building_material'
   | 'craftable'
   | 'raw'
@@ -76,7 +95,8 @@ type FilterKey =
 
 const FILTER_OPTIONS: Array<{ key: FilterKey; label: string }> = [
   { key: 'all', label: '全部物料' },
-  { key: 'in_backpack', label: '背包现有' },
+  { key: 'in_backpack', label: '现有库存' },
+  { key: 'building', label: '建筑与载具' },
   { key: 'building_material', label: '工程建材' },
   { key: 'craftable', label: '可手搓' },
   { key: 'raw', label: '矿产流体' },
@@ -101,6 +121,12 @@ function matchesFilter(
       return backpackQty > 0;
     case 'all':
       return true;
+    case 'building':
+      return (
+        item.category === 'building' ||
+        isLogisticsCarrierItem(item.id) ||
+        item.id === 'accumulator'
+      );
     case 'building_material':
       return isConstructionMaterial(item.id);
     case 'craftable':
@@ -130,6 +156,12 @@ export function WarehouseDialog({
   const backpackQuotas = useRuntimeStore((s) => s.global.backpackQuotas);
   const backpackUsedSlots = useRuntimeStore((s) => s.global.backpackUsedSlots);
   const backpackSlotLimit = useRuntimeStore((s) => s.global.backpackSlotLimit);
+  const buildingBagUsedSlots = useRuntimeStore(
+    (s) => s.global.buildingBagUsedSlots,
+  );
+  const buildingBagSlotLimit = useRuntimeStore(
+    (s) => s.global.buildingBagSlotLimit,
+  );
   const craftQueue = useRuntimeStore((s) => s.global.craftQueue);
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
   const nodesById = useRuntimeStore((s) => s.nodesById);
@@ -205,6 +237,12 @@ export function WarehouseDialog({
     100,
     Math.round((backpackUsedSlots / Math.max(1, backpackSlotLimit)) * 100),
   );
+  const buildingBagPct = Math.min(
+    100,
+    Math.round(
+      (buildingBagUsedSlots / Math.max(1, buildingBagSlotLimit)) * 100,
+    ),
+  );
 
   const handleConfirmDiscardAll = (item: ItemDef, qty: number) => {
     if (isVisitor || qty <= 0) return;
@@ -240,10 +278,10 @@ export function WarehouseDialog({
         size="xl"
         footer={
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-[12px] text-fg-secondary tabular-nums">
+            <div className="flex flex-wrap items-center gap-2 text-[12px] text-fg-secondary tabular-nums">
               <Backpack className="h-3.5 w-3.5 text-teal" />
               <span>
-                占格{' '}
+                物料{' '}
                 <strong
                   className={
                     backpackUsedSlots >= backpackSlotLimit
@@ -252,8 +290,18 @@ export function WarehouseDialog({
                   }
                 >
                   {backpackUsedSlots}/{backpackSlotLimit}
-                </strong>{' '}
-                · 现有{' '}
+                </strong>
+                {' · '}建筑{' '}
+                <strong
+                  className={
+                    buildingBagUsedSlots >= buildingBagSlotLimit
+                      ? 'text-danger'
+                      : 'text-sky'
+                  }
+                >
+                  {buildingBagUsedSlots}/{buildingBagSlotLimit}
+                </strong>
+                {' · '}现有{' '}
                 <strong className="text-fg-primary">{ownedKindCount}</strong> 种
               </span>
             </div>
@@ -277,17 +325,17 @@ export function WarehouseDialog({
       >
         <div className="space-y-3">
           {/* Compact Capacity Strip */}
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <div className="space-y-1.5 rounded-[4px] border border-subtle bg-header px-2.5 py-2">
               <div className="flex items-center justify-between text-[11.5px] tabular-nums">
                 <span className="inline-flex items-center gap-1.5 font-bold text-fg-primary">
                   <Backpack className="h-3.5 w-3.5 text-teal" />
-                  <span>背包容量</span>
+                  <span>物料背包</span>
                   <HelpHint
-                    title="背包格位与扩容"
+                    title="物料背包格位与扩容"
                     side="bottom"
                     align="start"
-                    content={`同物品合并展示，按每格堆叠上限累计占用总格位。${backpackSlotLimit < 64 ? '研究行星物流 / 位面超工业 / 自演化科技可依次扩容至 32 / 48 / 64 格。' : '已达到科技最高上限 64 格。'}`}
+                    content={`存放矿产、零件、载具与科研矩阵，按每格堆叠上限累计占格。${backpackSlotLimit < 64 ? '研究行星物流 / 位面超工业 / 自演化科技可依次扩容至 32 / 48 / 64 格。' : '已达到科技最高上限 64 格。'}`}
                   />
                 </span>
                 <span
@@ -300,7 +348,7 @@ export function WarehouseDialog({
                         : 'text-teal',
                   )}
                 >
-                  {backpackUsedSlots} / {backpackSlotLimit} 格 ({backpackPct}%)
+                  {backpackUsedSlots}/{backpackSlotLimit} ({backpackPct}%)
                 </span>
               </div>
               <div className="h-1.5 w-full overflow-hidden rounded-[2px] border border-subtle bg-base">
@@ -318,6 +366,46 @@ export function WarehouseDialog({
               </div>
             </div>
 
+            <div className="space-y-1.5 rounded-[4px] border border-subtle bg-header px-2.5 py-2">
+              <div className="flex items-center justify-between text-[11.5px] tabular-nums">
+                <span className="inline-flex items-center gap-1.5 font-bold text-fg-primary">
+                  <Building2 className="h-3.5 w-3.5 text-sky" />
+                  <span>独立建筑栏</span>
+                  <HelpHint
+                    title="建筑成品独立栏位"
+                    side="bottom"
+                    align="start"
+                    content={`专门存放制造台生产或手搓的建筑、传送带与分拣器成品，不占用物料背包格位；同样支持储物仓配送小飞机按右键配额自动补货与回收。${buildingBagSlotLimit < 76 ? '研究物流与终局科技可扩容至 40 / 56 / 76 格。' : '已达到科技最高上限 76 格。'}`}
+                  />
+                </span>
+                <span
+                  className={cn(
+                    'font-bold',
+                    buildingBagUsedSlots >= buildingBagSlotLimit
+                      ? 'text-danger'
+                      : buildingBagUsedSlots >= buildingBagSlotLimit - 2
+                        ? 'text-amber'
+                        : 'text-sky',
+                  )}
+                >
+                  {buildingBagUsedSlots}/{buildingBagSlotLimit} ({buildingBagPct}%)
+                </span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-[2px] border border-subtle bg-base">
+                <div
+                  className={cn(
+                    'h-full transition-all duration-150',
+                    buildingBagUsedSlots >= buildingBagSlotLimit
+                      ? 'bg-danger'
+                      : buildingBagUsedSlots >= buildingBagSlotLimit - 2
+                        ? 'bg-amber'
+                        : 'bg-sky',
+                  )}
+                  style={{ width: `${buildingBagPct}%` }}
+                />
+              </div>
+            </div>
+
             <div className="flex items-center justify-between gap-2 rounded-[4px] border border-subtle bg-header px-2.5 py-2">
               <div className="inline-flex items-center gap-1.5 text-[11.5px] font-bold text-fg-primary">
                 <Box className="h-3.5 w-3.5 text-sky" />
@@ -326,7 +414,7 @@ export function WarehouseDialog({
                   title="仓储配送与存取"
                   side="bottom"
                   align="start"
-                  content="在画布储物仓装填「配送运输机」并开启配送后，会按右键设置的配额自动向背包补给；也可右键画布中的储物仓手动存取。"
+                  content="在画布储物仓装填「配送运输机」并开启配送后，会按右键设置的配额自动向物料背包和建筑栏补给（含超额回收）；也可右键画布储物仓手动存取。"
                 />
               </div>
               <div className="shrink-0 text-right text-[13.5px] font-extrabold text-sky tabular-nums">
@@ -499,7 +587,10 @@ export function WarehouseDialog({
                     label: '仓储配送配额',
                     icon: <SlidersHorizontal className="h-3.5 w-3.5 text-sky" />,
                     shortcut: quotaLabel,
-                    items: BACKPACK_QUOTA_PRESETS.map((preset) => ({
+                    items: (isBuildingItem(item.id)
+                      ? BUILDING_QUOTA_PRESETS
+                      : BACKPACK_QUOTA_PRESETS
+                    ).map((preset) => ({
                       id: `${item.id}-quota-${String(preset.value)}`,
                       label: preset.label,
                       icon:

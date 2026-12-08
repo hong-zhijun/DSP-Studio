@@ -2,8 +2,11 @@ import { create } from 'zustand';
 import { canvasRenderBridge } from '@/canvas/CanvasLodContext';
 import {
   BACKPACK_SLOT_LIMIT,
+  BUILDING_BAG_SLOT_LIMIT,
+  STARTER_BUILDINGS,
   STARTER_MATERIALS,
-  calcInventoryUsedSlots,
+  calcBuildingBagUsedSlots,
+  calcMaterialBackpackUsedSlots,
   isBuildingMaterial,
   type ItemId,
 } from '@/data/items';
@@ -173,10 +176,12 @@ function createInitialGlobal(): GlobalTelemetryMetrics {
     itemRates: {},
     boardItemRates: {},
     materials: { ...STARTER_MATERIALS },
-    warehouse: { ...STARTER_MATERIALS },
+    warehouse: { ...STARTER_MATERIALS, ...STARTER_BUILDINGS },
     backpackQuotas: {},
-    backpackUsedSlots: calcInventoryUsedSlots(STARTER_MATERIALS),
+    backpackUsedSlots: calcMaterialBackpackUsedSlots(STARTER_MATERIALS),
     backpackSlotLimit: BACKPACK_SLOT_LIMIT,
+    buildingBagUsedSlots: calcBuildingBagUsedSlots(STARTER_BUILDINGS),
+    buildingBagSlotLimit: BUILDING_BAG_SLOT_LIMIT,
     maxBeltStack: 1,
     craftQueue: [],
     unlockedTechIds: [...INITIAL_UNLOCKED_TECHS],
@@ -485,7 +490,8 @@ export const useRuntimeStore = create<RuntimeState>((set) => ({
           ...state.global,
           materials: nextMaterials,
           warehouse: nextWarehouse,
-          backpackUsedSlots: calcInventoryUsedSlots(nextWarehouse),
+          backpackUsedSlots: calcMaterialBackpackUsedSlots(nextWarehouse),
+          buildingBagUsedSlots: calcBuildingBagUsedSlots(nextWarehouse),
         },
       };
     }),
@@ -509,7 +515,8 @@ export const useRuntimeStore = create<RuntimeState>((set) => ({
           ...state.global,
           materials: nextMaterials,
           warehouse: nextWarehouse,
-          backpackUsedSlots: calcInventoryUsedSlots(nextWarehouse),
+          backpackUsedSlots: calcMaterialBackpackUsedSlots(nextWarehouse),
+          buildingBagUsedSlots: calcBuildingBagUsedSlots(nextWarehouse),
         },
       };
     }),

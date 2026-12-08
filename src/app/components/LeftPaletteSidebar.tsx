@@ -1,8 +1,12 @@
 import {
   Backpack,
+  Check,
   ChevronDown,
   ChevronRight,
+  Eye,
+  Hammer,
   Lock,
+  SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
 import {
@@ -17,17 +21,20 @@ import {
 import { useCanvasInteractionStore } from '@/canvas';
 import {
   AppButton,
+  AppContextMenu,
   AppTooltip,
   DragCursorGhost,
   GameIcon,
   SearchFilterInput,
   StateTag,
   toast,
+  type AppMenuEntry,
 } from '@/components/ui';
 import {
   BUILDINGS_BY_ID,
   BUILDINGS_LIST,
   PALETTE_GROUP_LABELS,
+  getBuildingItemId,
   type BuildingDef,
   type BuildingId,
 } from '@/data/buildings';
@@ -37,12 +44,23 @@ import {
   STARTER_MATERIALS,
   type ItemId,
 } from '@/data/items';
-import { getRecipesForBuilding } from '@/data/recipes';
+import {
+  RECIPES_BY_ID,
+  getBuildingRecipeId,
+  getRecipesForBuilding,
+  planRecursiveHandCraft,
+  type RecipeId,
+} from '@/data/recipes';
 import {
   getRequiredTechForBuilding,
   getUnlockedBuildings,
+  getUnlockedRecipes,
 } from '@/data/techTree';
 import { cn } from '@/lib/cn';
+import {
+  enqueueManualCraft,
+  setBackpackItemQuota,
+} from '@/services/factoryActions';
 import { useAuthStore, useGraphStore, useRuntimeStore } from '@/stores';
 import type { BlueprintModuleSpec } from '@/types';
 import { BuildingDetailDialog } from './BuildingDetailDialog';
@@ -378,12 +396,26 @@ function computeMaxBuildable(
   return Number.isFinite(minCount) ? Math.max(0, minCount) : 0;
 }
 
+const PALETTE_QUOTA_PRESETS: ReadonlyArray<{
+  label: string;
+  value: number | null;
+}> = [
+  { label: '不限 (默认)', value: null },
+  { label: '禁补 (0)', value: 0 },
+  { label: '10', value: 10 },
+  { label: '30', value: 30 },
+  { label: '50', value: 50 },
+  { label: '100', value: 100 },
+];
+
 interface PaletteUnitItemProps {
   building: BuildingDef;
   unlocked: boolean;
   requiredTechName?: string;
   readOnly: boolean;
   warehouse: Partial<Record<ItemId, number>>;
+  backpackQuotas: Partial<Record<ItemId, number>>;
+  unlockedRecipes: Set<RecipeId>;
   onInspect: (buildingId: BuildingId) => void;
 }
 
@@ -393,6 +425,8 @@ function PaletteUnitItem({
   requiredTechName,
   readOnly,
   warehouse,
+  backpackQuotas,
+  unlockedRecipes,
   onInspect,
 }: PaletteUnitItemProps) {
   const suppressClickRef = useRef(false);
@@ -447,10 +481,106 @@ function PaletteUnitItem({
     });
   };
 
-  const costEntries = Object.entries(building.buildCost).filter(
-    ([, amt]) => typeof amt === 'number' && amt > 0,
-  ) as Array<[ItemId, number]>;
-  const buildableCount = computeMaxBuildable(building.buildCost, warehouse);
+  const buildingItemId = getBuildingItemId(building.id);
+  const ownedCount = buildingItemId
+    ? Math.floor(warehouse[buildingItemId] ?? 0)
+    : 0;
+  const craftRecipeId = getBuildingRecipeId(building.id);
+  const craftRecipe = craftRecipeId ? RECIPES_BY_ID[craftRecipeId] : undefined;
+  const recipeInputs: Array<[ItemId, number]> = craftRecipe
+    ? craftRecipe.inputs.map((slot) => [slot.itemId, slot.amount])
+    : (Object.entries(building.buildCost).filter(
+        ([, amt]) => typeof amt === 'number' && amt > 0,
+      ) as Array<[ItemId, number]>);
+
+  const quotaValue =
+    buildingItemId && typeof backpackQuotas[buildingItemId] === 'number'
+      ? backpackQuotas[buildingItemId]!
+      : null;
+  const canCraft = Boolean(
+    !readOnly &&
+      unlocked &&
+      craftRecipe &&
+      craftRecipe.handCraftable &&
+      unlockedRecipes.has(craftRecipe.id),
+  );
+  const plan1 =
+    canCraft && craftRecipe
+      ? planRecursiveHandCraft(craftRecipe.id, 1, warehouse, unlockedRecipes)
+      : null;
+  const plan5 =
+    canCraft && craftRecipe
+      ? planRecursiveHandCraft(craftRecipe.id, 5, warehouse, unlockedRecipes)
+      : null;
+
+  const contextMenuItems: AppMenuEntry[] = [
+    {
+      type: 'label',
+      id: `pal-lbl-${building.id}`,
+      label: `[${building.code}] ${building.name} · 库存 ${ownedCount}`,
+    },
+    {
+      id: `pal-detail-${building.id}`,
+      label: '查看设施详情',
+      icon: <Eye className="h-3.5 w-3.5 text-sky" />,
+      shortcut: '左键',
+      onSelect: () => onInspect(building.id),
+    },
+  ];
+
+  if (canCraft && craftRecipe) {
+    contextMenuItems.push({ type: 'separator', id: `pal-sep-craft-${building.id}` });
+    contextMenuItems.push({
+      id: `pal-craft-1-${building.id}`,
+      label: '手搓制造 ×1',
+      icon: <Hammer className="h-3.5 w-3.5 text-teal" />,
+      shortcut: plan1?.ok
+        ? plan1.expandedSubRecipes
+          ? '含前置'
+          : '直接可造'
+        : '缺料',
+      disabled: !plan1?.ok,
+      onSelect: () => enqueueManualCraft(craftRecipe.id, 1),
+    });
+    contextMenuItems.push({
+      id: `pal-craft-5-${building.id}`,
+      label: '手搓制造 ×5',
+      icon: <Hammer className="h-3.5 w-3.5 text-teal" />,
+      shortcut: plan5?.ok
+        ? plan5.expandedSubRecipes
+          ? '含前置'
+          : '直接可造'
+        : '缺料',
+      disabled: !plan5?.ok,
+      onSelect: () => enqueueManualCraft(craftRecipe.id, 5),
+    });
+  }
+
+  if (!readOnly && buildingItemId) {
+    const quotaLabel =
+      quotaValue === 0
+        ? '禁补'
+        : quotaValue !== null
+          ? `限 ${quotaValue}`
+          : '不限';
+    contextMenuItems.push({ type: 'separator', id: `pal-sep-q-${building.id}` });
+    contextMenuItems.push({
+      type: 'sub',
+      id: `pal-quota-${building.id}`,
+      label: '小飞机补货配额',
+      icon: <SlidersHorizontal className="h-3.5 w-3.5 text-sky" />,
+      shortcut: quotaLabel,
+      items: PALETTE_QUOTA_PRESETS.map((preset) => ({
+        id: `pal-q-${building.id}-${String(preset.value)}`,
+        label: preset.label,
+        icon:
+          quotaValue === preset.value ? (
+            <Check className="h-3 w-3 text-teal" />
+          ) : undefined,
+        onSelect: () => setBackpackItemQuota(buildingItemId, preset.value),
+      })),
+    });
+  }
 
   const tooltipContent = (
     <div className="min-w-[245px] max-w-[295px] space-y-2 py-0.5">
@@ -463,10 +593,10 @@ function PaletteUnitItem({
             <span
               className={cn(
                 'text-[12px] font-bold tabular-nums',
-                buildableCount > 0 ? 'text-teal' : 'text-amber',
+                ownedCount > 0 ? 'text-teal' : 'text-amber',
               )}
             >
-              可造 {buildableCount}
+              成品 {ownedCount}
             </span>
           ) : null}
         </div>
@@ -504,14 +634,27 @@ function PaletteUnitItem({
           </span>
         </div>
       ) : null}
+      {quotaValue !== null ? (
+        <div className="flex items-center justify-between text-[11px] text-fg-muted tabular-nums">
+          <span>小飞机补货配额</span>
+          <span className="font-semibold text-sky">
+            {quotaValue === 0 ? '禁补 (0)' : `补至 ${quotaValue} 台`}
+          </span>
+        </div>
+      ) : null}
 
       <div className="space-y-1.5 border-t border-subtle pt-1.5">
-        <div className="text-[12px] font-semibold text-fg-secondary">
-          建造造价
+        <div className="flex items-center justify-between text-[12px] font-semibold text-fg-secondary">
+          <span>制造配方（制造台 / 手搓）</span>
+          {craftRecipe ? (
+            <span className="text-[10.5px] font-normal text-fg-muted tabular-nums">
+              {craftRecipe.durationSec}s
+            </span>
+          ) : null}
         </div>
-        {costEntries.length > 0 ? (
+        {recipeInputs.length > 0 ? (
           <div className="flex flex-wrap gap-1.5">
-            {costEntries.map(([matId, amt]) => {
+            {recipeInputs.map(([matId, amt]) => {
               const item = ITEMS_BY_ID[matId];
               const owned = Math.floor(warehouse[matId] ?? 0);
               const enough = owned >= amt;
@@ -557,69 +700,71 @@ function PaletteUnitItem({
         </div>
       ) : (
         <div className="border-t border-subtle pt-1 text-[11px] text-fg-muted">
-          点击查看详情 · 拖拽至画布建造
+          拖拽建造 · 左键详情 · 右键快速手搓 / 设小飞机配额
         </div>
       )}
     </div>
   );
 
   return (
-    <AppTooltip content={tooltipContent} side="right" className="max-w-none px-3 py-2">
-      <div
-        role="button"
-        tabIndex={0}
-        draggable={false}
-        onDragStart={(e: DragEvent<HTMLDivElement>) => e.preventDefault()}
-        onMouseDown={handleMouseDown}
-        onTouchStart={handleTouchStart}
-        onClick={() => {
-          if (suppressClickRef.current) {
-            suppressClickRef.current = false;
-            return;
-          }
-          onInspect(building.id);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
+    <AppContextMenu items={contextMenuItems}>
+      <AppTooltip content={tooltipContent} side="right" className="max-w-none px-3 py-2">
+        <div
+          role="button"
+          tabIndex={0}
+          draggable={false}
+          onDragStart={(e: DragEvent<HTMLDivElement>) => e.preventDefault()}
+          onMouseDown={handleMouseDown}
+          onTouchStart={handleTouchStart}
+          onClick={() => {
+            if (suppressClickRef.current) {
+              suppressClickRef.current = false;
+              return;
+            }
             onInspect(building.id);
-          }
-        }}
-        className={cn(
-          'flex w-full items-center justify-between gap-1.5 rounded-[3px] border border-l-2 bg-header px-2 py-1.5 text-left text-[12.5px] transition-all duration-100 outline-none focus-visible:border-teal',
-          unlocked && !readOnly
-            ? 'border-subtle border-l-strong text-fg-primary hover:translate-x-[2px] hover:border-teal hover:border-l-teal hover:bg-cell cursor-grab active:cursor-grabbing'
-            : 'border-subtle border-l-subtle text-fg-muted opacity-60 cursor-pointer hover:border-strong hover:opacity-85',
-        )}
-      >
-        <span className="flex min-w-0 items-center gap-1.5">
-          <GameIcon
-            kind="building"
-            id={building.id}
-            size={22}
-            alt={building.name}
-            fallbackCode={building.code}
-            fallbackTone={unlocked ? building.accent : 'muted'}
-          />
-          <span className="truncate font-medium">{building.name}</span>
-        </span>
-        {unlocked ? (
-          <span
-            title={`当前仓库建材可建造 ${buildableCount} 台`}
-            className={cn(
-              'shrink-0 rounded-[2px] border px-1.5 py-[1px] text-[11px] font-bold tabular-nums',
-              buildableCount > 0
-                ? 'border-teal/35 bg-teal-soft text-teal'
-                : 'border-amber/40 bg-amber-soft text-amber',
-            )}
-          >
-            {buildableCount}
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onInspect(building.id);
+            }
+          }}
+          className={cn(
+            'flex w-full items-center justify-between gap-1.5 rounded-[3px] border border-l-2 bg-header px-2 py-1.5 text-left text-[12.5px] transition-all duration-100 outline-none focus-visible:border-teal',
+            unlocked && !readOnly
+              ? 'border-subtle border-l-strong text-fg-primary hover:translate-x-[2px] hover:border-teal hover:border-l-teal hover:bg-cell cursor-grab active:cursor-grabbing'
+              : 'border-subtle border-l-subtle text-fg-muted opacity-60 cursor-pointer hover:border-strong hover:opacity-85',
+          )}
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            <GameIcon
+              kind="building"
+              id={building.id}
+              size={22}
+              alt={building.name}
+              fallbackCode={building.code}
+              fallbackTone={unlocked ? building.accent : 'muted'}
+            />
+            <span className="truncate font-medium">{building.name}</span>
           </span>
-        ) : (
-          <Lock className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
-        )}
-      </div>
-    </AppTooltip>
+          {unlocked ? (
+            <span
+              title={`建筑栏成品库存 ${ownedCount} 台（右键快捷手搓或配置小飞机补货配额）`}
+              className={cn(
+                'shrink-0 rounded-[2px] border px-1.5 py-[1px] text-[11px] font-bold tabular-nums',
+                ownedCount > 0
+                  ? 'border-teal/35 bg-teal-soft text-teal'
+                  : 'border-amber/40 bg-amber-soft text-amber',
+              )}
+            >
+              {ownedCount}
+            </span>
+          ) : (
+            <Lock className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
+          )}
+        </div>
+      </AppTooltip>
+    </AppContextMenu>
   );
 }
 
@@ -636,9 +781,20 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
   const materials = useRuntimeStore((s) => s.global.materials);
   const warehouse = useRuntimeStore((s) => s.global.warehouse);
+  const backpackQuotas = useRuntimeStore((s) => s.global.backpackQuotas);
   const backpackUsedSlots = useRuntimeStore((s) => s.global.backpackUsedSlots);
   const backpackSlotLimit = useRuntimeStore((s) => s.global.backpackSlotLimit);
+  const buildingBagUsedSlots = useRuntimeStore(
+    (s) => s.global.buildingBagUsedSlots,
+  );
+  const buildingBagSlotLimit = useRuntimeStore(
+    (s) => s.global.buildingBagSlotLimit,
+  );
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
+  const unlockedRecipes = useMemo(
+    () => getUnlockedRecipes(unlockedTechIds),
+    [unlockedTechIds],
+  );
   const savedBlueprints = useGraphStore((s) => s.savedBlueprints);
   const deleteSavedBlueprint = useGraphStore((s) => s.deleteSavedBlueprint);
 
@@ -858,6 +1014,8 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
                           requiredTechName={reqTech?.name}
                           readOnly={isVisitor}
                           warehouse={warehouse}
+                          backpackQuotas={backpackQuotas}
+                          unlockedRecipes={unlockedRecipes}
                           onInspect={setDetailBuildingId}
                         />
                       );
@@ -981,7 +1139,8 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
           <AppButton
             size="md"
             variant={
-              backpackUsedSlots >= backpackSlotLimit
+              backpackUsedSlots >= backpackSlotLimit ||
+              buildingBagUsedSlots >= buildingBagSlotLimit
                 ? 'danger'
                 : lowMaterialCount > 0
                   ? 'default'
@@ -989,8 +1148,9 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
             }
             onClick={() => setWarehouseOpen(true)}
             className={cn(
-              'w-full justify-between px-2.5',
+              'w-full justify-between px-2',
               backpackUsedSlots < backpackSlotLimit &&
+                buildingBagUsedSlots < buildingBagSlotLimit &&
                 lowMaterialCount > 0 &&
                 'border-amber/70 text-amber hover:border-amber',
             )}
@@ -999,17 +1159,30 @@ export function LeftPaletteSidebar({ onOpenTechTree }: LeftPaletteSidebarProps) 
               <Backpack className="h-4 w-4 shrink-0" />
               <span className="font-bold">背包</span>
             </span>
-            <StateTag
-              tone={
-                backpackUsedSlots >= backpackSlotLimit
-                  ? 'red'
-                  : backpackUsedSlots >= backpackSlotLimit - 2
-                    ? 'orange'
-                    : 'teal'
-              }
-            >
-              {backpackUsedSlots}/{backpackSlotLimit} 格
-            </StateTag>
+            <span className="flex items-center gap-1">
+              <StateTag
+                tone={
+                  backpackUsedSlots >= backpackSlotLimit
+                    ? 'red'
+                    : backpackUsedSlots >= backpackSlotLimit - 2
+                      ? 'orange'
+                      : 'teal'
+                }
+              >
+                料 {backpackUsedSlots}/{backpackSlotLimit}
+              </StateTag>
+              <StateTag
+                tone={
+                  buildingBagUsedSlots >= buildingBagSlotLimit
+                    ? 'red'
+                    : buildingBagUsedSlots >= buildingBagSlotLimit - 2
+                      ? 'orange'
+                      : 'blue'
+                }
+              >
+                建 {buildingBagUsedSlots}/{buildingBagSlotLimit}
+              </StateTag>
+            </span>
           </AppButton>
         </div>
       </aside>

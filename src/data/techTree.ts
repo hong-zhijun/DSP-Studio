@@ -1,8 +1,13 @@
 import type { BeltTier } from './belts';
 import type { BuildingId } from './buildings';
 import { BUILDINGS_BY_ID } from './buildings';
-import { BACKPACK_SLOT_LIMIT } from './items';
-import type { RecipeId } from './recipes';
+import { BACKPACK_SLOT_LIMIT, BUILDING_BAG_SLOT_LIMIT } from './items';
+import {
+  getBeltRecipeId,
+  getBuildingRecipeId,
+  getSorterRecipeId,
+  type RecipeId,
+} from './recipes';
 import type { SorterTier } from './sorters';
 
 export type TechId =
@@ -77,6 +82,7 @@ export interface TechDef {
   unlockPlanetSlot?: 2 | 3 | 4 | 5 | 6;
   unlockPlanetSlots?: ReadonlyArray<2 | 3 | 4 | 5 | 6 | 7>;
   backpackSlotCap?: number;
+  buildingBagSlotCap?: number;
   processorStackCap?: number;
   verticalStackCap?: number;
   miningBonusMultiplier?: number;
@@ -357,6 +363,7 @@ export const TECH_TREE_LIST: TechDef[] = [
     unlockBuildings: ['planetary_logistics_station'],
     unlockRecipes: ['craft_logistics_drone'],
     backpackSlotCap: 32,
+    buildingBagSlotCap: 40,
   },
   {
     id: 'titanium_alloy_fluid',
@@ -504,6 +511,7 @@ export const TECH_TREE_LIST: TechDef[] = [
     unlockBuildings: ['miner_mk2', 'plane_smelter', 'assembler_mk3'],
     unlockRecipes: [],
     backpackSlotCap: 48,
+    buildingBagSlotCap: 56,
     processorStackCap: 12,
     verticalStackCap: 15,
     miningBonusMultiplier: 1.5,
@@ -654,6 +662,7 @@ export const TECH_TREE_LIST: TechDef[] = [
     unlockBuildings: ['matrix_lab_mk2'],
     unlockRecipes: [],
     backpackSlotCap: 64,
+    buildingBagSlotCap: 76,
     processorStackCap: 16,
     verticalStackCap: 20,
     miningBonusMultiplier: 2.0,
@@ -858,6 +867,21 @@ function getDerivedTechSummary(
     }
   }
 
+  // Automatically unlock building/belt/sorter assembly recipes whenever the corresponding
+  // building, belt tier, or sorter tier is unlocked.
+  for (const b of buildings) {
+    const bRecipe = getBuildingRecipeId(b);
+    if (bRecipe) {
+      recipes.add(bRecipe);
+    }
+  }
+  for (let t = 1; t <= maxBeltTier; t++) {
+    recipes.add(getBeltRecipeId(t as BeltTier));
+  }
+  for (let t = 1; t <= maxSorterTier; t++) {
+    recipes.add(getSorterRecipeId(t as SorterTier));
+  }
+
   const summary: DerivedTechSummary = {
     len,
     last,
@@ -878,10 +902,26 @@ for (const tech of TECH_TREE_LIST) {
     if (!REQUIRED_TECH_BY_BUILDING.has(b)) {
       REQUIRED_TECH_BY_BUILDING.set(b, tech);
     }
+    const bRecipe = getBuildingRecipeId(b);
+    if (bRecipe && !REQUIRED_TECH_BY_RECIPE.has(bRecipe)) {
+      REQUIRED_TECH_BY_RECIPE.set(bRecipe, tech);
+    }
   }
   for (const r of tech.unlockRecipes) {
     if (!REQUIRED_TECH_BY_RECIPE.has(r)) {
       REQUIRED_TECH_BY_RECIPE.set(r, tech);
+    }
+  }
+  if (tech.unlockBeltTier) {
+    const beltRecipe = getBeltRecipeId(tech.unlockBeltTier);
+    if (!REQUIRED_TECH_BY_RECIPE.has(beltRecipe)) {
+      REQUIRED_TECH_BY_RECIPE.set(beltRecipe, tech);
+    }
+  }
+  if (tech.unlockSorterTier) {
+    const sorterRecipe = getSorterRecipeId(tech.unlockSorterTier);
+    if (!REQUIRED_TECH_BY_RECIPE.has(sorterRecipe)) {
+      REQUIRED_TECH_BY_RECIPE.set(sorterRecipe, tech);
     }
   }
 }
@@ -1081,6 +1121,19 @@ export function getBackpackSlotLimit(
   let cap = BACKPACK_SLOT_LIMIT;
   for (const techId of unlockedTechIds) {
     const nextCap = TECH_BY_ID[techId]?.backpackSlotCap;
+    if (nextCap && nextCap > cap) {
+      cap = nextCap;
+    }
+  }
+  return cap;
+}
+
+export function getBuildingBagSlotLimit(
+  unlockedTechIds: readonly TechId[],
+): number {
+  let cap = BUILDING_BAG_SLOT_LIMIT;
+  for (const techId of unlockedTechIds) {
+    const nextCap = TECH_BY_ID[techId]?.buildingBagSlotCap;
     if (nextCap && nextCap > cap) {
       cap = nextCap;
     }

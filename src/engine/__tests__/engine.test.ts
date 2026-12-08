@@ -688,26 +688,22 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
 
     expect(computeBeltSegmentsFromLength(150)).toBe(1);
     expect(computeBeltSegmentsFromLength(320)).toBe(2);
-    expect(computeBeltBuildCost(1, 2)).toEqual({ iron_ingot: 4, gear: 2 });
+    expect(computeBeltBuildCost(1, 2)).toEqual({ belt_mk1: 2 });
 
-    // Vanilla upgrade Mk.I -> Mk.II costs 1 electromagnetic_turbine per batch
+    // Manufactured belt upgrade Mk.I -> Mk.II consumes Mk.II belts and refunds Mk.I belts
     const up12 = computeBeltTransitionDelta(1, 2, 3);
-    expect(up12.spend).toEqual({ electromagnetic_turbine: 3 });
-    expect(up12.refund).toEqual({});
+    expect(up12.spend).toEqual({ belt_mk2: 3 });
+    expect(up12.refund).toEqual({ belt_mk1: 3 });
 
-    // Vanilla upgrade Mk.II -> Mk.III costs 1 super_magnetic_ring + 1 graphene per batch
+    // Upgrade Mk.II -> Mk.III consumes Mk.III belts and refunds Mk.II belts
     const up23 = computeBeltTransitionDelta(2, 3, 2);
-    expect(up23.spend).toEqual({ super_magnetic_ring: 2, graphene: 2 });
-    expect(up23.refund).toEqual({});
+    expect(up23.spend).toEqual({ belt_mk3: 2 });
+    expect(up23.refund).toEqual({ belt_mk2: 2 });
 
-    // Downgrade Mk.III -> Mk.I refunds all upgrade materials
+    // Downgrade Mk.III -> Mk.I consumes Mk.I belts and refunds Mk.III belts
     const down31 = computeBeltTransitionDelta(3, 1, 2);
-    expect(down31.spend).toEqual({});
-    expect(down31.refund).toEqual({
-      electromagnetic_turbine: 2,
-      super_magnetic_ring: 2,
-      graphene: 2,
-    });
+    expect(down31.spend).toEqual({ belt_mk1: 2 });
+    expect(down31.refund).toEqual({ belt_mk3: 2 });
 
     // Bottleneck verification: 3 miners (540/m) merged via splitters saturate Mk.I (360/m) and clear on Mk.II (720/m)
     const graph: EngineGraphSnapshot = {
@@ -1095,8 +1091,8 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
 describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () => {
   const allTechs: TechId[] = TECH_TREE_LIST.map((t) => t.id);
 
-  it('defines complete V2/V3/V5/V6 data tables (81 items, 43 buildings, 75 recipes, 42 techs, 7 planets)', () => {
-    expect(ITEMS_LIST.length).toBe(81);
+  it('defines complete V2/V3/V5/V6 + manufactured building data tables (125 items, 43 buildings, 119 recipes, 42 techs, 7 planets)', () => {
+    expect(ITEMS_LIST.length).toBe(125);
     expect(BUILDING_MATERIAL_IDS.length).toBe(16);
     expect(SOLID_ORE_IDS).toEqual(
       expect.arrayContaining([
@@ -1125,8 +1121,8 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
     expect(getFacilityForBuilding('particle_collider')).toBe('particle_collider');
     expect(getFacilityForBuilding('matrix_lab_mk2')).toBe('matrix_lab');
 
-    // 21 V1 + 26 V2 + 12 V3 + 13 V5 + 3 V6 recipes = 75
-    expect(RECIPES_LIST.length).toBe(75);
+    // 75 industrial/matrix recipes + 44 manufactured building/belt/sorter recipes = 119
+    expect(RECIPES_LIST.length).toBe(119);
     // 12 V1 + 12 V2 + 8 V3 + 10 V5 techs = 42
     expect(TECH_TREE_LIST.length).toBe(42);
 
@@ -2085,15 +2081,15 @@ describe('FixedTimestepEngine (DSP-Studio V3 Endgame & Upgrade Chains)', () => {
     expect(getNextBuildingTier('storage_mk1')).toBe('storage_mk2');
     expect(getNextBuildingTier('matrix_lab')).toBe('matrix_lab_mk2');
 
-    // storage_mk1 ({ iron_ingot: 8, stone_brick: 8 }) -> storage_mk2 ({ steel: 16, stone_brick: 16 }) × 3 stacks
+    // storage_mk1 -> storage_mk2 × 3 stacks swaps finished building items 1:1
     const upDelta = computeBuildingTransitionDelta('storage_mk1', 'storage_mk2', 3);
-    expect(upDelta.spend).toEqual({ steel: 48, stone_brick: 24 });
-    expect(upDelta.refund).toEqual({ iron_ingot: 24 });
+    expect(upDelta.spend).toEqual({ storage_mk2: 3 });
+    expect(upDelta.refund).toEqual({ storage_mk1: 3 });
 
     // Downgrade swaps spend and refund exactly
     const downDelta = computeBuildingTransitionDelta('storage_mk2', 'storage_mk1', 3);
-    expect(downDelta.spend).toEqual({ iron_ingot: 24 });
-    expect(downDelta.refund).toEqual({ steel: 48, stone_brick: 24 });
+    expect(downDelta.spend).toEqual({ storage_mk1: 3 });
+    expect(downDelta.refund).toEqual({ storage_mk2: 3 });
 
     // Same building -> zero delta
     expect(computeBuildingTransitionDelta('matrix_lab', 'matrix_lab', 5)).toEqual({
@@ -5574,5 +5570,155 @@ describe('FixedTimestepEngine (DSP-Studio V6 Vanilla Parity)', () => {
       ]),
     ).toBe('copper_ore');
     expect(getPrimaryStoredItemId([{ itemId: 'iron_ore', amount: 0.4 }])).toBeNull();
+  });
+
+  it('manufactures buildings & belts in assemblers, isolates building bag slots from material backpack, and replenishes buildings via storage bots', () => {
+    const allTechIds: TechId[] = TECH_TREE_LIST.map((t) => t.id);
+
+    // 1. Building bag slots are completely isolated from material backpack slots
+    const eng = new FixedTimestepEngine();
+    eng.initFromSnapshot(
+      {
+        activeBoardId: 'b1',
+        nodes: [
+          { id: 'pwr', boardId: 'b1', buildingId: 'mini_fusion_plant', enabled: true, stackCount: 1 },
+          { id: 'src-iron', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+          { id: 'src-gear', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+          {
+            id: 'asm-belt',
+            boardId: 'b1',
+            buildingId: 'assembler_mk2',
+            enabled: true,
+            stackCount: 1,
+            recipeId: 'build_belt_mk1',
+          },
+          {
+            id: 'mall-box',
+            boardId: 'b1',
+            buildingId: 'storage_mk1',
+            enabled: true,
+            stackCount: 1,
+            storageSyncMaterials: true,
+            botCount: 5,
+          },
+        ],
+        edges: [
+          {
+            id: 'e-fe',
+            boardId: 'b1',
+            source: 'src-iron',
+            sourceHandle: 'out-0',
+            target: 'asm-belt',
+            targetHandle: 'in-0',
+            beltTier: 2,
+            sorterTier: 3,
+          },
+          {
+            id: 'e-gear',
+            boardId: 'b1',
+            source: 'src-gear',
+            sourceHandle: 'out-0',
+            target: 'asm-belt',
+            targetHandle: 'in-1',
+            beltTier: 2,
+            sorterTier: 3,
+          },
+          {
+            id: 'e-out',
+            boardId: 'b1',
+            source: 'asm-belt',
+            sourceHandle: 'out-0',
+            target: 'mall-box',
+            targetHandle: 'in-0',
+            beltTier: 2,
+            sorterTier: 3,
+          },
+        ],
+      },
+      {
+        tickCount: 0,
+        simTimeSec: 0,
+        savedAtMs: 0,
+        speed: 1,
+        materials: { iron_ingot: 50 },
+        warehouse: {
+          iron_ingot: 50,
+          belt_mk1: 10,
+          assembler_mk1: 2,
+        },
+        backpackQuotas: {
+          belt_mk1: 25,
+        },
+        unlockedTechIds: allTechIds,
+        activeTechId: null,
+        techProgress: {},
+        solarSails: 0,
+        nodeStates: {
+          pwr: {
+            inputs: { 'in-0': { itemId: 'deuteron_fuel_rod', amount: 20 } },
+            outputs: {},
+          },
+          'src-iron': {
+            inputs: {},
+            outputs: {},
+            storage: { iron_ingot: 400 },
+          },
+          'src-gear': {
+            inputs: {},
+            outputs: {},
+            storage: { gear: 200 },
+          },
+        },
+        edgeStates: {},
+      },
+      1,
+    );
+
+    const before = eng.getTelemetrySnapshot();
+    // Only iron_ingot occupies material backpack (1 slot); belt_mk1 & assembler_mk1 occupy building bag (2 slots)
+    expect(before.global.backpackUsedSlots).toBe(1);
+    expect(before.global.buildingBagUsedSlots).toBe(2);
+    expect(before.global.buildingBagSlotLimit).toBe(76);
+
+    // Run 30s: assembler manufactures belt_mk1 -> mall-box -> bots automatically top up player's belt_mk1 to quota (25)
+    for (let i = 0; i < 60 * 30; i++) {
+      eng.stepOnce(1 / 60);
+    }
+    const after = eng.getTelemetrySnapshot();
+    expect(Math.floor(after.global.warehouse.belt_mk1 ?? 0)).toBe(25);
+    expect(after.global.backpackUsedSlots).toBe(1);
+
+    // 2. Recursive hand-crafting of upgraded building (assembler_mk2 expands assembler_mk1 prerequisite)
+    const craftEng = new FixedTimestepEngine();
+    craftEng.initFromSnapshot(
+      { activeBoardId: 'b1', nodes: [], edges: [] },
+      {
+        tickCount: 0,
+        simTimeSec: 0,
+        savedAtMs: 0,
+        speed: 1,
+        materials: {},
+        warehouse: {
+          iron_ingot: 20,
+          gear: 16,
+          circuit_board: 10,
+          magnetic_coil: 10,
+        },
+        unlockedTechIds: allTechIds,
+        activeTechId: null,
+        techProgress: {},
+        solarSails: 0,
+        nodeStates: {},
+        edgeStates: {},
+      },
+      1,
+    );
+    expect(craftEng.enqueueCraft('build_assembler_mk2', 1)).toBe(true);
+    for (let i = 0; i < 60 * 10; i++) {
+      craftEng.stepOnce(1 / 60);
+    }
+    const afterCraft = craftEng.getTelemetrySnapshot();
+    expect(afterCraft.global.warehouse.assembler_mk2).toBe(1);
+    expect(afterCraft.global.buildingBagUsedSlots).toBe(1);
   });
 });

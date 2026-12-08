@@ -27,9 +27,9 @@ import {
   StateTag,
   toast,
 } from '@/components/ui';
-import { BELT_SPECS, BELT_TIER_LIST, type BeltTier } from '@/data/belts';
+import { BELT_SPECS, BELT_TIER_LIST, getBeltItemId, type BeltTier } from '@/data/belts';
 import { ITEMS_BY_ID, type ItemId } from '@/data/items';
-import { SORTER_SPECS, SORTER_TIER_LIST, type SorterTier } from '@/data/sorters';
+import { SORTER_SPECS, SORTER_TIER_LIST, getSorterItemId, type SorterTier } from '@/data/sorters';
 import { TECH_BY_ID, getMaxBeltTier, getMaxSorterTier } from '@/data/techTree';
 import { cn } from '@/lib/cn';
 import {
@@ -101,6 +101,7 @@ export function CanvasToolbar() {
   );
   const unlockedTechIds = useRuntimeStore((s) => s.global.unlockedTechIds);
   const maxBeltStack = useRuntimeStore((s) => s.global.maxBeltStack);
+  const warehouse = useRuntimeStore((s) => s.global.warehouse);
 
   const maxUnlockedTier = getMaxBeltTier(unlockedTechIds);
   const effectiveBeltTier = Math.min(activeBeltTier, maxUnlockedTier) as BeltTier;
@@ -315,14 +316,22 @@ export function CanvasToolbar() {
             const unlocked = spec.tier <= maxUnlockedTier;
             const selected = unlocked && effectiveBeltTier === spec.tier;
             const reqTech = TECH_BY_ID[spec.requiredTechId];
+            const ownedBelts = Math.floor(warehouse[getBeltItemId(spec.tier)] ?? 0);
             return (
               <AppTooltip
                 key={spec.tier}
                 side="top"
                 content={
                   <div className="space-y-1 text-[11px] tabular-nums">
-                    <div className="font-bold text-fg-primary">
-                      {spec.name} · {spec.ratePerMin}/m ({spec.ratePerSec}/s) [{spec.tier}]
+                    <div className="flex items-center justify-between gap-2 font-bold text-fg-primary">
+                      <span>
+                        {spec.name} · {spec.ratePerMin}/m ({spec.ratePerSec}/s) [{spec.tier}]
+                      </span>
+                      {unlocked ? (
+                        <span className={ownedBelts > 0 ? 'text-teal' : 'text-amber'}>
+                          库存 {ownedBelts}
+                        </span>
+                      ) : null}
                     </div>
                     {maxBeltStack > 1 ? (
                       <div className="font-semibold text-sky">
@@ -330,7 +339,7 @@ export function CanvasToolbar() {
                       </div>
                     ) : null}
                     <div className="text-fg-secondary">
-                      每组造价：{formatUnitCost(spec.unitBuildCost)}
+                      制造原料（每组）：{formatUnitCost(spec.unitBuildCost)}
                     </div>
                     {!unlocked ? (
                       <div className="font-semibold text-amber">
@@ -338,7 +347,7 @@ export function CanvasToolbar() {
                       </div>
                     ) : (
                       <div className="text-fg-muted">
-                        切换后新建传送带与隧道将默认按此等级铺设
+                        铺带消耗成品传送带 · 可在制造台量产或背包手搓
                       </div>
                     )}
                   </div>
@@ -370,7 +379,18 @@ export function CanvasToolbar() {
                     fallbackTone={unlocked ? spec.tone : 'muted'}
                   />
                   <span>{spec.code}</span>
-                  {!unlocked ? <Lock className="h-2.5 w-2.5 shrink-0" /> : null}
+                  {unlocked ? (
+                    <span
+                      className={cn(
+                        'text-[10px] font-bold',
+                        ownedBelts > 0 ? 'opacity-85' : 'text-amber',
+                      )}
+                    >
+                      {ownedBelts}
+                    </span>
+                  ) : (
+                    <Lock className="h-2.5 w-2.5 shrink-0" />
+                  )}
                 </AppButton>
               </AppTooltip>
             );
@@ -414,14 +434,22 @@ export function CanvasToolbar() {
             const effRate = spec.scalesWithStack
               ? spec.ratePerMin * maxBeltStack
               : spec.ratePerMin;
+            const ownedSorters = Math.floor(warehouse[getSorterItemId(spec.tier)] ?? 0);
             return (
               <AppTooltip
                 key={spec.tier}
                 side="top"
                 content={
                   <div className="space-y-1 text-[11px] tabular-nums">
-                    <div className="font-bold text-fg-primary">
-                      {spec.name} · {effRate}/m ({Number((effRate / 60).toFixed(2))}/s)
+                    <div className="flex items-center justify-between gap-2 font-bold text-fg-primary">
+                      <span>
+                        {spec.name} · {effRate}/m ({Number((effRate / 60).toFixed(2))}/s)
+                      </span>
+                      {unlocked ? (
+                        <span className={ownedSorters > 0 ? 'text-teal' : 'text-amber'}>
+                          库存 {ownedSorters}
+                        </span>
+                      ) : null}
                     </div>
                     <div className="text-fg-secondary">
                       {spec.hasDistanceDecay
@@ -431,7 +459,7 @@ export function CanvasToolbar() {
                           : '货叠补偿免远带衰减 · 全输入口满速 180/m'}
                     </div>
                     <div className="text-fg-secondary">
-                      单只造价：{formatUnitCost(spec.unitBuildCost)}
+                      制造原料（单只）：{formatUnitCost(spec.unitBuildCost)}
                     </div>
                     {!unlocked ? (
                       <div className="font-semibold text-amber">
@@ -439,7 +467,7 @@ export function CanvasToolbar() {
                       </div>
                     ) : (
                       <div className="text-fg-muted">
-                        新建连线时，需爪子的机器/储物仓端口将默认挂载此分拣器
+                        连线挂载消耗成品分拣器 · 可在制造台量产或背包手搓
                       </div>
                     )}
                   </div>
@@ -450,7 +478,7 @@ export function CanvasToolbar() {
                   variant="ghost"
                   onClick={() => handleSelectSorterTier(spec.tier)}
                   className={cn(
-                    'h-[22px] gap-0.5 rounded-[2px] px-1.5 text-[11px] font-bold leading-none tabular-nums',
+                    'h-[22px] gap-1 rounded-[2px] px-1.5 text-[11px] font-bold leading-none tabular-nums',
                     selected
                       ? spec.tier === 4
                         ? 'border-quantum bg-quantum-soft text-quantum hover:bg-quantum-soft'
@@ -465,7 +493,18 @@ export function CanvasToolbar() {
                   )}
                 >
                   <span>{spec.code}</span>
-                  {!unlocked ? <Lock className="h-2.5 w-2.5 shrink-0" /> : null}
+                  {unlocked ? (
+                    <span
+                      className={cn(
+                        'text-[10px] font-bold',
+                        ownedSorters > 0 ? 'opacity-85' : 'text-amber',
+                      )}
+                    >
+                      {ownedSorters}
+                    </span>
+                  ) : (
+                    <Lock className="h-2.5 w-2.5 shrink-0" />
+                  )}
                 </AppButton>
               </AppTooltip>
             );

@@ -1,4 +1,12 @@
 import type { Edge, Node, Viewport } from '@xyflow/react';
+import { computeBeltBuildCost, type BeltTier } from '@/data/belts';
+import { getBuildingPlacementCost } from '@/data/buildings';
+import {
+  STARTER_BUILDINGS,
+  isBuildingItem,
+  type ItemId,
+} from '@/data/items';
+import { computeSorterBuildCost, type SorterTier } from '@/data/sorters';
 import {
   createStarterPlanetWorkspace,
   ensureUnlockedPlanetBoards,
@@ -14,7 +22,7 @@ import type {
 } from '@/types';
 
 export const SAVE_APP_ID = 'dsp-studio' as const;
-export const CURRENT_SCHEMA_VERSION = 2;
+export const CURRENT_SCHEMA_VERSION = 3;
 
 export interface BoardGraphState {
   nodes: Node<FactoryNodeData>[];
@@ -110,6 +118,184 @@ export const MIGRATION_PIPELINE: Record<number, MigrationStep> = {
       graphs,
       savedBlueprints: Array.isArray(obj.savedBlueprints) ? obj.savedBlueprints : [],
       engineState: obj.engineState,
+    };
+  },
+
+  // v2 -> v3 upgrade: migrate legacy raw-material paidCost / blueprint buildCost into
+  // manufactured building / belt / sorter item costs, and seed starter buildings once
+  // for existing saves whose building bag is empty.
+  2: (rawPayload: unknown) => {
+    const obj = (rawPayload && typeof rawPayload === 'object'
+      ? rawPayload
+      : {}) as Record<string, unknown>;
+
+    const addCostMap = (
+      acc: Partial<Record<ItemId, number>>,
+      cost: Partial<Record<ItemId, number>> | undefined,
+    ) => {
+      if (!cost) return;
+      for (const [k, v] of Object.entries(cost)) {
+        if (typeof v === 'number' && v > 0) {
+          const id = k as ItemId;
+          acc[id] = (acc[id] ?? 0) + v;
+        }
+      }
+    };
+
+    const migrateBlueprintSpec = (rawSpec: unknown): unknown => {
+      if (!rawSpec || typeof rawSpec !== 'object') return rawSpec;
+      const spec = rawSpec as BlueprintModuleSpec;
+      if (!Array.isArray(spec.internalNodes) || !Array.isArray(spec.internalEdges)) {
+        return rawSpec;
+      }
+      const nextBuildCost: Partial<Record<ItemId, number>> = {};
+      for (const n of spec.internalNodes) {
+        if (!n?.data?.buildingId) continue;
+        if (n.data.buildingId === 'underground_tunnel' && n.data.tunnelRole === 'exit') {
+          continue;
+        }
+        addCostMap(
+          nextBuildCost,
+          getBuildingPlacementCost(
+            n.data.buildingId,
+            Math.max(1, n.data.stackCount || 1),
+          ),
+        );
+      }
+      const nextInternalEdges = spec.internalEdges.map((ie) => {
+        const beltTier: BeltTier =
+          ie.beltTier === 2 || ie.beltTier === 3 ? ie.beltTier : 1;
+        const segments =
+          typeof ie.billedSegments === 'number' && Number.isFinite(ie.billedSegments)
+            ? Math.max(0, Math.floor(ie.billedSegments))
+            : ie.paidCost && Object.keys(ie.paidCost).length > 0
+              ? 1
+              : 0;
+        const paidCost =
+          segments > 0 ? computeBeltBuildCost(beltTier, segments) : {};
+        const sorterTier: SorterTier =
+          ie.sorterTier === 2 || ie.sorterTier === 3 || ie.sorterTier === 4
+            ? ie.sorterTier
+            : 1;
+        const sorterCount =
+          typeof ie.sorterCount === 'number' && Number.isFinite(ie.sorterCount)
+            ? Math.max(0, Math.floor(ie.sorterCount))
+            : 0;
+        const sorterPaidCost =
+          sorterCount > 0 ? computeSorterBuildCost(sorterTier, sorterCount) : {};
+        addCostMap(nextBuildCost, paidCost);
+        addCostMap(nextBuildCost, sorterPaidCost);
+        return {
+          ...ie,
+          paidCost,
+          sorterPaidCost,
+        };
+      });
+      return {
+        ...spec,
+        internalEdges: nextInternalEdges,
+        buildCost: nextBuildCost,
+      };
+    };
+
+    const rawGraphs =
+      obj.graphs && typeof obj.graphs === 'object'
+        ? (obj.graphs as Record<string, BoardGraphState>)
+        : {};
+    const nextGraphs: Record<string, BoardGraphState> = {};
+    for (const [boardId, graph] of Object.entries(rawGraphs)) {
+      if (!graph || typeof graph !== 'object') continue;
+      const nextNodes = Array.isArray(graph.nodes)
+        ? graph.nodes.map((node) => {
+            if (node?.data?.buildingId === 'blueprint_module' && node.data.blueprint) {
+              return {
+                ...node,
+                data: {
+                  ...node.data,
+                  blueprint: migrateBlueprintSpec(node.data.blueprint) as BlueprintModuleSpec,
+                },
+              };
+            }
+            return node;
+          })
+        : [];
+      const nextEdges = Array.isArray(graph.edges)
+        ? graph.edges.map((edge) => {
+            const d = edge?.data;
+            if (!d || typeof d !== 'object' || d.isVeinCoupling) return edge;
+            const beltTier: BeltTier =
+              d.beltTier === 2 || d.beltTier === 3 ? d.beltTier : 1;
+            const hasPaid = Boolean(d.paidCost && Object.keys(d.paidCost).length > 0);
+            const segments =
+              typeof d.billedSegments === 'number' && Number.isFinite(d.billedSegments)
+                ? Math.max(0, Math.floor(d.billedSegments))
+                : hasPaid
+                  ? 1
+                  : 0;
+            const paidCost =
+              segments > 0 ? computeBeltBuildCost(beltTier, segments) : {};
+            const sorterTier: SorterTier =
+              d.sorterTier === 2 || d.sorterTier === 3 || d.sorterTier === 4
+                ? d.sorterTier
+                : 1;
+            const hasSorterPaid = Boolean(
+              d.sorterPaidCost && Object.keys(d.sorterPaidCost).length > 0,
+            );
+            const sorterCount =
+              typeof d.sorterCount === 'number' && Number.isFinite(d.sorterCount)
+                ? Math.max(0, Math.floor(d.sorterCount))
+                : hasSorterPaid
+                  ? 1
+                  : 0;
+            const sorterPaidCost =
+              sorterCount > 0 ? computeSorterBuildCost(sorterTier, sorterCount) : {};
+            return {
+              ...edge,
+              data: {
+                ...d,
+                paidCost,
+                sorterPaidCost,
+              },
+            };
+          })
+        : [];
+      nextGraphs[boardId] = {
+        ...graph,
+        nodes: nextNodes,
+        edges: nextEdges,
+      };
+    }
+
+    const nextSavedBlueprints = Array.isArray(obj.savedBlueprints)
+      ? obj.savedBlueprints.map((bp) => migrateBlueprintSpec(bp))
+      : [];
+
+    let nextEngineState = obj.engineState as EngineStateSnapshot | undefined;
+    if (nextEngineState && typeof nextEngineState === 'object') {
+      const existingWh: Partial<Record<ItemId, number>> = {
+        ...(nextEngineState.warehouse ?? {}),
+      };
+      const hasAnyBuilding = Object.entries(existingWh).some(
+        ([k, v]) => isBuildingItem(k as ItemId) && typeof v === 'number' && v > 0,
+      );
+      if (!hasAnyBuilding) {
+        for (const [k, qty] of Object.entries(STARTER_BUILDINGS)) {
+          if (typeof qty === 'number' && qty > 0) {
+            existingWh[k as ItemId] = qty;
+          }
+        }
+        nextEngineState = {
+          ...nextEngineState,
+          warehouse: existingWh,
+        };
+      }
+    }
+
+    return {
+      ...obj,
+      graphs: nextGraphs,
+      savedBlueprints: nextSavedBlueprints,
+      ...(nextEngineState ? { engineState: nextEngineState } : {}),
     };
   },
 };

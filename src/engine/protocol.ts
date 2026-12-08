@@ -269,6 +269,8 @@ export interface GlobalTelemetryMetrics {
   backpackQuotas: Partial<Record<ItemId, number>>;
   backpackUsedSlots: number;
   backpackSlotLimit: number;
+  buildingBagUsedSlots: number;
+  buildingBagSlotLimit: number;
   maxBeltStack: 1 | 2 | 4;
   craftQueue: ManualCraftJob[];
   unlockedTechIds: TechId[];

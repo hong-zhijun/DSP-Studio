@@ -824,6 +824,32 @@ export function getPrevBuildingTier(buildingId: BuildingId): BuildingId | null {
   return chain[idx - 1] ?? null;
 }
 
+/**
+ * Maps a placeable building type to the manufactured item consumed when placing
+ * (and refunded when demolishing) one unit.
+ * Note: `accumulator_node` reuses the existing `accumulator` item.
+ */
+export function getBuildingItemId(buildingId: BuildingId): ItemId | null {
+  if (buildingId === 'accumulator_node') return 'accumulator';
+  const def = BUILDINGS_BY_ID[buildingId];
+  if (!def || !def.placeable) return null;
+  return buildingId as ItemId;
+}
+
+/**
+ * Placement cost (in finished building items) for placing `count` units of a building.
+ */
+export function getBuildingPlacementCost(
+  buildingId: BuildingId,
+  count = 1,
+): MaterialCost {
+  const n = Math.max(0, Math.floor(count || 0));
+  if (n <= 0) return {};
+  const itemId = getBuildingItemId(buildingId);
+  if (!itemId) return {};
+  return { [itemId]: n };
+}
+
 export function computeBuildingTransitionDelta(
   fromId: BuildingId,
   toId: BuildingId,
@@ -834,18 +860,9 @@ export function computeBuildingTransitionDelta(
   if (fromId === toId) return { spend, refund };
 
   const count = Math.max(1, Math.floor(stackCount || 1));
-  const fromCost = BUILDINGS_BY_ID[fromId]?.buildCost ?? {};
-  const toCost = BUILDINGS_BY_ID[toId]?.buildCost ?? {};
-
-  const keys = new Set<ItemId>([
-    ...(Object.keys(fromCost) as ItemId[]),
-    ...(Object.keys(toCost) as ItemId[]),
-  ]);
-
-  for (const key of keys) {
-    const diff = ((toCost[key] ?? 0) - (fromCost[key] ?? 0)) * count;
-    if (diff > 0) spend[key] = diff;
-    else if (diff < 0) refund[key] = Math.abs(diff);
-  }
+  const fromItem = getBuildingItemId(fromId);
+  const toItem = getBuildingItemId(toId);
+  if (toItem) spend[toItem] = count;
+  if (fromItem) refund[fromItem] = count;
   return { spend, refund };
 }

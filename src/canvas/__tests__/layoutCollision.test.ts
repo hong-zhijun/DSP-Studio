@@ -21,7 +21,7 @@ import {
   validateSurfaceBeltRoute,
 } from '@/canvas/beltGeometry';
 import { TECH_TREE_LIST, type TechId } from '@/data/techTree';
-import type { ItemId } from '@/data/items';
+import { ITEMS_LIST, type ItemId } from '@/data/items';
 import {
   tryAlignActiveBoardToGrid,
   tryBatchRotateNodes,
@@ -54,17 +54,11 @@ vi.mock('@/components/ui', () => ({
 const ALL_TECH_IDS: TechId[] = TECH_TREE_LIST.map((t) => t.id);
 
 function makeRichWarehouse(amount = 500): Partial<Record<ItemId, number>> {
-  return {
-    iron_ingot: amount,
-    copper_ingot: amount,
-    stone_brick: amount,
-    glass: amount,
-    steel: amount,
-    gear: amount,
-    magnetic_coil: amount,
-    circuit_board: amount,
-    electric_motor: amount,
-  };
+  const wh: Partial<Record<ItemId, number>> = {};
+  for (const item of ITEMS_LIST) {
+    wh[item.id] = amount;
+  }
+  return wh;
 }
 
 describe('Canvas Collision, 20px Grid Snapping & Compact Underground Tunnels', () => {

@@ -278,7 +278,7 @@ describe('Persistence SaveEnvelope & Migration Pipeline', () => {
     // Legacy belt edges receive automatic paidCost backfill so demolish refunds fairly
     const e1 = migrated.edges.find((e) => e.id === 'e1');
     expect(e1?.data?.billedSegments).toBeGreaterThanOrEqual(1);
-    expect(e1?.data?.paidCost?.iron_ingot).toBeGreaterThanOrEqual(2);
+    expect(e1?.data?.paidCost?.belt_mk1).toBeGreaterThanOrEqual(1);
   });
 
   it('round-trips engineState.researchQueue and preserves legacy activeTechId-only saves cleanly', () => {
@@ -928,5 +928,131 @@ describe('Active cloud save slot auto-create & overwrite', () => {
     const fourth = await saveActiveCloudSlotNow(true);
     expect(fourth?.id).toBe(11);
     expect(useAuthStore.getState().activeSaveSlotId).toBe(11);
+  });
+
+  it('migrates v2 raw-material edge/blueprint costs to v3 manufactured items and seeds starter buildings once', () => {
+    const legacyV2 = {
+      app: SAVE_APP_ID,
+      schemaVersion: 2,
+      createdAt: 10000,
+      updatedAt: 20000,
+      payload: {
+        boards: [{ id: 'board-1', code: '01', name: '母星', createdAt: 10000 }],
+        activeBoardId: 'board-1',
+        graphs: {
+          'board-1': {
+            nodes: [
+              {
+                id: 'n1',
+                type: 'factoryNode',
+                position: { x: 0, y: 0 },
+                data: { buildingId: 'arc_smelter', label: 'S1', enabled: true, stackCount: 2 },
+              },
+            ],
+            edges: [
+              {
+                id: 'e1',
+                source: 'n1',
+                sourceHandle: 'out-0',
+                target: 'n2',
+                targetHandle: 'in-0',
+                data: {
+                  beltTier: 2,
+                  billedSegments: 3,
+                  paidCost: { iron_ingot: 6, gear: 3, electromagnetic_turbine: 3 },
+                  sorterTier: 2,
+                  sorterCount: 2,
+                  sorterPaidCost: { iron_ingot: 2, circuit_board: 2, electric_motor: 2 },
+                },
+              },
+            ],
+          },
+        },
+        savedBlueprints: [
+          {
+            templateId: 'bp-1',
+            name: 'Smelt Line',
+            code: 'SML',
+            internalNodes: [
+              {
+                id: 'in1',
+                position: { x: 0, y: 0 },
+                data: { buildingId: 'arc_smelter', label: 'S1', enabled: true, stackCount: 2 },
+              },
+            ],
+            internalEdges: [
+              {
+                id: 'ie1',
+                source: 'in1',
+                target: 'in2',
+                beltTier: 2,
+                billedSegments: 4,
+                paidCost: { iron_ingot: 8, gear: 4, electromagnetic_turbine: 4 },
+                sorterTier: 1,
+                sorterCount: 1,
+                sorterPaidCost: { iron_ingot: 1, circuit_board: 1 },
+              },
+            ],
+            inputPorts: [],
+            outputPorts: [],
+            buildCost: { iron_ingot: 25, stone_brick: 8 },
+            totalBasePowerKw: -720,
+          },
+        ],
+        engineState: {
+          tickCount: 600,
+          simTimeSec: 10,
+          savedAtMs: 20000,
+          speed: 1,
+          materials: { iron_ingot: 100 },
+          warehouse: { iron_ingot: 100 },
+          unlockedTechIds: ['basic_industry'],
+          activeTechId: null,
+          techProgress: {},
+          solarSails: 0,
+          nodeStates: {},
+          edgeStates: {},
+        },
+      },
+    };
+
+    const migrated = migrateAndValidateEnvelope(legacyV2);
+    expect(migrated.ok).toBe(true);
+    if (!migrated.ok) return;
+
+    expect(migrated.migratedFrom).toBe(2);
+    expect(migrated.envelope.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+
+    const edge = migrated.envelope.payload.graphs['board-1'].edges[0];
+    expect(edge.data?.paidCost).toEqual({ belt_mk2: 3 });
+    expect(edge.data?.sorterPaidCost).toEqual({ sorter_mk2: 2 });
+
+    const bp = migrated.envelope.payload.savedBlueprints?.[0];
+    expect(bp?.buildCost).toEqual({
+      arc_smelter: 2,
+      belt_mk2: 4,
+      sorter_mk1: 1,
+    });
+
+    // Starter buildings seeded once into empty legacy building bag
+    expect(migrated.envelope.payload.engineState?.warehouse?.belt_mk1).toBeGreaterThan(0);
+    expect(migrated.envelope.payload.engineState?.warehouse?.miner_mk1).toBeGreaterThan(0);
+
+    // Re-importing a v3 save whose building bag was emptied must NOT re-seed starter buildings
+    const emptiedV3 = {
+      ...migrated.envelope,
+      payload: {
+        ...migrated.envelope.payload,
+        engineState: {
+          ...migrated.envelope.payload.engineState!,
+          warehouse: { iron_ingot: 100 },
+        },
+      },
+    };
+    const reParsed = migrateAndValidateEnvelope(emptiedV3);
+    expect(reParsed.ok).toBe(true);
+    if (reParsed.ok) {
+      expect(reParsed.envelope.payload.engineState?.warehouse?.belt_mk1).toBeUndefined();
+    }
   });
 });

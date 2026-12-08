@@ -11,7 +11,7 @@ import {
 import {
   computeSorterBuildCost,
 } from '@/data/sorters';
-import type { ItemId } from '@/data/items';
+import { ITEMS_LIST, type ItemId } from '@/data/items';
 import { INITIAL_UNLOCKED_TECHS, TECH_TREE_LIST, type TechId } from '@/data/techTree';
 import type { EngineTelemetrySnapshot, NodeRuntimeMetrics } from '@/engine/protocol';
 import { useAuthStore } from '@/stores/useAuthStore';
@@ -94,27 +94,11 @@ function setRuntimeContext(options: {
 }
 
 function makeRichWarehouse(amount = 500): Partial<Record<ItemId, number>> {
-  return {
-    iron_ingot: amount,
-    copper_ingot: amount,
-    stone_brick: amount,
-    glass: amount,
-    steel: amount,
-    titanium_ingot: amount,
-    titanium_alloy: amount,
-    titanium_glass: amount,
-    gear: amount,
-    magnetic_coil: amount,
-    circuit_board: amount,
-    electric_motor: amount,
-    electromagnetic_turbine: amount,
-    super_magnetic_ring: amount,
-    processor: amount,
-    frame_material: amount,
-    graphene: amount,
-    quantum_chip: amount,
-    strange_matter: amount,
-  };
+  const wh: Partial<Record<ItemId, number>> = {};
+  for (const item of ITEMS_LIST) {
+    wh[item.id] = amount;
+  }
+  return wh;
 }
 
 describe('V3 Pure Geometric Layout Undo/Redo (Ctrl+Z / Ctrl+Y)', () => {
@@ -853,7 +837,7 @@ describe('Security & Economy Fixes: Zero-Segment Belt, Tunnels, Vehicles, Bluepr
     });
     expect(ilsCost.logistics_drone).toBeUndefined();
     expect(ilsCost.logistics_vessel).toBeUndefined();
-    expect(ilsCost).toEqual(BUILDINGS_BY_ID.interstellar_logistics_station.buildCost);
+    expect(ilsCost).toEqual({ interstellar_logistics_station: 1 });
   });
 
   it('sanitizes forged blueprints, recomputes true node + belt costs, rejects forbidden nodes/half tunnels, and enforces tech locks on placement/paste', () => {
@@ -911,8 +895,9 @@ describe('Security & Economy Fixes: Zero-Segment Belt, Tunnels, Vehicles, Bluepr
       expect(sanitized.spec.internalEdges[0].paidCost).toEqual(
         computeBeltBuildCost(3, 2),
       );
-      expect(sanitized.spec.buildCost.graphene).toBe(2);
-      expect(sanitized.spec.buildCost.iron_ingot).toBeGreaterThan(200);
+      expect(sanitized.spec.buildCost.belt_mk3).toBe(2);
+      expect(sanitized.spec.buildCost.arc_smelter).toBe(64);
+      expect(sanitized.spec.buildCost.planetary_logistics_station).toBe(1);
       expect(sanitized.spec.totalBasePowerKw).toBe(
         BUILDINGS_BY_ID.arc_smelter.powerKw * 64 +
           BUILDINGS_BY_ID.planetary_logistics_station.powerKw,
@@ -1083,7 +1068,8 @@ describe('Security & Economy Fixes: Zero-Segment Belt, Tunnels, Vehicles, Bluepr
     expect(fullPack.ok).toBe(true);
     if (fullPack.ok) {
       const spec = fullPack.node.data.blueprint!;
-      expect(spec.buildCost.electromagnetic_turbine).toBe(2);
+      expect(spec.buildCost.belt_mk2).toBe(2);
+      expect(spec.buildCost.underground_tunnel).toBe(1);
       expect(spec.inputPorts[0]?.kind).toBe('item');
 
       expect(useGraphStore.getState().unpackBlueprintNode(fullPack.node.id)).toBe(true);
@@ -1126,8 +1112,8 @@ describe('Security & Economy Fixes: Zero-Segment Belt, Tunnels, Vehicles, Bluepr
     const whBeforeConfig = { ...useRuntimeStore.getState().global.warehouse };
     expect(tryUpdateNodeConfig(smelter.id, { recipeId: 'smelt_copper_ingot' })).toBe(true);
     expect(useGraphStore.getState().graphs[activeBoardId].edges).toHaveLength(0);
-    expect(useRuntimeStore.getState().global.warehouse.iron_ingot).toBe(
-      (whBeforeConfig.iron_ingot ?? 0) + (beltCost.iron_ingot ?? 0),
+    expect(useRuntimeStore.getState().global.warehouse.belt_mk1).toBe(
+      (whBeforeConfig.belt_mk1 ?? 0) + (beltCost.belt_mk1 ?? 0),
     );
 
     // Storage shrink guard when storageUsedSlots > target capacity
@@ -1165,9 +1151,8 @@ describe('Security & Economy Fixes: Zero-Segment Belt, Tunnels, Vehicles, Bluepr
     useGraphStore.getState().addBuildingNode('wind_turbine', { x: 300, y: 300 });
     const whBeforeDemolishBoard = { ...useRuntimeStore.getState().global.warehouse };
     expect(demolishBoardWithRefund(expBoard.id)).toBe(true);
-    expect(useRuntimeStore.getState().global.warehouse.iron_ingot).toBe(
-      (whBeforeDemolishBoard.iron_ingot ?? 0) +
-        (BUILDINGS_BY_ID.wind_turbine.buildCost.iron_ingot ?? 0),
+    expect(useRuntimeStore.getState().global.warehouse.wind_turbine).toBe(
+      (whBeforeDemolishBoard.wind_turbine ?? 0) + 1,
     );
 
     // computeSaveSummary aggregates power across all planets in boardsPower
@@ -1529,21 +1514,24 @@ describe('V5 Store Actions, Persistence Migration & Blueprint Sanitization', () 
     expect(clawEdge.data?.sorterCount).toBe(2);
     expect(clawEdge.data?.sorterTier).toBe(1);
     expect(clawEdge.data?.sorterPaidCost).toEqual(computeSorterBuildCost(1, 2));
-    expect(useRuntimeStore.getState().global.warehouse.circuit_board).toBe(
-      (whBeforeClawBelt.circuit_board ?? 0) - 2,
+    expect(useRuntimeStore.getState().global.warehouse.sorter_mk1).toBe(
+      (whBeforeClawBelt.sorter_mk1 ?? 0) - 2,
     );
 
-    // 3. Upgrade edge sorters Mk.I -> Mk.III -> Mk.I with exact net settlement
+    // 3. Upgrade edge sorters Mk.I -> Mk.III -> Mk.I with exact finished-sorter swap
     expect(tryUpgradeEdgeSorterTier(clawEdge.id, 3)).toBe(true);
-    expect(useRuntimeStore.getState().global.warehouse.electric_motor).toBe(
-      (whBeforeClawBelt.electric_motor ?? 0) - 2,
+    expect(useRuntimeStore.getState().global.warehouse.sorter_mk3).toBe(
+      (whBeforeClawBelt.sorter_mk3 ?? 0) - 2,
     );
-    expect(useRuntimeStore.getState().global.warehouse.electromagnetic_turbine).toBe(
-      (whBeforeClawBelt.electromagnetic_turbine ?? 0) - 2,
+    expect(useRuntimeStore.getState().global.warehouse.sorter_mk1).toBe(
+      whBeforeClawBelt.sorter_mk1,
     );
     expect(tryUpgradeEdgeSorterTier(clawEdge.id, 1)).toBe(true);
-    expect(useRuntimeStore.getState().global.warehouse.electric_motor).toBe(
-      whBeforeClawBelt.electric_motor,
+    expect(useRuntimeStore.getState().global.warehouse.sorter_mk3).toBe(
+      whBeforeClawBelt.sorter_mk3,
+    );
+    expect(useRuntimeStore.getState().global.warehouse.sorter_mk1).toBe(
+      (whBeforeClawBelt.sorter_mk1 ?? 0) - 2,
     );
 
     // 4. Select assembler node -> batch-upgrade attached port sorters to max unlocked (Mk.IV)

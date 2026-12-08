@@ -84,7 +84,52 @@ export type ItemId =
   | 'critical_photon'
   | 'antimatter'
   | 'antimatter_fuel_rod'
-  | 'universe_matrix';
+  | 'universe_matrix'
+  // Manufactured buildings, belts & sorters (stored in dedicated building bag)
+  | 'belt_mk1'
+  | 'belt_mk2'
+  | 'belt_mk3'
+  | 'sorter_mk1'
+  | 'sorter_mk2'
+  | 'sorter_mk3'
+  | 'sorter_mk4'
+  | 'miner_mk1'
+  | 'miner_mk2'
+  | 'water_pump'
+  | 'oil_extractor'
+  | 'orbital_collector'
+  | 'arc_smelter'
+  | 'plane_smelter'
+  | 'assembler_mk1'
+  | 'assembler_mk2'
+  | 'assembler_mk3'
+  | 'oil_refinery'
+  | 'chemical_plant'
+  | 'chemical_plant_mk2'
+  | 'particle_collider'
+  | 'fractionator'
+  | 'splitter'
+  | 'spray_coater'
+  | 'automatic_piler'
+  | 'traffic_monitor'
+  | 'underground_tunnel'
+  | 'storage_mk1'
+  | 'storage_mk2'
+  | 'fluid_tank'
+  | 'planetary_logistics_station'
+  | 'interstellar_logistics_station'
+  | 'wind_turbine'
+  | 'solar_panel'
+  | 'geothermal_power_plant'
+  | 'thermal_power_plant'
+  | 'energy_exchanger'
+  | 'mini_fusion_plant'
+  | 'artificial_star'
+  | 'matrix_lab'
+  | 'matrix_lab_mk2'
+  | 'em_rail_ejector'
+  | 'ray_receiver'
+  | 'vertical_launching_silo';
 
 export type ItemCategory =
   | 'raw'
@@ -92,7 +137,8 @@ export type ItemCategory =
   | 'fluid'
   | 'component'
   | 'chemical'
-  | 'endgame';
+  | 'endgame'
+  | 'building';
 
 export type ItemState = 'solid' | 'fluid';
 
@@ -105,6 +151,8 @@ export interface ItemDef {
   tone: SemanticTone;
   /** Max items per inventory slot (DSP-style stack size: 100 or 200) */
   stackSize: number;
+  /** Icon folder hint when rendered via GameIcon (defaults to 'item') */
+  iconKind?: 'item' | 'building';
   /** Fuel consumption rate (/min) inside thermal_power_plant (+2.16 MW) */
   fuelBurnRatePerMin?: number;
   /** Proliferator spray tier (1..3) for proliferator_mk1..mk3 */
@@ -114,6 +162,7 @@ export interface ItemDef {
 }
 
 export const BACKPACK_SLOT_LIMIT = 20;
+export const BUILDING_BAG_SLOT_LIMIT = 24;
 export const STORAGE_SLOTS_PER_STACK = 30;
 export const STORAGE_MK2_SLOTS_PER_STACK = 60;
 export const FLUID_TANK_SLOTS_PER_STACK = 50;
@@ -894,6 +943,448 @@ export const ITEMS_LIST: ItemDef[] = [
     tone: 'blue',
     stackSize: 200,
   },
+
+  // Manufactured Buildings, Belts & Sorters (dedicated building bag)
+  {
+    id: 'belt_mk1',
+    name: '黄带 Mk.I',
+    shortCode: 'B1',
+    category: 'building',
+    state: 'solid',
+    tone: 'orange',
+    stackSize: 300,
+    iconKind: 'building',
+  },
+  {
+    id: 'belt_mk2',
+    name: '绿带 Mk.II',
+    shortCode: 'B2',
+    category: 'building',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 300,
+    iconKind: 'building',
+  },
+  {
+    id: 'belt_mk3',
+    name: '蓝带 Mk.III',
+    shortCode: 'B3',
+    category: 'building',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 300,
+    iconKind: 'building',
+  },
+  {
+    id: 'sorter_mk1',
+    name: '分拣器 Mk.I',
+    shortCode: '爪I',
+    category: 'building',
+    state: 'solid',
+    tone: 'orange',
+    stackSize: 100,
+    iconKind: 'building',
+  },
+  {
+    id: 'sorter_mk2',
+    name: '高速分拣器 Mk.II',
+    shortCode: '爪II',
+    category: 'building',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 100,
+    iconKind: 'building',
+  },
+  {
+    id: 'sorter_mk3',
+    name: '极速分拣器 Mk.III',
+    shortCode: '爪III',
+    category: 'building',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 100,
+    iconKind: 'building',
+  },
+  {
+    id: 'sorter_mk4',
+    name: '集装分拣器 Mk.IV',
+    shortCode: '爪IV',
+    category: 'building',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 100,
+    iconKind: 'building',
+  },
+  {
+    id: 'miner_mk1',
+    name: '采矿机 Mk.I',
+    shortCode: 'MIN',
+    category: 'building',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 50,
+    iconKind: 'building',
+  },
+  {
+    id: 'miner_mk2',
+    name: '大型采矿机',
+    shortCode: 'MN2',
+    category: 'building',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 20,
+    iconKind: 'building',
+  },
+  {
+    id: 'water_pump',
+    name: '抽水站',
+    shortCode: 'PMP',
+    category: 'building',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 30,
+    iconKind: 'building',
+  },
+  {
+    id: 'oil_extractor',
+    name: '原油萃取站',
+    shortCode: 'OIL',
+    category: 'building',
+    state: 'solid',
+    tone: 'orange',
+    stackSize: 20,
+    iconKind: 'building',
+  },
+  {
+    id: 'orbital_collector',
+    name: '轨道采集器',
+    shortCode: 'ORB',
+    category: 'building',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 10,
+    iconKind: 'building',
+  },
+  {
+    id: 'arc_smelter',
+    name: '电弧熔炉',
+    shortCode: 'SML',
+    category: 'building',
+    state: 'solid',
+    tone: 'orange',
+    stackSize: 50,
+    iconKind: 'building',
+  },
+  {
+    id: 'plane_smelter',
+    name: '位面熔炉',
+    shortCode: 'PSM',
+    category: 'building',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 30,
+    iconKind: 'building',
+  },
+  {
+    id: 'assembler_mk1',
+    name: '制造台 Mk.I',
+    shortCode: 'AS1',
+    category: 'building',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 50,
+    iconKind: 'building',
+  },
+  {
+    id: 'assembler_mk2',
+    name: '制造台 Mk.II',
+    shortCode: 'AS2',
+    category: 'building',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 50,
+    iconKind: 'building',
+  },
+  {
+    id: 'assembler_mk3',
+    name: '制造台 Mk.III',
+    shortCode: 'AS3',
+    category: 'building',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 50,
+    iconKind: 'building',
+  },
+  {
+    id: 'oil_refinery',
+    name: '原油精炼厂',
+    shortCode: 'REF',
+    category: 'building',
+    state: 'solid',
+    tone: 'orange',
+    stackSize: 30,
+    iconKind: 'building',
+  },
+  {
+    id: 'chemical_plant',
+    name: '化工厂',
+    shortCode: 'CHM',
+    category: 'building',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 30,
+    iconKind: 'building',
+  },
+  {
+    id: 'chemical_plant_mk2',
+    name: '量子化工厂',
+    shortCode: 'CH2',
+    category: 'building',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 30,
+    iconKind: 'building',
+  },
+  {
+    id: 'particle_collider',
+    name: '微型粒子对撞机',
+    shortCode: 'COL',
+    category: 'building',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 20,
+    iconKind: 'building',
+  },
+  {
+    id: 'fractionator',
+    name: '分馏塔',
+    shortCode: 'FRC',
+    category: 'building',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 30,
+    iconKind: 'building',
+  },
+  {
+    id: 'splitter',
+    name: '四向分流器',
+    shortCode: 'SPL',
+    category: 'building',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 50,
+    iconKind: 'building',
+  },
+  {
+    id: 'spray_coater',
+    name: '喷涂机',
+    shortCode: 'SPR',
+    category: 'building',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 50,
+    iconKind: 'building',
+  },
+  {
+    id: 'automatic_piler',
+    name: '自动集装机',
+    shortCode: 'PIL',
+    category: 'building',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 50,
+    iconKind: 'building',
+  },
+  {
+    id: 'traffic_monitor',
+    name: '流速监测器',
+    shortCode: 'MON',
+    category: 'building',
+    state: 'solid',
+    tone: 'orange',
+    stackSize: 50,
+    iconKind: 'building',
+  },
+  {
+    id: 'underground_tunnel',
+    name: '地下隧道',
+    shortCode: 'TUN',
+    category: 'building',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 50,
+    iconKind: 'building',
+  },
+  {
+    id: 'storage_mk1',
+    name: '储物仓 / 缓冲罐',
+    shortCode: 'STR',
+    category: 'building',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 50,
+    iconKind: 'building',
+  },
+  {
+    id: 'storage_mk2',
+    name: '大型储物仓',
+    shortCode: 'ST2',
+    category: 'building',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 30,
+    iconKind: 'building',
+  },
+  {
+    id: 'fluid_tank',
+    name: '储液罐',
+    shortCode: 'TNK',
+    category: 'building',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 30,
+    iconKind: 'building',
+  },
+  {
+    id: 'planetary_logistics_station',
+    name: '行星内物流站',
+    shortCode: 'PLS',
+    category: 'building',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 10,
+    iconKind: 'building',
+  },
+  {
+    id: 'interstellar_logistics_station',
+    name: '星际物流站',
+    shortCode: 'ILS',
+    category: 'building',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 10,
+    iconKind: 'building',
+  },
+  {
+    id: 'wind_turbine',
+    name: '风力涡轮机',
+    shortCode: 'WND',
+    category: 'building',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 50,
+    iconKind: 'building',
+  },
+  {
+    id: 'solar_panel',
+    name: '太阳能板',
+    shortCode: 'SOL',
+    category: 'building',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 50,
+    iconKind: 'building',
+  },
+  {
+    id: 'geothermal_power_plant',
+    name: '地热发电站',
+    shortCode: 'GEO',
+    category: 'building',
+    state: 'solid',
+    tone: 'orange',
+    stackSize: 20,
+    iconKind: 'building',
+  },
+  {
+    id: 'thermal_power_plant',
+    name: '火力发电厂',
+    shortCode: 'THM',
+    category: 'building',
+    state: 'solid',
+    tone: 'orange',
+    stackSize: 30,
+    iconKind: 'building',
+  },
+  {
+    id: 'energy_exchanger',
+    name: '能量枢纽',
+    shortCode: 'EXC',
+    category: 'building',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 10,
+    iconKind: 'building',
+  },
+  {
+    id: 'mini_fusion_plant',
+    name: '微型聚变发电站',
+    shortCode: 'FUS',
+    category: 'building',
+    state: 'solid',
+    tone: 'teal',
+    stackSize: 20,
+    iconKind: 'building',
+  },
+  {
+    id: 'artificial_star',
+    name: '人造恒星',
+    shortCode: 'SUN',
+    category: 'building',
+    state: 'solid',
+    tone: 'red',
+    stackSize: 10,
+    iconKind: 'building',
+  },
+  {
+    id: 'matrix_lab',
+    name: '矩阵研究站',
+    shortCode: 'LAB',
+    category: 'building',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 50,
+    iconKind: 'building',
+  },
+  {
+    id: 'matrix_lab_mk2',
+    name: '自演化研究站',
+    shortCode: 'LB2',
+    category: 'building',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 30,
+    iconKind: 'building',
+  },
+  {
+    id: 'em_rail_ejector',
+    name: '电磁轨道弹射器',
+    shortCode: 'EMR',
+    category: 'building',
+    state: 'solid',
+    tone: 'orange',
+    stackSize: 20,
+    iconKind: 'building',
+  },
+  {
+    id: 'ray_receiver',
+    name: '射线接收站',
+    shortCode: 'RAY',
+    category: 'building',
+    state: 'solid',
+    tone: 'purple',
+    stackSize: 20,
+    iconKind: 'building',
+  },
+  {
+    id: 'vertical_launching_silo',
+    name: '垂直发射井',
+    shortCode: 'SLO',
+    category: 'building',
+    state: 'solid',
+    tone: 'orange',
+    stackSize: 10,
+    iconKind: 'building',
+  },
 ];
 
 export const ITEMS_BY_ID: Record<ItemId, ItemDef> = Object.fromEntries(
@@ -940,6 +1431,18 @@ export const STARTER_MATERIALS: MaterialPool = {
   titanium_glass: 0,
   quantum_chip: 0,
   strange_matter: 0,
+};
+
+/** Starter finished buildings & logistics gear placed in the dedicated building bag */
+export const STARTER_BUILDINGS: Partial<Record<ItemId, number>> = {
+  belt_mk1: 40,
+  sorter_mk1: 20,
+  miner_mk1: 2,
+  arc_smelter: 4,
+  assembler_mk1: 3,
+  wind_turbine: 4,
+  storage_mk1: 2,
+  matrix_lab: 1,
 };
 
 export const THERMAL_FUEL_IDS: ItemId[] = [
@@ -1063,6 +1566,18 @@ export function isBuildingMaterial(itemId: ItemId): itemId is BuildingMaterialId
   return Boolean(ITEMS_BY_ID[itemId]?.isBuildingMaterial);
 }
 
+export function isBuildingItem(itemId: ItemId): boolean {
+  return ITEMS_BY_ID[itemId]?.category === 'building';
+}
+
+export function isLogisticsCarrierItem(itemId: ItemId): boolean {
+  return (
+    itemId === 'logistics_bot' ||
+    itemId === 'logistics_drone' ||
+    itemId === 'logistics_vessel'
+  );
+}
+
 /**
  * Additional non-MaterialPool components consumed in building or belt buildCost
  * (kept separate from BUILDING_MATERIAL_IDS to preserve the 16-item MaterialPool contract).
@@ -1130,6 +1645,38 @@ export function calcInventoryUsedSlots(
   return slots;
 }
 
+export function calcMaterialBackpackUsedSlots(
+  inventory: Partial<Record<ItemId, number>>,
+): number {
+  let slots = 0;
+  for (const [id, qty] of Object.entries(inventory)) {
+    if (
+      typeof qty === 'number' &&
+      qty > 0.0001 &&
+      !isBuildingItem(id as ItemId)
+    ) {
+      slots += calcItemSlots(id as ItemId, qty);
+    }
+  }
+  return slots;
+}
+
+export function calcBuildingBagUsedSlots(
+  inventory: Partial<Record<ItemId, number>>,
+): number {
+  let slots = 0;
+  for (const [id, qty] of Object.entries(inventory)) {
+    if (
+      typeof qty === 'number' &&
+      qty > 0.0001 &&
+      isBuildingItem(id as ItemId)
+    ) {
+      slots += calcItemSlots(id as ItemId, qty);
+    }
+  }
+  return slots;
+}
+
 /**
  * Maximum additional units of `itemId` that can fit within `slotLimit` slots,
  * taking into account both remaining space in the current partial stack and empty slots.
@@ -1142,6 +1689,35 @@ export function calcSlotHeadroom(
   const stackSize = getItemStackSize(itemId);
   const current = Math.max(0, inventory[itemId] ?? 0);
   const usedSlots = calcInventoryUsedSlots(inventory);
+
+  let partialSpace = 0;
+  if (current > 0.0001) {
+    const itemSlots = Math.ceil(current / stackSize);
+    partialSpace = Math.max(0, itemSlots * stackSize - current);
+  }
+
+  const freeSlots = Math.max(0, slotLimit - usedSlots);
+  return partialSpace + freeSlots * stackSize;
+}
+
+/**
+ * Partitioned player-inventory headroom:
+ * - Material items (`!isBuildingItem`) consume `materialSlotLimit`.
+ * - Building/belt/sorter items (`isBuildingItem`) consume `buildingSlotLimit`.
+ */
+export function calcPartitionedSlotHeadroom(
+  inventory: Partial<Record<ItemId, number>>,
+  itemId: ItemId,
+  materialSlotLimit: number,
+  buildingSlotLimit: number,
+): number {
+  const isBld = isBuildingItem(itemId);
+  const slotLimit = isBld ? buildingSlotLimit : materialSlotLimit;
+  const stackSize = getItemStackSize(itemId);
+  const current = Math.max(0, inventory[itemId] ?? 0);
+  const usedSlots = isBld
+    ? calcBuildingBagUsedSlots(inventory)
+    : calcMaterialBackpackUsedSlots(inventory);
 
   let partialSpace = 0;
   if (current > 0.0001) {

@@ -1,5 +1,7 @@
+import type { BeltTier } from './belts';
 import type { BuildingId } from './buildings';
 import type { ItemId } from './items';
+import type { SorterTier } from './sorters';
 
 export type RecipeId =
   | 'smelt_iron_ingot'
@@ -76,7 +78,52 @@ export type RecipeId =
   | 'matrix_yellow'
   | 'matrix_purple'
   | 'matrix_green'
-  | 'matrix_white';
+  | 'matrix_white'
+  // Manufactured buildings, belts & sorters (assembler recipes, speedupOnly)
+  | 'build_belt_mk1'
+  | 'build_belt_mk2'
+  | 'build_belt_mk3'
+  | 'build_sorter_mk1'
+  | 'build_sorter_mk2'
+  | 'build_sorter_mk3'
+  | 'build_sorter_mk4'
+  | 'build_miner_mk1'
+  | 'build_miner_mk2'
+  | 'build_water_pump'
+  | 'build_oil_extractor'
+  | 'build_orbital_collector'
+  | 'build_arc_smelter'
+  | 'build_plane_smelter'
+  | 'build_assembler_mk1'
+  | 'build_assembler_mk2'
+  | 'build_assembler_mk3'
+  | 'build_oil_refinery'
+  | 'build_chemical_plant'
+  | 'build_chemical_plant_mk2'
+  | 'build_particle_collider'
+  | 'build_fractionator'
+  | 'build_splitter'
+  | 'build_spray_coater'
+  | 'build_automatic_piler'
+  | 'build_traffic_monitor'
+  | 'build_underground_tunnel'
+  | 'build_storage_mk1'
+  | 'build_storage_mk2'
+  | 'build_fluid_tank'
+  | 'build_planetary_logistics_station'
+  | 'build_interstellar_logistics_station'
+  | 'build_wind_turbine'
+  | 'build_solar_panel'
+  | 'build_geothermal_power_plant'
+  | 'build_thermal_power_plant'
+  | 'build_energy_exchanger'
+  | 'build_mini_fusion_plant'
+  | 'build_artificial_star'
+  | 'build_matrix_lab'
+  | 'build_matrix_lab_mk2'
+  | 'build_em_rail_ejector'
+  | 'build_ray_receiver'
+  | 'build_vertical_launching_silo';
 
 export interface RecipeSlot {
   itemId: ItemId;
@@ -977,6 +1024,658 @@ export const RECIPES_LIST: RecipeDef[] = [
     outputs: [{ itemId: 'universe_matrix', amount: 1 }],
     handCraftable: false,
   },
+
+  // 7. Manufactured Belts, Sorters & Buildings (Assembler Mall Recipes — DSP speedupOnly)
+  {
+    id: 'build_belt_mk1',
+    name: '黄带 Mk.I',
+    facility: 'assembler',
+    durationSec: 1.0,
+    inputs: [
+      { itemId: 'iron_ingot', amount: 2 },
+      { itemId: 'gear', amount: 1 },
+    ],
+    outputs: [{ itemId: 'belt_mk1', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_belt_mk2',
+    name: '绿带 Mk.II',
+    facility: 'assembler',
+    durationSec: 1.0,
+    inputs: [
+      { itemId: 'belt_mk1', amount: 1 },
+      { itemId: 'electromagnetic_turbine', amount: 1 },
+    ],
+    outputs: [{ itemId: 'belt_mk2', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_belt_mk3',
+    name: '蓝带 Mk.III',
+    facility: 'assembler',
+    durationSec: 1.0,
+    inputs: [
+      { itemId: 'belt_mk2', amount: 1 },
+      { itemId: 'super_magnetic_ring', amount: 1 },
+      { itemId: 'graphene', amount: 1 },
+    ],
+    outputs: [{ itemId: 'belt_mk3', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_sorter_mk1',
+    name: '分拣器 Mk.I',
+    facility: 'assembler',
+    durationSec: 1.0,
+    inputs: [
+      { itemId: 'iron_ingot', amount: 1 },
+      { itemId: 'circuit_board', amount: 1 },
+    ],
+    outputs: [{ itemId: 'sorter_mk1', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_sorter_mk2',
+    name: '高速分拣器 Mk.II',
+    facility: 'assembler',
+    durationSec: 1.0,
+    inputs: [
+      { itemId: 'sorter_mk1', amount: 1 },
+      { itemId: 'electric_motor', amount: 1 },
+    ],
+    outputs: [{ itemId: 'sorter_mk2', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_sorter_mk3',
+    name: '极速分拣器 Mk.III',
+    facility: 'assembler',
+    durationSec: 1.0,
+    inputs: [
+      { itemId: 'sorter_mk2', amount: 1 },
+      { itemId: 'electromagnetic_turbine', amount: 1 },
+    ],
+    outputs: [{ itemId: 'sorter_mk3', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_sorter_mk4',
+    name: '集装分拣器 Mk.IV',
+    facility: 'assembler',
+    durationSec: 1.0,
+    inputs: [
+      { itemId: 'sorter_mk3', amount: 1 },
+      { itemId: 'super_magnetic_ring', amount: 1 },
+      { itemId: 'processor', amount: 1 },
+    ],
+    outputs: [{ itemId: 'sorter_mk4', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_miner_mk1',
+    name: '采矿机 Mk.I',
+    facility: 'assembler',
+    durationSec: 3.0,
+    inputs: [
+      { itemId: 'iron_ingot', amount: 8 },
+      { itemId: 'circuit_board', amount: 4 },
+      { itemId: 'magnetic_coil', amount: 4 },
+      { itemId: 'gear', amount: 4 },
+    ],
+    outputs: [{ itemId: 'miner_mk1', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_miner_mk2',
+    name: '大型采矿机',
+    facility: 'assembler',
+    durationSec: 8.0,
+    inputs: [
+      { itemId: 'titanium_alloy', amount: 16 },
+      { itemId: 'frame_material', amount: 8 },
+      { itemId: 'super_magnetic_ring', amount: 12 },
+      { itemId: 'processor', amount: 8 },
+    ],
+    outputs: [{ itemId: 'miner_mk2', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_water_pump',
+    name: '抽水站',
+    facility: 'assembler',
+    durationSec: 4.0,
+    inputs: [
+      { itemId: 'iron_ingot', amount: 12 },
+      { itemId: 'stone_brick', amount: 8 },
+      { itemId: 'circuit_board', amount: 4 },
+      { itemId: 'plasma_exciter', amount: 2 },
+    ],
+    outputs: [{ itemId: 'water_pump', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_oil_extractor',
+    name: '原油萃取站',
+    facility: 'assembler',
+    durationSec: 5.0,
+    inputs: [
+      { itemId: 'iron_ingot', amount: 20 },
+      { itemId: 'stone_brick', amount: 16 },
+      { itemId: 'circuit_board', amount: 8 },
+      { itemId: 'gear', amount: 8 },
+      { itemId: 'plasma_exciter', amount: 4 },
+    ],
+    outputs: [{ itemId: 'oil_extractor', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_orbital_collector',
+    name: '轨道采集器',
+    facility: 'assembler',
+    durationSec: 12.0,
+    inputs: [
+      { itemId: 'titanium_alloy', amount: 32 },
+      { itemId: 'super_magnetic_ring', amount: 24 },
+      { itemId: 'reinforced_thruster', amount: 8 },
+      { itemId: 'processor', amount: 16 },
+    ],
+    outputs: [{ itemId: 'orbital_collector', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_arc_smelter',
+    name: '电弧熔炉',
+    facility: 'assembler',
+    durationSec: 3.0,
+    inputs: [
+      { itemId: 'iron_ingot', amount: 8 },
+      { itemId: 'stone_brick', amount: 4 },
+      { itemId: 'circuit_board', amount: 4 },
+      { itemId: 'magnetic_coil', amount: 4 },
+    ],
+    outputs: [{ itemId: 'arc_smelter', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_plane_smelter',
+    name: '位面熔炉',
+    facility: 'assembler',
+    durationSec: 5.0,
+    inputs: [
+      { itemId: 'arc_smelter', amount: 1 },
+      { itemId: 'titanium_alloy', amount: 12 },
+      { itemId: 'frame_material', amount: 8 },
+      { itemId: 'super_magnetic_ring', amount: 8 },
+      { itemId: 'processor', amount: 8 },
+    ],
+    outputs: [{ itemId: 'plane_smelter', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_assembler_mk1',
+    name: '制造台 Mk.I',
+    facility: 'assembler',
+    durationSec: 2.0,
+    inputs: [
+      { itemId: 'iron_ingot', amount: 8 },
+      { itemId: 'gear', amount: 8 },
+      { itemId: 'circuit_board', amount: 4 },
+    ],
+    outputs: [{ itemId: 'assembler_mk1', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_assembler_mk2',
+    name: '制造台 Mk.II',
+    facility: 'assembler',
+    durationSec: 3.0,
+    inputs: [
+      { itemId: 'assembler_mk1', amount: 1 },
+      { itemId: 'iron_ingot', amount: 8 },
+      { itemId: 'gear', amount: 4 },
+      { itemId: 'circuit_board', amount: 4 },
+      { itemId: 'magnetic_coil', amount: 8 },
+    ],
+    outputs: [{ itemId: 'assembler_mk2', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_assembler_mk3',
+    name: '制造台 Mk.III',
+    facility: 'assembler',
+    durationSec: 4.0,
+    inputs: [
+      { itemId: 'assembler_mk2', amount: 1 },
+      { itemId: 'titanium_alloy', amount: 16 },
+      { itemId: 'processor', amount: 12 },
+      { itemId: 'super_magnetic_ring', amount: 8 },
+      { itemId: 'graphene', amount: 16 },
+    ],
+    outputs: [{ itemId: 'assembler_mk3', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_oil_refinery',
+    name: '原油精炼厂',
+    facility: 'assembler',
+    durationSec: 5.0,
+    inputs: [
+      { itemId: 'iron_ingot', amount: 20 },
+      { itemId: 'stone_brick', amount: 16 },
+      { itemId: 'circuit_board', amount: 8 },
+      { itemId: 'plasma_exciter', amount: 6 },
+    ],
+    outputs: [{ itemId: 'oil_refinery', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_chemical_plant',
+    name: '化工厂',
+    facility: 'assembler',
+    durationSec: 5.0,
+    inputs: [
+      { itemId: 'iron_ingot', amount: 16 },
+      { itemId: 'stone_brick', amount: 16 },
+      { itemId: 'circuit_board', amount: 8 },
+      { itemId: 'copper_ingot', amount: 8 },
+    ],
+    outputs: [{ itemId: 'chemical_plant', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_chemical_plant_mk2',
+    name: '量子化工厂',
+    facility: 'assembler',
+    durationSec: 6.0,
+    inputs: [
+      { itemId: 'chemical_plant', amount: 1 },
+      { itemId: 'titanium_alloy', amount: 16 },
+      { itemId: 'titanium_glass', amount: 16 },
+      { itemId: 'super_magnetic_ring', amount: 12 },
+      { itemId: 'processor', amount: 12 },
+    ],
+    outputs: [{ itemId: 'chemical_plant_mk2', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_particle_collider',
+    name: '微型粒子对撞机',
+    facility: 'assembler',
+    durationSec: 10.0,
+    inputs: [
+      { itemId: 'titanium_alloy', amount: 40 },
+      { itemId: 'frame_material', amount: 32 },
+      { itemId: 'super_magnetic_ring', amount: 40 },
+      { itemId: 'graphene', amount: 20 },
+      { itemId: 'processor', amount: 16 },
+    ],
+    outputs: [{ itemId: 'particle_collider', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_fractionator',
+    name: '分馏塔',
+    facility: 'assembler',
+    durationSec: 3.0,
+    inputs: [
+      { itemId: 'steel', amount: 16 },
+      { itemId: 'stone_brick', amount: 8 },
+      { itemId: 'glass', amount: 8 },
+      { itemId: 'processor', amount: 4 },
+    ],
+    outputs: [{ itemId: 'fractionator', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_splitter',
+    name: '四向分流器',
+    facility: 'assembler',
+    durationSec: 2.0,
+    inputs: [
+      { itemId: 'iron_ingot', amount: 6 },
+      { itemId: 'gear', amount: 4 },
+      { itemId: 'circuit_board', amount: 2 },
+    ],
+    outputs: [{ itemId: 'splitter', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_spray_coater',
+    name: '喷涂机',
+    facility: 'assembler',
+    durationSec: 3.0,
+    inputs: [
+      { itemId: 'steel', amount: 8 },
+      { itemId: 'gear', amount: 8 },
+      { itemId: 'circuit_board', amount: 4 },
+      { itemId: 'glass', amount: 4 },
+    ],
+    outputs: [{ itemId: 'spray_coater', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_automatic_piler',
+    name: '自动集装机',
+    facility: 'assembler',
+    durationSec: 4.0,
+    inputs: [
+      { itemId: 'steel', amount: 12 },
+      { itemId: 'gear', amount: 8 },
+      { itemId: 'super_magnetic_ring', amount: 4 },
+      { itemId: 'processor', amount: 4 },
+    ],
+    outputs: [{ itemId: 'automatic_piler', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_traffic_monitor',
+    name: '流速监测器',
+    facility: 'assembler',
+    durationSec: 2.0,
+    inputs: [
+      { itemId: 'iron_ingot', amount: 6 },
+      { itemId: 'gear', amount: 4 },
+      { itemId: 'magnetic_coil', amount: 2 },
+      { itemId: 'circuit_board', amount: 4 },
+    ],
+    outputs: [{ itemId: 'traffic_monitor', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_underground_tunnel',
+    name: '地下隧道',
+    facility: 'assembler',
+    durationSec: 2.5,
+    inputs: [
+      { itemId: 'iron_ingot', amount: 12 },
+      { itemId: 'stone_brick', amount: 8 },
+      { itemId: 'gear', amount: 8 },
+    ],
+    outputs: [{ itemId: 'underground_tunnel', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_storage_mk1',
+    name: '储物仓 / 缓冲罐',
+    facility: 'assembler',
+    durationSec: 2.0,
+    inputs: [
+      { itemId: 'iron_ingot', amount: 8 },
+      { itemId: 'stone_brick', amount: 8 },
+    ],
+    outputs: [{ itemId: 'storage_mk1', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_storage_mk2',
+    name: '大型储物仓',
+    facility: 'assembler',
+    durationSec: 3.0,
+    inputs: [
+      { itemId: 'steel', amount: 16 },
+      { itemId: 'stone_brick', amount: 16 },
+    ],
+    outputs: [{ itemId: 'storage_mk2', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_fluid_tank',
+    name: '储液罐',
+    facility: 'assembler',
+    durationSec: 2.5,
+    inputs: [
+      { itemId: 'iron_ingot', amount: 16 },
+      { itemId: 'stone_brick', amount: 8 },
+      { itemId: 'glass', amount: 8 },
+    ],
+    outputs: [{ itemId: 'fluid_tank', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_planetary_logistics_station',
+    name: '行星内物流站',
+    facility: 'assembler',
+    durationSec: 10.0,
+    inputs: [
+      { itemId: 'steel', amount: 40 },
+      { itemId: 'titanium_ingot', amount: 40 },
+      { itemId: 'processor', amount: 20 },
+      { itemId: 'super_magnetic_ring', amount: 12 },
+      { itemId: 'plasma_exciter', amount: 12 },
+    ],
+    outputs: [{ itemId: 'planetary_logistics_station', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_interstellar_logistics_station',
+    name: '星际物流站',
+    facility: 'assembler',
+    durationSec: 12.0,
+    inputs: [
+      { itemId: 'steel', amount: 60 },
+      { itemId: 'titanium_alloy', amount: 40 },
+      { itemId: 'processor', amount: 40 },
+      { itemId: 'super_magnetic_ring', amount: 24 },
+      { itemId: 'plasma_exciter', amount: 20 },
+    ],
+    outputs: [{ itemId: 'interstellar_logistics_station', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_wind_turbine',
+    name: '风力涡轮机',
+    facility: 'assembler',
+    durationSec: 2.0,
+    inputs: [
+      { itemId: 'iron_ingot', amount: 8 },
+      { itemId: 'gear', amount: 2 },
+      { itemId: 'magnetic_coil', amount: 4 },
+    ],
+    outputs: [{ itemId: 'wind_turbine', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_solar_panel',
+    name: '太阳能板',
+    facility: 'assembler',
+    durationSec: 3.0,
+    inputs: [
+      { itemId: 'copper_ingot', amount: 12 },
+      { itemId: 'circuit_board', amount: 8 },
+      { itemId: 'stone_brick', amount: 8 },
+    ],
+    outputs: [{ itemId: 'solar_panel', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_geothermal_power_plant',
+    name: '地热发电站',
+    facility: 'assembler',
+    durationSec: 6.0,
+    inputs: [
+      { itemId: 'steel', amount: 20 },
+      { itemId: 'copper_ingot', amount: 24 },
+      { itemId: 'plasma_exciter', amount: 4 },
+      { itemId: 'super_magnetic_ring', amount: 4 },
+    ],
+    outputs: [{ itemId: 'geothermal_power_plant', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_thermal_power_plant',
+    name: '火力发电厂',
+    facility: 'assembler',
+    durationSec: 4.0,
+    inputs: [
+      { itemId: 'iron_ingot', amount: 16 },
+      { itemId: 'stone_brick', amount: 8 },
+      { itemId: 'gear', amount: 8 },
+      { itemId: 'magnetic_coil', amount: 8 },
+    ],
+    outputs: [{ itemId: 'thermal_power_plant', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_energy_exchanger',
+    name: '能量枢纽',
+    facility: 'assembler',
+    durationSec: 8.0,
+    inputs: [
+      { itemId: 'titanium_alloy', amount: 32 },
+      { itemId: 'steel', amount: 32 },
+      { itemId: 'processor', amount: 24 },
+      { itemId: 'super_magnetic_ring', amount: 16 },
+    ],
+    outputs: [{ itemId: 'energy_exchanger', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_mini_fusion_plant',
+    name: '微型聚变发电站',
+    facility: 'assembler',
+    durationSec: 8.0,
+    inputs: [
+      { itemId: 'titanium_alloy', amount: 24 },
+      { itemId: 'super_magnetic_ring', amount: 20 },
+      { itemId: 'carbon_nanotube', amount: 16 },
+      { itemId: 'processor', amount: 8 },
+    ],
+    outputs: [{ itemId: 'mini_fusion_plant', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_artificial_star',
+    name: '人造恒星',
+    facility: 'assembler',
+    durationSec: 15.0,
+    inputs: [
+      { itemId: 'titanium_alloy', amount: 48 },
+      { itemId: 'frame_material', amount: 40 },
+      { itemId: 'strange_matter', amount: 16 },
+      { itemId: 'quantum_chip', amount: 16 },
+      { itemId: 'annihilation_constraint_sphere', amount: 8 },
+    ],
+    outputs: [{ itemId: 'artificial_star', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_matrix_lab',
+    name: '矩阵研究站',
+    facility: 'assembler',
+    durationSec: 3.0,
+    inputs: [
+      { itemId: 'iron_ingot', amount: 12 },
+      { itemId: 'copper_ingot', amount: 8 },
+      { itemId: 'circuit_board', amount: 8 },
+      { itemId: 'magnetic_coil', amount: 8 },
+    ],
+    outputs: [{ itemId: 'matrix_lab', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_matrix_lab_mk2',
+    name: '自演化研究站',
+    facility: 'assembler',
+    durationSec: 6.0,
+    inputs: [
+      { itemId: 'matrix_lab', amount: 1 },
+      { itemId: 'titanium_alloy', amount: 24 },
+      { itemId: 'titanium_glass', amount: 24 },
+      { itemId: 'quantum_chip', amount: 8 },
+      { itemId: 'strange_matter', amount: 4 },
+    ],
+    outputs: [{ itemId: 'matrix_lab_mk2', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_em_rail_ejector',
+    name: '电磁轨道弹射器',
+    facility: 'assembler',
+    durationSec: 6.0,
+    inputs: [
+      { itemId: 'iron_ingot', amount: 32 },
+      { itemId: 'gear', amount: 24 },
+      { itemId: 'circuit_board', amount: 16 },
+      { itemId: 'magnetic_coil', amount: 16 },
+      { itemId: 'plasma_exciter', amount: 6 },
+    ],
+    outputs: [{ itemId: 'em_rail_ejector', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_ray_receiver',
+    name: '射线接收站',
+    facility: 'assembler',
+    durationSec: 6.0,
+    inputs: [
+      { itemId: 'iron_ingot', amount: 32 },
+      { itemId: 'copper_ingot', amount: 24 },
+      { itemId: 'circuit_board', amount: 20 },
+      { itemId: 'magnetic_coil', amount: 20 },
+      { itemId: 'plasma_exciter', amount: 6 },
+    ],
+    outputs: [{ itemId: 'ray_receiver', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_vertical_launching_silo',
+    name: '垂直发射井',
+    facility: 'assembler',
+    durationSec: 12.0,
+    inputs: [
+      { itemId: 'titanium_alloy', amount: 48 },
+      { itemId: 'frame_material', amount: 32 },
+      { itemId: 'super_magnetic_ring', amount: 24 },
+      { itemId: 'processor', amount: 24 },
+    ],
+    outputs: [{ itemId: 'vertical_launching_silo', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
 ];
 
 export const RECIPES_BY_ID: Record<RecipeId, RecipeDef> = Object.fromEntries(
@@ -1027,6 +1726,37 @@ export function getHandCraftRecipeForItem(itemId: ItemId): RecipeDef | undefined
     (r) =>
       r.handCraftable === true &&
       r.outputs.some((slot) => slot.itemId === itemId),
+  );
+}
+
+export function getBuildingRecipeId(buildingId: BuildingId): RecipeId | null {
+  if (buildingId === 'accumulator_node') return 'craft_accumulator';
+  const candidate = `build_${buildingId}` as RecipeId;
+  return RECIPES_BY_ID[candidate] ? candidate : null;
+}
+
+export function getBeltRecipeId(tier: BeltTier): RecipeId {
+  if (tier === 2) return 'build_belt_mk2';
+  if (tier === 3) return 'build_belt_mk3';
+  return 'build_belt_mk1';
+}
+
+export function getSorterRecipeId(tier: SorterTier): RecipeId {
+  if (tier === 2) return 'build_sorter_mk2';
+  if (tier === 3) return 'build_sorter_mk3';
+  if (tier === 4) return 'build_sorter_mk4';
+  return 'build_sorter_mk1';
+}
+
+export function isBuildingRecipe(recipe: RecipeDef): boolean {
+  return recipe.id.startsWith('build_');
+}
+
+export function isLogisticsCarrierRecipe(recipe: RecipeDef): boolean {
+  return (
+    recipe.id === 'craft_logistics_bot' ||
+    recipe.id === 'craft_logistics_drone' ||
+    recipe.id === 'craft_logistics_vessel'
   );
 }
 

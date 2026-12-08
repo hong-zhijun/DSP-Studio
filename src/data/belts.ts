@@ -75,7 +75,11 @@ export function computeBeltSegmentsFromLength(lengthPx: number): number {
   return Math.max(1, Math.ceil(lengthPx / BELT_PIXELS_PER_SEGMENT));
 }
 
-export function computeBeltBuildCost(
+export function getBeltItemId(tier: BeltTier): ItemId {
+  return BELT_SPECS[tier]?.iconId ?? 'belt_mk1';
+}
+
+export function computeBeltRawMaterialCost(
   tier: BeltTier,
   segments: number,
 ): BeltMaterialCost {
@@ -88,6 +92,17 @@ export function computeBeltBuildCost(
     }
   }
   return out;
+}
+
+/**
+ * Placement cost (in finished conveyor belt items) for laying `segments` billed belt units.
+ */
+export function computeBeltBuildCost(
+  tier: BeltTier,
+  segments: number,
+): BeltMaterialCost {
+  const count = Math.max(1, Math.floor(segments || 1));
+  return { [getBeltItemId(tier)]: count };
 }
 
 export function computeBeltTransitionDelta(

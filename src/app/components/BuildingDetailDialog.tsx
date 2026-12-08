@@ -4,6 +4,7 @@ import {
   Cpu,
   FlaskConical,
   GripVertical,
+  Hammer,
   Lock,
   PlusCircle,
   Zap,
@@ -20,6 +21,7 @@ import {
 } from '@/components/ui';
 import {
   BUILDINGS_BY_ID,
+  getBuildingItemId,
   getBuildingUpgradeChain,
   type BuildingDef,
   type BuildingId,
@@ -35,7 +37,12 @@ import {
   THERMAL_FUEL_IDS,
   type ItemId,
 } from '@/data/items';
-import { getRecipesForBuilding } from '@/data/recipes';
+import {
+  RECIPES_BY_ID,
+  getBuildingRecipeId,
+  getRecipesForBuilding,
+  planRecursiveHandCraft,
+} from '@/data/recipes';
 import {
   TECH_TREE_LIST,
   getEffectiveMiningMultiplier,
@@ -52,7 +59,7 @@ import {
   type TechId,
 } from '@/data/techTree';
 import { cn } from '@/lib/cn';
-import { tryPlaceBuilding } from '@/services/factoryActions';
+import { enqueueManualCraft, tryPlaceBuilding } from '@/services/factoryActions';
 import { useAuthStore, useRuntimeStore } from '@/stores';
 
 export interface BuildingDetailDialogProps {
@@ -409,12 +416,24 @@ export function BuildingDetailDialog({
   );
   const unlockedTechSet = useMemo(() => new Set(unlockedTechIds), [unlockedTechIds]);
 
+  const buildingItemId = building ? getBuildingItemId(building.id) : null;
+  const ownedBuildingCount = buildingItemId
+    ? Math.floor(warehouse[buildingItemId] ?? 0)
+    : 0;
+  const craftRecipeId = building ? getBuildingRecipeId(building.id) : null;
+  const craftRecipe = craftRecipeId ? RECIPES_BY_ID[craftRecipeId] : undefined;
+
   const costEntries = useMemo(() => {
     if (!building) return [];
+    if (craftRecipe) {
+      return craftRecipe.inputs.map(
+        (slot) => [slot.itemId, slot.amount] as [ItemId, number],
+      );
+    }
     return Object.entries(building.buildCost).filter(
       ([, amt]) => typeof amt === 'number' && amt > 0,
     ) as Array<[ItemId, number]>;
-  }, [building]);
+  }, [building, craftRecipe]);
 
   const recipes = useMemo(
     () => (building ? getRecipesForBuilding(building.id) : []),
@@ -446,6 +465,22 @@ export function BuildingDetailDialog({
     building.id === 'planetary_logistics_station' ||
     building.id === 'interstellar_logistics_station';
 
+  const canHandCraftBuilding = Boolean(
+    isUnlocked &&
+      !isVisitor &&
+      craftRecipe &&
+      craftRecipe.handCraftable &&
+      unlockedRecipes.has(craftRecipe.id),
+  );
+  const canCraft1 =
+    canHandCraftBuilding && craftRecipe
+      ? planRecursiveHandCraft(craftRecipe.id, 1, warehouse, unlockedRecipes).ok
+      : false;
+  const canCraft5 =
+    canHandCraftBuilding && craftRecipe
+      ? planRecursiveHandCraft(craftRecipe.id, 5, warehouse, unlockedRecipes).ok
+      : false;
+
   return (
     <AppDialog
       open={Boolean(building)}
@@ -456,16 +491,36 @@ export function BuildingDetailDialog({
       subtitle={building.name}
       size="lg"
       footer={
-        <div className="flex w-full items-center justify-between gap-2">
+        <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-[11px] text-fg-muted">
             <GripVertical className="h-3.5 w-3.5 text-teal" />
             <span>
               {isUnlocked
-                ? '建造方式：从左侧建筑栏按住拖拽至画布放置'
+                ? '消耗建筑栏成品放置 · 可在制造台量产并用小飞机自动补货'
                 : '该建筑尚未解锁，请先完成前置科技研究'}
             </span>
           </div>
           <div className="flex items-center gap-2">
+            {canHandCraftBuilding && craftRecipe ? (
+              <>
+                <AppButton
+                  size="sm"
+                  disabled={!canCraft1}
+                  onClick={() => enqueueManualCraft(craftRecipe.id, 1)}
+                >
+                  <Hammer className="h-3.5 w-3.5" />
+                  <span>手搓 +1</span>
+                </AppButton>
+                <AppButton
+                  size="sm"
+                  disabled={!canCraft5}
+                  onClick={() => enqueueManualCraft(craftRecipe.id, 5)}
+                >
+                  <Hammer className="h-3.5 w-3.5" />
+                  <span>+5</span>
+                </AppButton>
+              </>
+            ) : null}
             {isUnlocked && !isVisitor && building.placeable ? (
               <AppButton
                 size="sm"
@@ -477,7 +532,7 @@ export function BuildingDetailDialog({
                 }}
               >
                 <PlusCircle className="h-3.5 w-3.5" />
-                <span>部署至画布</span>
+                <span>部署至画布 ({ownedBuildingCount})</span>
               </AppButton>
             ) : null}
             {!isUnlocked ? (
@@ -524,6 +579,11 @@ export function BuildingDetailDialog({
               <StateTag tone={isUnlocked ? 'teal' : 'orange'}>
                 {isUnlocked ? 'UNLOCKED' : 'LOCKED'}
               </StateTag>
+              {isUnlocked && buildingItemId ? (
+                <StateTag tone={ownedBuildingCount > 0 ? 'blue' : 'orange'}>
+                  成品库存 {ownedBuildingCount}
+                </StateTag>
+              ) : null}
               <HelpHint
                 title={`${building.name} // 设施简介`}
                 side="bottom"
@@ -546,10 +606,12 @@ export function BuildingDetailDialog({
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           {/* Build Cost with Icons */}
           <ModuleBox
-            title="BUILD COST // 建造造价"
+            title="CRAFT RECIPE // 制造配方"
             status={
               <span className="text-[10px] text-fg-muted">
-                {costEntries.length > 0 ? `${costEntries.length} 种建材` : 'FREE'}
+                {costEntries.length > 0
+                  ? `${costEntries.length} 种原料${craftRecipe ? ` · ${craftRecipe.durationSec}s` : ''}`
+                  : 'FREE'}
               </span>
             }
           >
