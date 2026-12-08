@@ -17,6 +17,7 @@ export {
   type EngineeringNodeShellProps,
   type NodeSizeTier,
   type NodeTierSpec,
+  type VerticalStackMeterSpec,
 } from './components/EngineeringNodeShell';
 export { EngineeringEdge } from './edges/EngineeringEdge';
 export {

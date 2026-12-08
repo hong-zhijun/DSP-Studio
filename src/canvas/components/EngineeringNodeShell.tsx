@@ -148,6 +148,28 @@ const LEFT_ACCENT_BORDER_CLASS: Record<SemanticTone, string> = {
   muted: 'border-l-strong',
 };
 
+const TOWER_FILL_CLASS: Record<SemanticTone, string> = {
+  teal: 'bg-teal',
+  blue: 'bg-sky',
+  orange: 'bg-amber',
+  red: 'bg-danger',
+  purple: 'bg-quantum',
+  muted: 'bg-fg-muted',
+};
+
+export interface VerticalStackMeterSpec {
+  /** Number of vertically stacked floors (rendered when > 1) */
+  floors: number;
+  /** Optional bottom-to-top per-floor CSS color expressions (e.g. active matrix tokens) */
+  cellColors?: readonly string[];
+  /** Normalized bottom-up fill ratio [0, 1] when `cellColors` is omitted */
+  fillRatio?: number;
+  /** Semantic tone for lit cells and floor label */
+  tone?: SemanticTone;
+  /** Hover tooltip describing vertical stack state */
+  title?: string;
+}
+
 export interface EngineeringNodeShellProps {
   /** Content-driven width & density tier */
   sizeTier: NodeSizeTier;
@@ -161,6 +183,8 @@ export interface EngineeringNodeShellProps {
   title: string;
   /** Optional parallel/stack multiplier shown as ×N when > 1 */
   parallelCount?: number;
+  /** Optional internal vertical tower meter for vertically stacked buildings (storage / fluid tank / matrix lab) */
+  verticalStack?: VerticalStackMeterSpec;
   /** Optional flow direction arrow indicator (→ / ↓ / ← / ↑) */
   flowArrow?: string;
   /** Highlight flow arrow when node is rotated away from default 0° */
@@ -205,6 +229,7 @@ export const EngineeringNodeShell = memo(function EngineeringNodeShell({
   code,
   title,
   parallelCount = 1,
+  verticalStack,
   flowArrow,
   flowRotated = false,
   headerBadge,
@@ -279,6 +304,82 @@ export const EngineeringNodeShell = memo(function EngineeringNodeShell({
           >
             {icon}
           </div>
+        ) : null}
+
+        {verticalStack && verticalStack.floors > 1 ? (
+          (() => {
+            const cellCount = Math.min(verticalStack.floors, 6);
+            const hasExplicitColors = Boolean(
+              verticalStack.cellColors && verticalStack.cellColors.length > 0,
+            );
+            const clampedFill = Math.max(
+              0,
+              Math.min(1, verticalStack.fillRatio ?? 0),
+            );
+            const litCount =
+              !disabled && !hasExplicitColors && clampedFill > 0.001
+                ? Math.max(1, Math.round(clampedFill * cellCount))
+                : 0;
+            const meterTone: SemanticTone = disabled
+              ? 'muted'
+              : (verticalStack.tone ?? accentTone);
+            const labelColor =
+              !disabled && hasExplicitColors
+                ? verticalStack.cellColors![0]
+                : undefined;
+
+            return (
+              <div
+                title={verticalStack.title ?? `垂直叠塔 ${verticalStack.floors} 层`}
+                aria-label={verticalStack.title ?? `垂直叠塔 ${verticalStack.floors} 层`}
+                className="flex shrink-0 flex-col items-center gap-[2px]"
+              >
+                <div
+                  className={cn(
+                    'flex w-[7px] flex-col-reverse gap-[1.5px] rounded-[2px] border border-subtle bg-base p-[1px]',
+                    spec.compactDock ? 'h-[22px]' : 'h-[25px]',
+                  )}
+                >
+                  {Array.from({ length: cellCount }).map((_, idx) => {
+                    const explicitColor =
+                      !disabled && hasExplicitColors
+                        ? verticalStack.cellColors![
+                            idx % verticalStack.cellColors!.length
+                          ]
+                        : undefined;
+                    const isLit = !disabled && !hasExplicitColors && idx < litCount;
+                    return (
+                      <span
+                        key={idx}
+                        style={
+                          explicitColor
+                            ? { backgroundColor: explicitColor }
+                            : undefined
+                        }
+                        className={cn(
+                          'w-full flex-1 rounded-[1px]',
+                          explicitColor
+                            ? undefined
+                            : isLit
+                              ? TOWER_FILL_CLASS[meterTone]
+                              : 'bg-cell',
+                        )}
+                      />
+                    );
+                  })}
+                </div>
+                <span
+                  style={labelColor ? { color: labelColor } : undefined}
+                  className={cn(
+                    'text-[8.5px] font-extrabold leading-none tabular-nums',
+                    !labelColor && META_TEXT_CLASS[meterTone],
+                  )}
+                >
+                  {verticalStack.floors}F
+                </span>
+              </div>
+            );
+          })()
         ) : null}
 
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">

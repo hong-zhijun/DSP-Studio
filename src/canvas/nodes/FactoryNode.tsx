@@ -85,6 +85,7 @@ import {
   EngineeringNodeShell,
   NODE_TIER_SPECS,
   getBuildingSizeTier,
+  type VerticalStackMeterSpec,
 } from '../components/EngineeringNodeShell';
 import { estimateNodeSize } from '../layoutCollision';
 import {
@@ -3257,6 +3258,63 @@ export const FactoryNode = memo(function FactoryNode({
     status,
   ]);
 
+  const verticalStackSpec: VerticalStackMeterSpec | undefined = useMemo(() => {
+    if (buildingDef.stackKind !== 'vertical' || stackCount <= 1) {
+      return undefined;
+    }
+    if (isMatrixLab) {
+      const activeColorVars = data.enabled
+        ? activeMatrixChannels.map((c) => c.colorVar)
+        : [];
+      const labTone: SemanticTone =
+        faultTone === 'red'
+          ? 'red'
+          : faultTone === 'orange'
+            ? 'orange'
+            : activeColorVars.length > 0 || status === 'RUN'
+              ? 'teal'
+              : 'muted';
+      return {
+        floors: stackCount,
+        cellColors: activeColorVars.length > 0 ? activeColorVars : undefined,
+        fillRatio:
+          activeColorVars.length === 0 && status === 'RUN' ? 1 : 0,
+        tone: labTone,
+        title:
+          activeColorVars.length > 0
+            ? `垂直叠塔 ${stackCount} 层 · ${activeColorVars.length} 色矩阵活跃`
+            : `垂直叠塔 ${stackCount} 层`,
+      };
+    }
+
+    const storageFill =
+      storageSlotLimit > 0
+        ? Math.max(0, Math.min(1, storageUsedSlots / storageSlotLimit))
+        : Math.max(0, Math.min(1, bufferRatio));
+    const fillPct = Math.round(storageFill * 100);
+    const storageTone: SemanticTone =
+      storageUsedSlots >= storageSlotLimit && storageSlotLimit > 0
+        ? 'orange'
+        : 'blue';
+    return {
+      floors: stackCount,
+      fillRatio: storageFill,
+      tone: storageTone,
+      title: `垂直叠塔 ${stackCount} 层 · 已装填 ${storageUsedSlots}/${storageSlotLimit} 格 (${fillPct}%)`,
+    };
+  }, [
+    activeMatrixChannels,
+    bufferRatio,
+    buildingDef.stackKind,
+    data.enabled,
+    faultTone,
+    isMatrixLab,
+    stackCount,
+    status,
+    storageSlotLimit,
+    storageUsedSlots,
+  ]);
+
   if (nodeLod === 'compact') {
     const estSize = estimateNodeSize(data);
     const stripeClass =
@@ -3346,7 +3404,11 @@ export const FactoryNode = memo(function FactoryNode({
               />
               <span className="truncate text-[12.5px] font-bold leading-tight text-fg-primary">
                 [{shellCode}
-                {stackCount > 1 ? `×${stackCount}` : ''}] {displayTitle}
+                {stackCount > 1
+                  ? buildingDef.stackKind === 'vertical'
+                    ? `·${stackCount}F`
+                    : `×${stackCount}`
+                  : ''}] {displayTitle}
               </span>
             </div>
             <StateTag tone={statusTone} className="shrink-0">
@@ -3425,6 +3487,7 @@ export const FactoryNode = memo(function FactoryNode({
                 code={shellCode}
                 title={displayTitle}
                 parallelCount={stackCount}
+                verticalStack={verticalStackSpec}
                 flowArrow={canRotate ? rotationSpec.arrow : undefined}
                 flowRotated={rotation !== 0}
                 headerBadge={headerBadge}
