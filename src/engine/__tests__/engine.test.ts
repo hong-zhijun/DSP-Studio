@@ -2675,6 +2675,9 @@ describe('Audit Hardening (Tech Tree DAG Closure & Engine Edge Cases)', () => {
     expect(TECH_BY_ID.deuterium_fusion.prerequisites).toContain('information_matrix_tech');
     expect(TECH_BY_ID.information_matrix_tech.unlockRecipes).toContain('craft_frame_material');
     expect(TECH_BY_ID.dyson_shell_rocket.unlockRecipes).not.toContain('craft_frame_material');
+    expect(TECH_BY_ID.gas_giant_harvest.tier).toBe(6);
+    expect(TECH_BY_ID.gas_giant_harvest.prerequisites).toEqual(['interstellar_logistics']);
+    expect(TECH_BY_ID.gas_giant_harvest.cost.information_matrix).toBeUndefined();
 
     // 1. Strict DAG cycle check (3-color DFS across all 32 nodes)
     const visitState = new Map<TechId, 0 | 1 | 2>();

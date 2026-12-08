@@ -200,7 +200,32 @@ describe('Persistence SaveEnvelope & Migration Pipeline', () => {
       .map((n) => n.position.x);
     expect(Math.max(...migVeinXs) - Math.min(...migVeinXs)).toBeGreaterThan(500);
     const migOil = migrated.nodes.find((n) => n.id === 'vein-oil-01');
-    expect(migOil?.data.veinYieldRate).toBe(90);
+    expect(migOil?.data.veinYieldRate).toBe(150);
+
+    // Existing 0.5x crude oil yields (90 / 60) migrate smoothly to 150 / 120 and stay idempotent
+    const prevOilGraph = {
+      nodes: [
+        {
+          id: 'vein-oil-01',
+          type: 'factoryNode',
+          position: { x: 8560, y: 3120 },
+          draggable: false,
+          data: { buildingId: 'ore_vein' as const, label: '原油1', enabled: true, stackCount: 1, veinResource: 'crude_oil' as const, veinPorts: 1, veinYieldRate: 90 },
+        },
+        {
+          id: 'vein-oil-02',
+          type: 'factoryNode',
+          position: { x: 2540, y: 5980 },
+          draggable: false,
+          data: { buildingId: 'ore_vein' as const, label: '原油2', enabled: true, stackCount: 1, veinResource: 'crude_oil' as const, veinPorts: 1, veinYieldRate: 60 },
+        },
+      ],
+      edges: [],
+    };
+    const rebalanced = normalizeTerrainBoardGraph(prevOilGraph, 42);
+    expect(rebalanced.nodes.find((n) => n.id === 'vein-oil-01')?.data.veinYieldRate).toBe(150);
+    expect(rebalanced.nodes.find((n) => n.id === 'vein-oil-02')?.data.veinYieldRate).toBe(120);
+    expect(normalizeTerrainBoardGraph(rebalanced, 42)).toBe(rebalanced);
 
     // Expansion planet generates board-scoped locked irregular veins
     const exp = createExpansionPlanetGraph('board-exp-2', 2, 99);
