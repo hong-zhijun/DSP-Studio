@@ -80,10 +80,12 @@ import {
   reorderResearchQueue,
   type TechId,
 } from '@/data/techTree';
+import { ApiError } from '@/services/api/authApi';
 import {
   createSaveSlot,
   fetchNeighborSave,
   fetchSaveSlot,
+  fetchSaveSlots,
   overwriteSaveSlot,
   uploadMySave,
   type SaveSlotMeta,
@@ -2634,6 +2636,143 @@ export function clearResearchQueue(): void {
   toast.info('已清空科研队列');
 }
 
+function buildAutoSaveSlotName(
+  homePlanetName: string,
+  nextIndex: number,
+): string {
+  const base = homePlanetName.trim() || '地中海母星';
+  const raw =
+    nextIndex <= 1
+      ? `${base} 自动存档`
+      : `${base} 自动存档 #${String(nextIndex).padStart(2, '0')}`;
+  return Array.from(raw).slice(0, 40).join('');
+}
+
+export async function saveActiveCloudSlotNow(
+  silent = false,
+): Promise<SaveSlotMeta | null> {
+  const auth = useAuthStore.getState();
+  if (auth.visitorMode.active || auth.status !== 'authenticated') {
+    return null;
+  }
+
+  return withCloudSyncLock(async () => {
+    const currentAuth = useAuthStore.getState();
+    if (
+      currentAuth.visitorMode.active ||
+      currentAuth.status !== 'authenticated'
+    ) {
+      return null;
+    }
+
+    const genBefore = getLocalDirtyGeneration();
+    currentAuth.setCloudSyncStatus('syncing');
+    try {
+      const engineState =
+        (await engineClient.requestSavePayload(1200)) ??
+        engineClient.getLastKnownEngineState();
+      if (!engineState) {
+        currentAuth.setCloudSyncStatus('error');
+        if (!silent) {
+          toast.error('获取仿真引擎状态超时，已中止保存存档以防数据残缺，请稍后重试');
+        }
+        return null;
+      }
+
+      const graphState = useGraphStore.getState();
+      const payload = graphState.toSavePayload(engineState);
+      const envelope = createSaveEnvelope(payload, graphState.createdAt);
+      const summary = computeSaveSummary(
+        graphState.boards,
+        graphState.graphs,
+        useRuntimeStore.getState().global,
+      );
+
+      await saveWorkspaceToIndexedDB(payload, graphState.createdAt, {
+        mode: 'dirty',
+      }).catch(() => undefined);
+      const savedLive = await uploadMySave(envelope, summary);
+      const hasNewerDirty = getLocalDirtyGeneration() !== genBefore;
+      await markCloudSyncConfirmed(
+        savedLive.updatedAt,
+        envelope.updatedAt,
+        hasNewerDirty,
+      ).catch(() => undefined);
+
+      let savedSlot: SaveSlotMeta | null = null;
+      let autoCreated = false;
+      const latestAuth = useAuthStore.getState();
+      const homePlanetName = summary.homePlanetName?.trim() || '地中海母星';
+
+      if (
+        latestAuth.activeSaveSlotId !== null &&
+        !latestAuth.preferNewSlotOnNextSave
+      ) {
+        try {
+          savedSlot = await overwriteSaveSlot(
+            latestAuth.activeSaveSlotId,
+            envelope,
+            summary,
+          );
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 404) {
+            latestAuth.setActiveSaveSlot(null);
+          } else {
+            throw err;
+          }
+        }
+      }
+
+      if (!savedSlot) {
+        const { slots, maxSlots } = await fetchSaveSlots();
+        const shouldCreateNew =
+          slots.length === 0 ||
+          (useAuthStore.getState().preferNewSlotOnNextSave &&
+            slots.length < maxSlots);
+
+        if (shouldCreateNew) {
+          const autoName = buildAutoSaveSlotName(
+            homePlanetName,
+            slots.length + 1,
+          );
+          savedSlot = await createSaveSlot(autoName, envelope, summary);
+          autoCreated = true;
+        } else {
+          savedSlot = await overwriteSaveSlot(slots[0].id, envelope, summary);
+        }
+      }
+
+      useAuthStore.getState().setActiveSaveSlot({
+        id: savedSlot.id,
+        name: savedSlot.name,
+      });
+      graphState.markSaved(savedSlot.updatedAt);
+      useAuthStore.getState().setCloudSyncStatus('synced', savedSlot.updatedAt);
+
+      if (!silent) {
+        if (autoCreated) {
+          toast.success(`已自动创建并保存存档「${savedSlot.name}」`, {
+            description: `后续将每 30 秒自动保存至该存档 · 发电 ${summary.powerGenMW.toFixed(2)} MW · 科技 ${summary.techUnlocked}/${TECH_TREE_LIST.length}`,
+          });
+        } else {
+          toast.success(`存档「${savedSlot.name}」已保存`, {
+            description: `发电 ${summary.powerGenMW.toFixed(2)} MW · 太阳帆 ${summary.solarSails} · 科技 ${summary.techUnlocked}/${TECH_TREE_LIST.length}`,
+          });
+        }
+      }
+      return savedSlot;
+    } catch (err) {
+      useAuthStore.getState().setCloudSyncStatus('error');
+      if (!silent) {
+        toast.error('保存存档失败', {
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return null;
+    }
+  });
+}
+
 export async function syncSaveToCloudNow(silent = false): Promise<boolean> {
   const auth = useAuthStore.getState();
   if (auth.visitorMode.active || auth.status !== 'authenticated') {
@@ -2770,6 +2909,7 @@ export async function createCloudSaveSlot(
   );
 
   const slot = await createSaveSlot(name, envelope, summary);
+  useAuthStore.getState().setActiveSaveSlot({ id: slot.id, name: slot.name });
   return slot;
 }
 
@@ -2805,6 +2945,7 @@ export async function overwriteCloudSaveSlot(
   );
 
   const slot = await overwriteSaveSlot(slotId, envelope, summary, name);
+  useAuthStore.getState().setActiveSaveSlot({ id: slot.id, name: slot.name });
   return slot;
 }
 
@@ -2830,6 +2971,8 @@ export async function loadCloudSaveSlot(slotId: number): Promise<boolean> {
     createdAt: parsed.envelope.createdAt,
     updatedAt: Date.now(),
   });
+
+  useAuthStore.getState().setActiveSaveSlot({ id: slot.id, name: slot.name });
 
   // Immediately sync active workspace to /api/saves/me so page refresh preserves loaded save
   await syncSaveToCloudNow(true).catch(() => false);
@@ -4005,6 +4148,7 @@ export async function rehydrateWorkspaceFromSave(
 
 export async function resetWorkspaceToStarterPlanet(): Promise<void> {
   if (useAuthStore.getState().visitorMode.active) return;
+  useAuthStore.getState().markPreferNewSlotOnNextSave(true);
   await clearWorkspaceFromIndexedDB({ preserveSyncMeta: true });
   engineClient.withSuppressedGraphPatch(() => {
     useGraphStore.getState().resetStarterPlanet();

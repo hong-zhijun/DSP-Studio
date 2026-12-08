@@ -9,6 +9,7 @@ import {
   uploadMySaveKeepalive,
 } from '@/services/api/savesApi';
 import { engineClient } from '@/services/engineClient';
+import { saveActiveCloudSlotNow } from '@/services/factoryActions';
 import {
   bumpLocalDirtyGeneration,
   createDebouncedSaver,
@@ -47,6 +48,7 @@ export function useEngineSync(): void {
   const activeUserId = useAuthStore((s) => s.user?.id ?? null);
   const hydratedRef = useRef(false);
   const dirtyForCloudRef = useRef(false);
+  const dirtyForSlotRef = useRef(false);
   const cloudOverwriteProtectedRef = useRef(false);
   const lastObservedTechCountRef = useRef(1);
   const lastObservedSailsRef = useRef(0);
@@ -60,6 +62,7 @@ export function useEngineSync(): void {
     let disposed = false;
     hydratedRef.current = false;
     dirtyForCloudRef.current = false;
+    dirtyForSlotRef.current = false;
     cloudOverwriteProtectedRef.current = false;
     lastSyncedTechKeyRef.current = '';
 
@@ -158,6 +161,7 @@ export function useEngineSync(): void {
       bumpLocalDirtyGeneration();
       if (!cloudOverwriteProtectedRef.current) {
         dirtyForCloudRef.current = true;
+        dirtyForSlotRef.current = true;
       }
       scheduleLocalSnapshotSave();
       if (options?.triggerFastCloudSync !== false) {
@@ -699,19 +703,33 @@ export function useEngineSync(): void {
       });
     }
 
-    // 30s throttled cloud snapshot auto-sync
+    // 30s periodic save-slot auto-save (auto-creates a save slot if none exists yet)
     const cloudTimer = setInterval(() => {
       if (
         disposed ||
         !hydratedRef.current ||
-        !dirtyForCloudRef.current ||
         cloudOverwriteProtectedRef.current
       ) {
         return;
       }
       const auth = useAuthStore.getState();
       if (auth.visitorMode.active || auth.status !== 'authenticated') return;
-      void flushToCloudAsync(1200);
+
+      const needsAutoSave =
+        dirtyForSlotRef.current ||
+        dirtyForCloudRef.current ||
+        auth.activeSaveSlotId === null ||
+        usePreferencesStore.getState().simulationSpeed > 0;
+      if (!needsAutoSave) return;
+
+      dirtyForSlotRef.current = false;
+      dirtyForCloudRef.current = false;
+      void saveActiveCloudSlotNow(true).then((savedSlot) => {
+        if (!savedSlot && !disposed) {
+          dirtyForSlotRef.current = true;
+          dirtyForCloudRef.current = true;
+        }
+      });
     }, CLOUD_SYNC_INTERVAL_MS);
 
     // Periodic running autosave (18s) to capture continuous production / matrix / dyson progress

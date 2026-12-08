@@ -60,7 +60,7 @@ import {
   resetEverythingFromScratch,
   resetWorkspaceToStarterPlanet,
   returnToOwnPlanet,
-  syncSaveToCloudNow,
+  saveActiveCloudSlotNow,
   tryAlignActiveBoardToGrid,
 } from '@/services/factoryActions';
 import {
@@ -114,6 +114,7 @@ export function Topbar({
   const logout = useAuthStore((s) => s.logout);
   const visitorMode = useAuthStore((s) => s.visitorMode);
   const cloudSyncStatus = useAuthStore((s) => s.cloudSyncStatus);
+  const activeSaveSlotName = useAuthStore((s) => s.activeSaveSlotName);
 
   const leftSidebarOpen = usePreferencesStore((s) => s.leftSidebarOpen);
   const rightSidebarOpen = usePreferencesStore((s) => s.rightSidebarOpen);
@@ -530,7 +531,7 @@ export function Topbar({
               onClick={onOpenPlanetSelector}
               aria-label="打开星图切换行星"
               className={cn(
-                'group inline-flex h-7 max-w-[340px] cursor-pointer items-center gap-2 rounded-[3px] border bg-cell px-2 text-[12px] leading-none text-fg-primary transition-colors hover:bg-hover',
+                'group inline-flex h-7 max-w-[340px] cursor-pointer items-center gap-2 rounded-[3px] border bg-cell px-2 text-[12px] leading-normal text-fg-primary transition-colors hover:bg-hover',
                 alertedBoardEntries.length > 0
                   ? hasCriticalAlert
                     ? 'border-danger/80 hover:border-danger'
@@ -593,7 +594,7 @@ export function Topbar({
             onClick={onToggleEnergyPanel}
             title={`当前星球电网供电满足率 ${powerSatPct}%（点击打开太阳戴森球与电网状态）`}
             className={cn(
-              'hidden h-7 items-center gap-1.5 rounded-[3px] border bg-cell px-2 text-[11.5px] leading-none transition-colors lg:inline-flex cursor-pointer tabular-nums',
+              'hidden h-7 items-center gap-1.5 rounded-[3px] border bg-cell px-2 text-[11.5px] leading-normal transition-colors lg:inline-flex cursor-pointer tabular-nums',
               energyPanelOpen
                 ? 'border-teal bg-teal-soft text-teal'
                 : powerTone === 'danger'
@@ -649,7 +650,7 @@ export function Topbar({
             <button
               type="button"
               onClick={onOpenTechTree}
-              className="hidden h-7 items-center gap-1.5 rounded-[3px] border border-subtle bg-cell px-2 text-[11px] leading-none transition-colors hover:border-sky xl:inline-flex cursor-pointer tabular-nums"
+              className="hidden h-7 items-center gap-1.5 rounded-[3px] border border-subtle bg-cell px-2 text-[11px] leading-normal transition-colors hover:border-sky xl:inline-flex cursor-pointer tabular-nums"
             >
               <span className="inline-flex items-center gap-0.5 font-semibold text-sky">
                 <GameIcon
@@ -730,7 +731,7 @@ export function Topbar({
               <button
                 type="button"
                 onClick={onOpenTechTree}
-                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[3px] border border-teal bg-teal-soft px-2 text-[11px] font-bold leading-none tracking-wider text-teal transition-colors hover:bg-cell tabular-nums"
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[3px] border border-teal bg-teal-soft px-2 text-[11px] font-bold leading-normal tracking-wider text-teal transition-colors hover:bg-cell tabular-nums"
               >
                 <Trophy className="h-3.5 w-3.5 shrink-0" />
                 <span className="hidden 2xl:inline">
@@ -751,7 +752,7 @@ export function Topbar({
               variant={activeTech ? 'primary' : 'default'}
               data-tour="topbar-tech"
               onClick={onOpenTechTree}
-              className="h-7 max-w-[206px] gap-1 px-2 text-[11.5px] leading-none tabular-nums"
+              className="h-7 max-w-[206px] gap-1 px-2 text-[11.5px] leading-normal tabular-nums"
               aria-label="打开星际科技树"
             >
               <FlaskConical className="h-3.5 w-3.5 shrink-0" />
@@ -773,7 +774,7 @@ export function Topbar({
             size="xs"
             variant={isVisitor ? 'primary' : 'default'}
             onClick={onOpenNeighbors}
-            className="h-7 gap-1 px-2 text-[11.5px] leading-none"
+            className="h-7 gap-1 px-2 text-[11.5px] leading-normal"
             title="浏览同事星球并只读观摩"
           >
             <Globe className="h-3.5 w-3.5 shrink-0 text-sky" />
@@ -820,21 +821,23 @@ export function Topbar({
             />
           </IconButton>
 
-          {/* Cloud Sync Button */}
+          {/* Cloud Save Slot Button */}
           <IconButton
             size="sm"
             disabled={isVisitor || cloudSyncStatus === 'syncing'}
             tooltip={
               isVisitor
-                ? '只读观摩期间已禁止云端写入'
+                ? '只读观摩期间已禁止保存存档'
                 : cloudSyncStatus === 'syncing'
-                  ? '正在同步云端快照...'
+                  ? '正在保存存档...'
                   : cloudSyncStatus === 'error'
-                    ? '云端同步失败（将自动重试，点击立即重试）'
-                    : '立即云端同步快照 (修改约2s自动同步 · 每30s定时备份)'
+                    ? '保存存档失败（将自动重试，点击立即重试）'
+                    : activeSaveSlotName
+                      ? `立即保存存档「${activeSaveSlotName}」（每 30s 自动保存一次）`
+                      : '立即保存存档（无存档时自动创建 · 每 30s 自动保存一次）'
             }
-            onClick={() => void syncSaveToCloudNow(false)}
-            aria-label="立即云端同步"
+            onClick={() => void saveActiveCloudSlotNow(false)}
+            aria-label="立即保存存档"
           >
             <Cloud
               className={cn(
@@ -887,7 +890,7 @@ export function Topbar({
                       ? `用户名：${operatorDisplayName}（账号：${user.username}）`
                       : `用户名：${operatorDisplayName}`
                   }
-                  className="inline-flex h-7 max-w-[140px] gap-1 px-2 text-[11.5px] leading-none"
+                  className="inline-flex h-7 max-w-[140px] gap-1 px-2 text-[11.5px] leading-normal"
                 >
                   <User className="h-3.5 w-3.5 shrink-0 text-teal" />
                   <span className="truncate">{operatorDisplayName}</span>

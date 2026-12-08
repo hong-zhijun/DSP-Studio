@@ -11,7 +11,9 @@ import {
 } from '@/data/starterPlanet';
 import type { EngineEvent, EngineStateSnapshot } from '@/engine/protocol';
 import { KEEPALIVE_MAX_BYTES, uploadMySaveKeepalive } from '@/services/api/savesApi';
-import { EngineWorkerClient } from '@/services/engineClient';
+import { EngineWorkerClient, engineClient } from '@/services/engineClient';
+import { saveActiveCloudSlotNow } from '@/services/factoryActions';
+import { useAuthStore, useGraphStore } from '@/stores';
 import {
   CURRENT_SCHEMA_VERSION,
   SAVE_APP_ID,
@@ -748,5 +750,158 @@ describe('Planet icon mapping & starter scatter layout', () => {
         }
       }
     }
+  });
+});
+
+describe('Active cloud save slot auto-create & overwrite', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    engineClient.setLastKnownEngineState(null);
+    useAuthStore.setState({
+      status: 'unauthenticated',
+      user: null,
+      cloudSyncStatus: 'idle',
+      lastCloudSyncedAt: null,
+      activeSaveSlotId: null,
+      activeSaveSlotName: null,
+      preferNewSlotOnNextSave: false,
+    });
+  });
+
+  it('auto-creates a save slot when none exists, overwrites it on subsequent saves, and recovers from 404 or reset', async () => {
+    useGraphStore.getState().resetStarterPlanet();
+    useAuthStore.setState({
+      status: 'authenticated',
+      user: {
+        id: 7,
+        username: 'tester',
+        displayName: '测试员',
+        createdAt: 1000,
+      },
+      cloudSyncStatus: 'idle',
+      lastCloudSyncedAt: null,
+      activeSaveSlotId: null,
+      activeSaveSlotName: null,
+      preferNewSlotOnNextSave: false,
+    });
+
+    const cachedState: EngineStateSnapshot = {
+      tickCount: 60,
+      simTimeSec: 1,
+      savedAtMs: 1000,
+      speed: 1,
+      materials: { iron_ingot: 20 },
+      unlockedTechIds: ['basic_industry'],
+      activeTechId: null,
+      techProgress: {},
+      solarSails: 0,
+      nodeStates: {},
+    };
+    engineClient.setLastKnownEngineState(cachedState);
+    vi.spyOn(engineClient, 'requestSavePayload').mockResolvedValue(cachedState);
+
+    let nextSlotId = 10;
+    const serverSlots: Array<{
+      id: number;
+      name: string;
+      schemaVersion: number;
+      summary: Record<string, unknown>;
+      createdAt: number;
+      updatedAt: number;
+    }> = [];
+    const requests: string[] = [];
+
+    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      requests.push(`${method} ${url}`);
+
+      const jsonRes = (body: unknown, status = 200) =>
+        new Response(JSON.stringify(body), {
+          status,
+          headers: { 'Content-Type': 'application/json' },
+        });
+
+      if (method === 'PUT' && url === '/api/saves/me') {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        return jsonRes({
+          save: {
+            schemaVersion: body.schemaVersion,
+            envelope: body.envelope,
+            summary: body.summary,
+            updatedAt: 2000,
+          },
+        });
+      }
+
+      if (method === 'GET' && url === '/api/saves/slots') {
+        return jsonRes({
+          slots: [...serverSlots].sort((a, b) => b.updatedAt - a.updatedAt),
+          maxSlots: 20,
+        });
+      }
+
+      if (method === 'POST' && url === '/api/saves/slots') {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        const created = {
+          id: ++nextSlotId,
+          name: String(body.name),
+          schemaVersion: body.schemaVersion,
+          summary: body.summary ?? {},
+          createdAt: 3000 + nextSlotId,
+          updatedAt: 3000 + nextSlotId,
+        };
+        serverSlots.push(created);
+        return jsonRes({ slot: created }, 201);
+      }
+
+      const putMatch = method === 'PUT' ? /^\/api\/saves\/slots\/(\d+)$/.exec(url) : null;
+      if (putMatch) {
+        const slotId = Number(putMatch[1]);
+        const target = serverSlots.find((s) => s.id === slotId);
+        if (!target) {
+          return jsonRes({ error: '未找到该存档。' }, 404);
+        }
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        target.updatedAt += 100;
+        target.summary = body.summary ?? {};
+        return jsonRes({ slot: { ...target } });
+      }
+
+      return jsonRes({ error: `Unexpected ${method} ${url}` }, 500);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // 1. No existing slots -> automatically creates slot #11 and binds it
+    const first = await saveActiveCloudSlotNow(true);
+    expect(first).not.toBeNull();
+    expect(first?.id).toBe(11);
+    expect(first?.name).toContain('自动存档');
+    expect(useAuthStore.getState().activeSaveSlotId).toBe(11);
+    expect(serverSlots).toHaveLength(1);
+
+    // 2. Second save directly overwrites slot #11 without fetching slots or creating duplicates
+    requests.length = 0;
+    const second = await saveActiveCloudSlotNow(true);
+    expect(second?.id).toBe(11);
+    expect(serverSlots).toHaveLength(1);
+    expect(requests).toEqual(['PUT /api/saves/me', 'PUT /api/saves/slots/11']);
+
+    // 3. After reset (preferNewSlotOnNextSave = true), next save creates a fresh slot #12 preserving #11
+    useAuthStore.getState().markPreferNewSlotOnNextSave(true);
+    const third = await saveActiveCloudSlotNow(true);
+    expect(third?.id).toBe(12);
+    expect(serverSlots).toHaveLength(2);
+    expect(useAuthStore.getState().activeSaveSlotId).toBe(12);
+
+    // 4. If bound slot #12 is deleted elsewhere (404), seamlessly falls back to remaining slot #11
+    serverSlots.splice(
+      serverSlots.findIndex((s) => s.id === 12),
+      1,
+    );
+    const fourth = await saveActiveCloudSlotNow(true);
+    expect(fourth?.id).toBe(11);
+    expect(useAuthStore.getState().activeSaveSlotId).toBe(11);
   });
 });

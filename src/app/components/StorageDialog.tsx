@@ -52,8 +52,8 @@ import {
   overwriteCloudSaveSlot,
   rehydrateWorkspaceFromSave,
   resetWorkspaceToStarterPlanet,
+  saveActiveCloudSlotNow,
   saveWorkspaceLocallyNow,
-  syncSaveToCloudNow,
 } from '@/services/factoryActions';
 import {
   CURRENT_SCHEMA_VERSION,
@@ -117,6 +117,7 @@ export function StorageDialog({ open, onOpenChange }: StorageDialogProps) {
 
   const isVisitor = useAuthStore((s) => s.visitorMode.active);
   const lastCloudSyncedAt = useAuthStore((s) => s.lastCloudSyncedAt);
+  const activeSaveSlotId = useAuthStore((s) => s.activeSaveSlotId);
   const boards = useGraphStore((s) => s.boards);
   const graphs = useGraphStore((s) => s.graphs);
   const lastSavedAt = useGraphStore((s) => s.lastSavedAt);
@@ -296,6 +297,11 @@ export function StorageDialog({ open, onOpenChange }: StorageDialogProps) {
       setSlots((prev) =>
         prev.map((item) => (item.id === updated.id ? updated : item)),
       );
+      if (updated.id === activeSaveSlotId) {
+        useAuthStore
+          .getState()
+          .setActiveSaveSlot({ id: updated.id, name: updated.name });
+      }
       setRenamingSlotId(null);
       setRenameDraft('');
       toast.success('存档已重命名', { description: `新名称：${updated.name}` });
@@ -323,6 +329,9 @@ export function StorageDialog({ open, onOpenChange }: StorageDialogProps) {
     try {
       await deleteSaveSlot(slot.id);
       setSlots((prev) => prev.filter((item) => item.id !== slot.id));
+      if (slot.id === activeSaveSlotId) {
+        useAuthStore.getState().setActiveSaveSlot(null);
+      }
       toast.warning(`已删除存档「${slot.name}」`);
     } catch (err) {
       toast.error('删除存档失败', {
@@ -336,7 +345,13 @@ export function StorageDialog({ open, onOpenChange }: StorageDialogProps) {
   const handleCloudSync = async () => {
     setBusy(true);
     try {
-      await syncSaveToCloudNow(false);
+      const saved = await saveActiveCloudSlotNow(false);
+      if (saved) {
+        setSlots((prev) => [
+          saved,
+          ...prev.filter((item) => item.id !== saved.id),
+        ]);
+      }
     } finally {
       setBusy(false);
     }
@@ -603,6 +618,9 @@ export function StorageDialog({ open, onOpenChange }: StorageDialogProps) {
                               <span className="truncate text-[12.5px] font-bold text-fg-primary">
                                 {slot.name}
                               </span>
+                              {slot.id === activeSaveSlotId ? (
+                                <StateTag tone="teal">当前存档</StateTag>
+                              ) : null}
                               <StateTag tone="blue">
                                 v{slot.schemaVersion}
                               </StateTag>
@@ -717,7 +735,7 @@ export function StorageDialog({ open, onOpenChange }: StorageDialogProps) {
                 onClick={() => void handleCloudSync()}
               >
                 <Cloud className="h-3.5 w-3.5" />
-                <span>立即同步云端</span>
+                <span>立即保存存档</span>
               </AppButton>
               <AppButton
                 variant="default"
