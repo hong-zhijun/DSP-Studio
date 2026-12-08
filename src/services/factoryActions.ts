@@ -2458,6 +2458,61 @@ export function transferFromBackpackToStorage(
   return true;
 }
 
+export function extractEdgeCargoToBackpack(edgeId: string): boolean {
+  if (useAuthStore.getState().visitorMode.active) {
+    toast.warning('只读观摩模式不可取出传送带物料');
+    return false;
+  }
+  const graphState = useGraphStore.getState();
+  const activeGraph = graphState.graphs[graphState.activeBoardId];
+  const edge = activeGraph?.edges.find((e) => e.id === edgeId);
+  if (edge?.data?.isVeinCoupling) {
+    return false;
+  }
+
+  const runtime = useRuntimeStore.getState();
+  const edgeRuntime = runtime.edgesById[edgeId];
+  const itemId = edgeRuntime?.itemId ?? null;
+  const rawAmt = edgeRuntime?.inFlightAmount ?? 0;
+  if (!itemId || !ITEMS_BY_ID[itemId] || rawAmt <= 0) {
+    toast.info('当前传送带暂无在途物料');
+    return false;
+  }
+
+  const whole = Math.floor(rawAmt);
+  const slotLimit = runtime.global.backpackSlotLimit || BACKPACK_SLOT_LIMIT;
+  const headroom = Math.floor(
+    calcSlotHeadroom(runtime.global.warehouse, itemId, slotLimit),
+  );
+  if (whole > 0 && headroom <= 0) {
+    toast.warning('背包格位已满，无法取出传送带物料', {
+      description: `背包上限 ${slotLimit} 格，请先消耗或存入部分物品。`,
+    });
+    return false;
+  }
+
+  const expectedMoved = Math.min(whole, headroom);
+  if (expectedMoved > 0) {
+    runtime.applyOptimisticWarehouseDelta({ [itemId]: expectedMoved });
+  }
+  engineClient.send({
+    type: 'EXTRACT_EDGE_TO_BACKPACK',
+    edgeId,
+  });
+
+  const itemName = ITEMS_BY_ID[itemId]?.name ?? itemId;
+  if (whole > 0 && expectedMoved < whole) {
+    toast.warning(`背包空间不足，已取出 ${itemName} ×${expectedMoved}`, {
+      description: '剩余物料仍留在传送带上，请清理背包后再继续取出。',
+    });
+  } else if (expectedMoved > 0) {
+    toast.success(`已一键取出传送带物料：${itemName} ×${expectedMoved}`);
+  } else {
+    toast.success(`已清空传送带残留物料：${itemName}`);
+  }
+  return true;
+}
+
 export function selectActiveTech(techId: TechId | null): void {
   if (useAuthStore.getState().visitorMode.active) {
     toast.warning('只读观摩模式无法修改科研队列');

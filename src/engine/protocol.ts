@@ -432,6 +432,10 @@ export type EngineCommand =
       amount: number;
     }
   | {
+      type: 'EXTRACT_EDGE_TO_BACKPACK';
+      edgeId: string;
+    }
+  | {
       type: 'DISCARD_BACKPACK_ITEM';
       itemId: ItemId;
       amount: number;

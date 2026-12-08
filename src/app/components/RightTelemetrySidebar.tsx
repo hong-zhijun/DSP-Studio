@@ -106,6 +106,7 @@ import {
   applyMaterialDelta,
   demolishEdgeWithRefund,
   demolishNodeWithRefund,
+  extractEdgeCargoToBackpack,
   handMineResource,
   resolveEdgeSorterEndpoints,
   setNodeProliferatorMode,
@@ -1697,7 +1698,7 @@ function SelectedNodeInspector({
                   <span>自动回收超额物品</span>
                   <HelpHint
                     title="超额自动回收"
-                    content="背包内物品超出配额且与本仓物品匹配时，配送机自动将其抽回入仓。"
+                    content="背包内物品超出配额，且本仓已有该物品或已配置对应输出/箱间过滤时，配送机自动将其抽回入仓（不会混入无关物品）。"
                   />
                 </div>
               </div>
@@ -1987,7 +1988,7 @@ function SelectedNodeInspector({
                   <span>自动回收超额物品</span>
                   <HelpHint
                     title="超额自动回收"
-                    content="背包内物品超出配额且与本仓物品匹配时，配送机自动将其抽回入仓。"
+                    content="背包内物品超出配额，且本仓已有该物品或已配置对应输出/箱间过滤时，配送机自动将其抽回入仓（不会混入无关物品）。"
                   />
                 </div>
               </div>
@@ -3914,6 +3915,30 @@ function SelectedEdgeInspector({
           />
         ) : null}
       </div>
+
+      {!isVeinCoupling && !isVisitor ? (
+        <AppButton
+          size="xs"
+          variant={
+            (runtime?.inFlightAmount ?? 0) > 0 && isMismatch
+              ? 'primary'
+              : 'default'
+          }
+          disabled={!item || (runtime?.inFlightAmount ?? 0) <= 0}
+          onClick={() => extractEdgeCargoToBackpack(edgeId)}
+          className="w-full justify-between"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <PackageOpen className="h-3 w-3 text-teal" />
+            <span>一键取出在途物料</span>
+          </span>
+          <span className="text-[9.5px] text-fg-muted tabular-nums">
+            {item && (runtime?.inFlightAmount ?? 0) > 0
+              ? `${item.name} ×${Math.floor(runtime?.inFlightAmount ?? 0) > 0 ? Math.floor(runtime?.inFlightAmount ?? 0) : (runtime?.inFlightAmount ?? 0).toFixed(1)}`
+              : '无在途物料'}
+          </span>
+        </AppButton>
+      ) : null}
 
       {!isVeinCoupling ? (
         <div className="space-y-1.5">

@@ -15,7 +15,7 @@ import {
   type OnConnectEnd,
   type OnConnectStart,
 } from '@xyflow/react';
-import { Maximize2, PlusCircle } from 'lucide-react';
+import { Maximize2, PackageOpen, PlusCircle } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -107,6 +107,7 @@ import {
   demolishEdgeWithRefund,
   demolishEdgesWithRefund,
   demolishNodesWithRefund,
+  extractEdgeCargoToBackpack,
   resolveEdgeSorterEndpoints,
   tryBatchRotateNodes,
   tryCommitUndergroundBeltLeg,
@@ -742,10 +743,49 @@ function EdgeQuickPopover({
                 tone={sprayInfo.tone}
                 className="text-[11px]"
               />
+              <KvRow
+                label="在途物料"
+                value={
+                  carriedItem && (edgeRuntime?.inFlightAmount ?? 0) > 0
+                    ? `${carriedItem.name} ×${(edgeRuntime?.inFlightAmount ?? 0).toFixed(1)}`
+                    : '0 件'
+                }
+                tone={
+                  carriedItem && (edgeRuntime?.inFlightAmount ?? 0) > 0
+                    ? isMismatch
+                      ? 'red'
+                      : 'teal'
+                    : 'muted'
+                }
+                className="text-[11px]"
+              />
             </div>
 
             {!isVisitor ? (
               <div className="space-y-1.5 border-t border-subtle pt-1.5">
+                <AppButton
+                  size="xs"
+                  variant={
+                    carriedItem &&
+                    (edgeRuntime?.inFlightAmount ?? 0) > 0 &&
+                    isMismatch
+                      ? 'primary'
+                      : 'default'
+                  }
+                  disabled={!carriedItem || (edgeRuntime?.inFlightAmount ?? 0) <= 0}
+                  onClick={() => extractEdgeCargoToBackpack(edge.id)}
+                  className="w-full justify-between text-[10.5px]"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <PackageOpen className="h-3 w-3 text-teal" />
+                    <span>一键取出物料</span>
+                  </span>
+                  <span className="text-[10px] text-fg-muted tabular-nums">
+                    {carriedItem && (edgeRuntime?.inFlightAmount ?? 0) > 0
+                      ? `×${Math.floor(edgeRuntime?.inFlightAmount ?? 0) > 0 ? Math.floor(edgeRuntime?.inFlightAmount ?? 0) : (edgeRuntime?.inFlightAmount ?? 0).toFixed(1)}`
+                      : '空载'}
+                  </span>
+                </AppButton>
                 <div className="grid grid-cols-3 gap-1">
                   {BELT_TIER_LIST.map((spec) => {
                     const unlocked = spec.tier <= maxUnlockedTier;

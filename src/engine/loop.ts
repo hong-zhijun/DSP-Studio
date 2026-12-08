@@ -17,7 +17,6 @@ import {
   getItemStackSize,
   getProliferatorTierForItem,
   getStorageSlotsPerStack,
-  isConstructionMaterial,
   isFluidItem,
   isMinableSolidVein,
   isPumpableFluidVein,
@@ -2452,6 +2451,63 @@ export class FixedTimestepEngine {
     return moved;
   }
 
+  extractEdgeToBackpack(edgeId: string): {
+    itemId: ItemId | null;
+    moved: number;
+    cleared: boolean;
+  } {
+    const edge = this.simEdges.get(edgeId);
+    const eState = this.edgeStates.get(edgeId);
+    if (!edge || !eState || edge.isVeinCoupling) {
+      return { itemId: null, moved: 0, cleared: false };
+    }
+
+    const itemId = eState.inFlightItemId;
+    const rawAmt = eState.inFlightAmount;
+    if (!itemId || !ITEMS_BY_ID[itemId] || !Number.isFinite(rawAmt) || rawAmt <= 1e-5) {
+      eState.inFlightItemId = null;
+      eState.inFlightAmount = 0;
+      eState.inFlightSprayPoints = 0;
+      eState.leadProgress = 0;
+      eState.sprayLevel = 0;
+      return { itemId: null, moved: 0, cleared: false };
+    }
+
+    const whole = Math.floor(rawAmt);
+    const headroom = Math.floor(this.getBackpackHeadroom(itemId));
+    if (whole > 0 && headroom <= 0) {
+      return { itemId, moved: 0, cleared: false };
+    }
+
+    const moved = Math.min(whole, headroom);
+    if (moved > 0) {
+      this.warehouse[itemId] = (this.warehouse[itemId] ?? 0) + moved;
+    }
+
+    if (moved >= whole) {
+      eState.inFlightItemId = null;
+      eState.inFlightAmount = 0;
+      eState.inFlightSprayPoints = 0;
+      eState.leadProgress = 0;
+      eState.lastItemId = null;
+      eState.sprayLevel = 0;
+      eState.active = false;
+      eState.blocked = false;
+      eState.blockedReason = undefined;
+      eState.expectedItemId = undefined;
+      eState.smoothedFlowPerMin = 0;
+      return { itemId, moved, cleared: true };
+    }
+
+    const remain = Math.max(0, rawAmt - moved);
+    const ratio = rawAmt > 1e-6 ? remain / rawAmt : 0;
+    eState.inFlightAmount = remain;
+    eState.inFlightSprayPoints = Math.max(0, eState.inFlightSprayPoints * ratio);
+    eState.sprayLevel =
+      remain > 1e-5 ? sprayPointsToTier(eState.inFlightSprayPoints / remain) : 0;
+    return { itemId, moved, cleared: false };
+  }
+
   private stepCraftQueue(dtSec: number): void {
     let remainingDt = dtSec;
     while (this.craftQueue.length > 0 && remainingDt > 0) {
@@ -4809,6 +4865,7 @@ export class FixedTimestepEngine {
     state: NodeSimState,
     itemId: ItemId,
   ): boolean {
+    if (isFluidItem(itemId)) return false;
     if ((state.storage[itemId] ?? 0) > 1e-5) return true;
     if (node.storageOutFilter === itemId) return true;
     if (node.portOutFilters) {
@@ -4816,7 +4873,11 @@ export class FixedTimestepEngine {
         if (f === itemId) return true;
       }
     }
-    if (node.storageSyncMaterials === true && isConstructionMaterial(itemId)) {
+    if (
+      node.boxLogisticsMode &&
+      node.boxLogisticsMode !== 'none' &&
+      node.boxLogisticsItem === itemId
+    ) {
       return true;
     }
     return false;
@@ -7492,7 +7553,10 @@ export class FixedTimestepEngine {
       const capacityPerMin = beltSpec.ratePerMin * stackLayers;
       const flowPerMin = eState?.smoothedFlowPerMin ?? 0;
       const utilization = Math.min(1, flowPerMin / Math.max(1, capacityPerMin));
-      const itemId = eState?.lastItemId ?? null;
+      const itemId =
+        (eState && eState.inFlightAmount > 1e-5 ? eState.inFlightItemId : null) ??
+        eState?.lastItemId ??
+        null;
       const itemTone = itemId ? ITEMS_BY_ID[itemId]?.tone ?? beltSpec.tone : beltSpec.tone;
       const active = Boolean(
         this.speed > 0 &&
@@ -7515,7 +7579,9 @@ export class FixedTimestepEngine {
       const inFlightAmount =
         eState && eState.inFlightAmount > 0.05
           ? Number(eState.inFlightAmount.toFixed(1))
-          : undefined;
+          : eState && eState.inFlightAmount > 1e-5
+            ? Number(eState.inFlightAmount.toFixed(2))
+            : undefined;
 
       edgeMetrics[edge.id] = {
         edgeId: edge.id,

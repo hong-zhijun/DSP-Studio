@@ -4804,6 +4804,24 @@ describe('FixedTimestepEngine (DSP-Studio V6 Vanilla Parity)', () => {
             storageRecycleOverflow: true,
           },
           {
+            id: 'box-empty-unfiltered',
+            boardId: 'b1',
+            buildingId: 'storage_mk1',
+            enabled: true,
+            stackCount: 1,
+            storageSyncMaterials: true,
+            storageRecycleOverflow: true,
+          },
+          {
+            id: 'box-filtered-empty',
+            boardId: 'b1',
+            buildingId: 'storage_mk1',
+            enabled: true,
+            stackCount: 1,
+            storageOutFilter: 'stone_brick',
+            storageRecycleOverflow: true,
+          },
+          {
             id: 'box-sup',
             boardId: 'b1',
             buildingId: 'storage_mk1',
@@ -4826,10 +4844,12 @@ describe('FixedTimestepEngine (DSP-Studio V6 Vanilla Parity)', () => {
       },
       makeEngineState({
         unlockedTechIds: allNonInfiniteTechs,
-        warehouse: { iron_ingot: 120 }, // quota is 50 -> 70 overflow to recycle
-        backpackQuotas: { iron_ingot: 50 },
+        warehouse: { iron_ingot: 120, copper_ingot: 90, stone_brick: 80 }, // iron 70 excess, copper 70 excess (no matching box!), stone_brick 30 excess (matches filtered box)
+        backpackQuotas: { iron_ingot: 50, copper_ingot: 20, stone_brick: 50 },
         nodeStates: {
-          'box-rec': { inputs: {}, outputs: {}, storage: {}, botCount: 5 },
+          'box-rec': { inputs: {}, outputs: {}, storage: { iron_ingot: 10 }, botCount: 5 },
+          'box-empty-unfiltered': { inputs: {}, outputs: {}, storage: {}, botCount: 5 },
+          'box-filtered-empty': { inputs: {}, outputs: {}, storage: {}, botCount: 5 },
           'box-sup': {
             inputs: {},
             outputs: {},
@@ -4855,9 +4875,18 @@ describe('FixedTimestepEngine (DSP-Studio V6 Vanilla Parity)', () => {
     const tel = eng.getTelemetrySnapshot();
     const state = eng.exportStateSnapshot();
     expect(sawBotFlight).toBe(true);
-    // Overflow recycled from backpack (120 -> 50) into box-rec
+    // Overflow recycled from backpack (120 -> 50) into box-rec (10 + 70 = 80)
     expect(eng.getBackpackTotals().iron_ingot).toBe(50);
-    expect(state.nodeStates['box-rec']?.storage?.iron_ingot).toBe(70);
+    expect(state.nodeStates['box-rec']?.storage?.iron_ingot).toBe(80);
+    // Unmatched construction material (copper_ingot) MUST NOT contaminate box-rec or empty unfiltered box
+    expect(eng.getBackpackTotals().copper_ingot).toBe(90);
+    expect(state.nodeStates['box-rec']?.storage?.copper_ingot ?? 0).toBe(0);
+    expect(state.nodeStates['box-empty-unfiltered']?.storage?.copper_ingot ?? 0).toBe(0);
+    expect(state.nodeStates['box-empty-unfiltered']?.storage?.iron_ingot ?? 0).toBe(0);
+    // Empty box with explicit storageOutFilter recycles only its filtered item (stone_brick 80 -> 50)
+    expect(eng.getBackpackTotals().stone_brick).toBe(50);
+    expect(state.nodeStates['box-filtered-empty']?.storage?.stone_brick).toBe(30);
+    expect(state.nodeStates['box-filtered-empty']?.storage?.copper_ingot ?? 0).toBe(0);
     // Box-to-box bot transferred circuit_board preserving Mk.III sprayPoints
     const demAmt = state.nodeStates['box-dem']?.storage?.circuit_board ?? 0;
     const demSpray = state.nodeStates['box-dem']?.storageSprayPoints?.circuit_board ?? 0;
@@ -4866,6 +4895,149 @@ describe('FixedTimestepEngine (DSP-Studio V6 Vanilla Parity)', () => {
     expect(tel.nodes['box-dem'].storageSummary?.find((s) => s.itemId === 'circuit_board')?.amount).toBe(
       demAmt,
     );
+  });
+
+  it('extractEdgeToBackpack extracts all belt cargo, clears mismatch deadlock, and respects backpack headroom', () => {
+    const eng = new FixedTimestepEngine({ tickRateHz: 60 });
+    eng.initFromSnapshot(
+      {
+        activeBoardId: 'b1',
+        nodes: [
+          { id: 'pod', boardId: 'b1', buildingId: 'landing_pod', enabled: true, stackCount: 1 },
+          { id: 'src', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+          {
+            id: 'asm',
+            boardId: 'b1',
+            buildingId: 'assembler_mk1',
+            enabled: true,
+            stackCount: 1,
+            recipeId: 'craft_gear', // expects iron_ingot
+          },
+        ],
+        edges: [
+          {
+            id: 'e-jammed',
+            boardId: 'b1',
+            source: 'src',
+            sourceHandle: 'out-0',
+            target: 'asm',
+            targetHandle: 'in-0',
+            beltTier: 1,
+            billedSegments: 6,
+          },
+        ],
+      },
+      makeEngineState({
+        unlockedTechIds: allNonInfiniteTechs,
+        warehouse: { copper_ingot: 10 },
+        nodeStates: {
+          src: { inputs: {}, outputs: {}, storage: {} },
+        },
+        edgeStates: {
+          'e-jammed': {
+            inFlightItemId: 'copper_ingot',
+            inFlightAmount: 14.6,
+            inFlightSprayPoints: 29.2,
+            leadProgress: 1,
+          },
+        },
+      }),
+      1,
+    );
+
+    // Run 10 ticks -> mismatch deadlock on e-jammed
+    for (let i = 0; i < 10; i++) eng.stepOnce(1 / 60);
+    const jammedTel = eng.getTelemetrySnapshot();
+    expect(jammedTel.edges['e-jammed'].blocked).toBe(true);
+    expect(jammedTel.edges['e-jammed'].blockedReason).toBe('mismatch');
+    expect(jammedTel.edges['e-jammed'].inFlightAmount).toBeCloseTo(14.6, 1);
+
+    // One-click extract: moves 14 whole copper_ingot to backpack and clears the belt completely
+    const res = eng.extractEdgeToBackpack('e-jammed');
+    expect(res).toEqual({ itemId: 'copper_ingot', moved: 14, cleared: true });
+    expect(eng.getBackpackTotals().copper_ingot).toBe(24);
+
+    const clearedTel = eng.getTelemetrySnapshot();
+    expect(clearedTel.edges['e-jammed'].inFlightAmount).toBeUndefined();
+    expect(clearedTel.edges['e-jammed'].blocked).toBe(false);
+    expect(clearedTel.edges['e-jammed'].itemId).toBeNull();
+
+    // Partial extraction when backpack only has limited headroom (basic_industry = 20 slots; 19 filler slots + 1 copper_ingot slot with 5 headroom)
+    const copperStack = ITEMS_BY_ID.copper_ingot.stackSize;
+    const fullWh: Record<string, number> = {
+      copper_ingot: copperStack - 5,
+    };
+    const fillerItems = [
+      'iron_ore',
+      'copper_ore',
+      'stone_ore',
+      'coal_ore',
+      'silicon_ore',
+      'titanium_ore',
+      'iron_ingot',
+      'magnet',
+      'stone_brick',
+      'glass',
+      'energetic_graphite',
+      'steel',
+      'high_purity_silicon',
+      'crystal_silicon',
+      'titanium_ingot',
+      'diamond',
+      'titanium_alloy',
+      'gear',
+      'magnetic_coil',
+    ] as const;
+    for (const fid of fillerItems) {
+      fullWh[fid] = 1;
+    }
+
+    const engPartial = new FixedTimestepEngine({ tickRateHz: 60 });
+    engPartial.initFromSnapshot(
+      {
+        activeBoardId: 'b1',
+        nodes: [
+          { id: 'pod', boardId: 'b1', buildingId: 'landing_pod', enabled: true, stackCount: 1 },
+          { id: 'src', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+          { id: 'dst', boardId: 'b1', buildingId: 'storage_mk1', enabled: true, stackCount: 1 },
+        ],
+        edges: [
+          {
+            id: 'e-part',
+            boardId: 'b1',
+            source: 'src',
+            sourceHandle: 'out-0',
+            target: 'dst',
+            targetHandle: 'in-0',
+            beltTier: 1,
+            billedSegments: 6,
+          },
+        ],
+      },
+      makeEngineState({
+        unlockedTechIds: ['basic_industry'],
+        warehouse: fullWh,
+        edgeStates: {
+          'e-part': {
+            inFlightItemId: 'copper_ingot',
+            inFlightAmount: 12.4,
+            inFlightSprayPoints: 24.8,
+            leadProgress: 0.5,
+          },
+        },
+      }),
+      1,
+    );
+
+    const partialRes = engPartial.extractEdgeToBackpack('e-part');
+    expect(partialRes).toEqual({ itemId: 'copper_ingot', moved: 5, cleared: false });
+    expect(engPartial.getBackpackTotals().copper_ingot).toBe(copperStack);
+    expect(engPartial.getTelemetrySnapshot().edges['e-part'].inFlightAmount).toBeCloseTo(7.4, 1);
+
+    // Backpack now has 0 headroom for copper_ingot -> next extract moves 0 and preserves remaining cargo
+    const blockedRes = engPartial.extractEdgeToBackpack('e-part');
+    expect(blockedRes).toEqual({ itemId: 'copper_ingot', moved: 0, cleared: false });
+    expect(engPartial.getTelemetrySnapshot().edges['e-part'].inFlightAmount).toBeCloseTo(7.4, 1);
   });
 
   it('supports miner_mk2 overclock (x^2 power), minerDirectSupply drone pickup, PLS minLoadPercent, and ILS collectFromOrbital', () => {

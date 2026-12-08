@@ -126,6 +126,11 @@ function handleCommand(cmd: EngineCommand): void {
         emitTelemetry();
         break;
       }
+      case 'EXTRACT_EDGE_TO_BACKPACK': {
+        engine.extractEdgeToBackpack(cmd.edgeId);
+        emitTelemetry();
+        break;
+      }
       case 'DISCARD_BACKPACK_ITEM': {
         engine.discardBackpackItem(cmd.itemId, cmd.amount);
         emitTelemetry();
