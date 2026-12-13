@@ -83,6 +83,7 @@ import {
   SORTER_SPECS,
   SORTER_TIER_LIST,
   computeSorterTransitionDelta,
+  getSorterItemId,
   type SorterTier,
 } from '@/data/sorters';
 import { ICE_GIANT_BOARD_ID } from '@/data/starterPlanet';
@@ -4037,6 +4038,14 @@ function SelectedEdgeInspector({
                 >
                   <div className="flex w-full items-center justify-between gap-1">
                     <span className="inline-flex items-center gap-1.5">
+                      <GameIcon
+                        kind="item"
+                        id={getSorterItemId(spec.tier)}
+                        size={16}
+                        alt={spec.name}
+                        fallbackCode={spec.code}
+                        fallbackTone={unlocked ? spec.tone : 'muted'}
+                      />
                       <StateTag tone={unlocked ? spec.tone : 'muted'}>
                         {spec.code}
                       </StateTag>

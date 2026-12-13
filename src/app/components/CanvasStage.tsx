@@ -89,6 +89,7 @@ import { getNodePorts, isVeinCouplingBuildingPair } from '@/data/ports';
 import {
   SORTER_SPECS,
   SORTER_TIER_LIST,
+  getSorterItemId,
   type SorterTier,
 } from '@/data/sorters';
 import {
@@ -818,8 +819,16 @@ function EdgeQuickPopover({
                           onClick={() =>
                             tryUpgradeEdgeSorterTier(edge.id, spec.tier)
                           }
-                          className="justify-center text-[10.5px]"
+                          className="justify-center gap-1 text-[10.5px]"
                         >
+                          <GameIcon
+                            kind="item"
+                            id={getSorterItemId(spec.tier)}
+                            size={14}
+                            alt={spec.name}
+                            fallbackCode={spec.code}
+                            fallbackTone={unlocked ? spec.tone : 'muted'}
+                          />
                           {spec.code}
                         </AppButton>
                       );

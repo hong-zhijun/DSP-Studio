@@ -492,6 +492,14 @@ export function CanvasToolbar() {
                         : 'border-transparent text-fg-muted opacity-55 hover:opacity-80',
                   )}
                 >
+                  <GameIcon
+                    kind="item"
+                    id={getSorterItemId(spec.tier)}
+                    size={13}
+                    alt={spec.name}
+                    fallbackCode={spec.code}
+                    fallbackTone={unlocked ? spec.tone : 'muted'}
+                  />
                   <span>{spec.code}</span>
                   {unlocked ? (
                     <span
