@@ -1838,6 +1838,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           ? {
               boxLogisticsMode: 'demand' as const,
               boxLogisticsItem: null,
+              storageLimitRatio: 1,
               botCount: 0,
             }
           : {}),

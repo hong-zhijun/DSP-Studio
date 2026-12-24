@@ -25,6 +25,7 @@ import {
   getItemStackSize,
   getProliferatorTierForItem,
   canSingleItemStorageAccept,
+  getSingleItemStorageAssignment,
   getStorageSlotsPerStack,
   isFluidItem,
   isMinableSolidVein,
@@ -1969,7 +1970,7 @@ export class FixedTimestepEngine {
     }
     if (
       node.buildingId === 'storage_mini' &&
-      !canSingleItemStorageAccept(state.storage, node.boxLogisticsItem, itemId)
+      !canSingleItemStorageAccept(state.storage, getSingleItemStorageAssignment(node), itemId)
     ) {
       return 0;
     }
@@ -6839,7 +6840,11 @@ export class FixedTimestepEngine {
   ): boolean {
     switch (tgt.buildingId) {
       case 'storage_mini':
-        return canSingleItemStorageAccept(tgtState.storage, tgt.boxLogisticsItem, itemId);
+        return canSingleItemStorageAccept(
+          tgtState.storage,
+          getSingleItemStorageAssignment(tgt),
+          itemId,
+        );
       case 'landing_pod':
       case 'storage_mk1':
       case 'storage_mk2':

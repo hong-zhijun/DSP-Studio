@@ -27,6 +27,7 @@ import {
   calcStorageCapacityMetrics,
   canSingleItemStorageAccept,
   getPrimaryStoredItemId,
+  getSingleItemStorageAssignment,
   getStorageSlotsPerStack,
   isConstructionMaterial,
   isMinableSolidVein,
@@ -4977,6 +4978,13 @@ describe('FixedTimestepEngine (DSP-Studio V6 Vanilla Parity)', () => {
     expect(canSingleItemStorageAccept({}, 'gear', 'iron_ingot')).toBe(false);
     expect(canSingleItemStorageAccept({ iron_ingot: 5 }, 'gear', 'gear')).toBe(false);
     expect(canSingleItemStorageAccept({ iron_ingot: 0.4 }, 'gear', 'gear')).toBe(true);
+    // Switching delivery off releases the reservation
+    expect(
+      getSingleItemStorageAssignment({ boxLogisticsMode: 'demand', boxLogisticsItem: 'gear' }),
+    ).toBe('gear');
+    expect(
+      getSingleItemStorageAssignment({ boxLogisticsMode: 'none', boxLogisticsItem: 'gear' }),
+    ).toBeNull();
   });
 
   it('extractEdgeToBackpack extracts all belt cargo, clears mismatch deadlock, and respects backpack headroom', () => {

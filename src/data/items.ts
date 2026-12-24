@@ -1743,7 +1743,7 @@ export function calcPartitionedSlotHeadroom(
 }
 
 /**
- * Single-item storage (storage_mini) intake rule: only `assignedItemId` when one is set, otherwise
+ * Single-item storage (storage_mini) intake rule: only `assignedItemId` (see {@link getSingleItemStorageAssignment}) when one is set, otherwise
  * whichever item is already inside. Any other stored item must leave first; once an item is assigned,
  * sub-unit belt residue of the previous one no longer blocks intake.
  */
@@ -1760,6 +1760,17 @@ export function canSingleItemStorageAccept(
     }
   }
   return true;
+}
+
+/** The item a storage_mini is reserved for: its box-to-box delivery item while delivery is on. */
+export function getSingleItemStorageAssignment(
+  config:
+    | { boxLogisticsMode?: string; boxLogisticsItem?: ItemId | null }
+    | undefined,
+): ItemId | null {
+  return (config?.boxLogisticsMode ?? 'none') === 'none'
+    ? null
+    : (config?.boxLogisticsItem ?? null);
 }
 
 export interface StorageCapacityMetrics {

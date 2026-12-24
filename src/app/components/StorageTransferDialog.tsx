@@ -23,6 +23,7 @@ import {
   calcStorageCapacityMetrics,
   getItemStackSize,
   canSingleItemStorageAccept,
+  getSingleItemStorageAssignment,
   getStorageSlotsPerStack,
   type ItemId,
 } from '@/data/items';
@@ -206,10 +207,14 @@ export function StorageTransferDialog({
     }
     if (
       isStorageMini &&
-      !canSingleItemStorageAccept(storageMap, targetNode?.data.boxLogisticsItem, itemId)
+      !canSingleItemStorageAccept(
+        storageMap,
+        getSingleItemStorageAssignment(targetNode?.data),
+        itemId,
+      )
     ) {
       toast.warning('小储仓只放一种物品', {
-        description: '请先取出仓内的其他物品，或在右侧面板改选存放物品。',
+        description: '请先取出仓内的其他物品，或在右侧面板改选箱间配送物品。',
       });
       return;
     }

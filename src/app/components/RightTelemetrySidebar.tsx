@@ -31,7 +31,6 @@ import {
 } from '@/canvas';
 import { RecipePickerPopover } from '@/components/RecipePickerPopover';
 import { StorageContentsDialog } from './StorageContentsDialog';
-import { StorageMiniControls } from './StorageMiniControls';
 import { StorageTransferDialog } from './StorageTransferDialog';
 import {
   AppButton,
@@ -60,6 +59,7 @@ import {
   computeBuildingTransitionDelta,
   getBuildingUpgradeChain,
   isSlotStorageBuilding,
+  isStorageBoxBuilding,
   type BuildingId,
 } from '@/data/buildings';
 import {
@@ -74,6 +74,7 @@ import {
   calcSlotHeadroom,
   calcStorageCapacityMetrics,
   getPrimaryStoredItemId,
+  getSingleItemStorageAssignment,
   getStorageSlotsPerStack,
   isMinableSolidVein,
   isResearchMatrix,
@@ -354,7 +355,7 @@ function SelectedNodeInspector({
     if (primaryStored) {
       return primaryStored;
     }
-    if (data.buildingId === 'storage_mini') return data.boxLogisticsItem ?? null;
+    if (data.buildingId === 'storage_mini') return getSingleItemStorageAssignment(data);
     if (data.buildingId === 'storage_mk1') {
       for (const h of ['out-0', 'out-1', 'out-2'] as const) {
         const f = getStoragePortOutFilter(data, h);
@@ -432,7 +433,7 @@ function SelectedNodeInspector({
 
   // Storage output filter options: pin items currently in this storage to top for 1-click selection
   const storageFilterOptions = useMemo<AppSelectOption[]>(() => {
-    if (data.buildingId !== 'storage_mk1' && data.buildingId !== 'storage_mk2') {
+    if (!isStorageBoxBuilding(data.buildingId)) {
       return [];
     }
     const inStockMap = new Map<ItemId, number>();
@@ -1580,8 +1581,8 @@ function SelectedNodeInspector({
         </div>
       ) : null}
 
-      {/* Storage Controls: Transfer + Output Filter + DSP Slot Lock Limit */}
-      {data.buildingId === 'storage_mk1' ? (
+      {/* Storage Controls (all storage boxes): Transfer + Bot Delivery + Output Filters + Slot Lock Limit */}
+      {isStorageBoxBuilding(data.buildingId) ? (
         <div className="space-y-2 border-t border-subtle pt-2">
           <div className="grid grid-cols-2 gap-1.5">
             <AppButton
@@ -1777,367 +1778,43 @@ function SelectedNodeInspector({
             </div>
           </div>
 
-          <div className="space-y-1.5">
-            <div className="text-[11px] font-semibold text-fg-muted">
-              三出口独立物品过滤 (out-0 ~ out-2)
-            </div>
-            {(['out-0', 'out-1', 'out-2'] as const).map((handleId, idx) => {
-              const selectedItem = getStoragePortOutFilter(data, handleId);
-              return (
-                <div key={handleId} className="space-y-1">
-                  <div className="flex items-center justify-between text-[10.5px]">
-                    <span className="text-fg-secondary">
-                      出仓口 #{idx + 1} [{handleId}]
-                    </span>
-                    {selectedItem ? (
-                      <StateTag tone="teal">
-                        锁: {ITEMS_BY_ID[selectedItem]?.name ?? selectedItem}
-                      </StateTag>
-                    ) : (
-                      <span className="text-[10px] text-fg-muted">自动匹配</span>
-                    )}
+          {data.buildingId !== 'storage_mini' ? (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-fg-muted">
+                {nodePorts.outputs.length === 6 ? '六' : '三'}出口独立物品过滤 (out-0 ~ out-
+                {nodePorts.outputs.length - 1})
+              </div>
+              {nodePorts.outputs.map(({ id: handleId }, idx) => {
+                const selectedItem = getStoragePortOutFilter(data, handleId);
+                return (
+                  <div key={handleId} className="space-y-1">
+                    <div className="flex items-center justify-between text-[10.5px]">
+                      <span className="text-fg-secondary">
+                        出仓口 #{idx + 1} [{handleId}]
+                      </span>
+                      {selectedItem ? (
+                        <StateTag tone="teal">
+                          锁: {ITEMS_BY_ID[selectedItem]?.name ?? selectedItem}
+                        </StateTag>
+                      ) : (
+                        <span className="text-[10px] text-fg-muted">自动匹配</span>
+                      )}
+                    </div>
+                    <AppSelect
+                      value={selectedItem ?? '__none__'}
+                      options={storageFilterOptions}
+                      disabled={isVisitor}
+                      onValueChange={(val) =>
+                        handlePortOutFilterChange(handleId, val)
+                      }
+                      ariaLabel={`${buildingDef.name} ${handleId} 出仓过滤`}
+                      className="h-7 text-[11.5px]"
+                    />
                   </div>
-                  <AppSelect
-                    value={selectedItem ?? '__none__'}
-                    options={storageFilterOptions}
-                    disabled={isVisitor}
-                    onValueChange={(val) =>
-                      handlePortOutFilterChange(handleId, val)
-                    }
-                    ariaLabel={`储物仓 ${handleId} 出仓过滤`}
-                    className="h-7 text-[11.5px]"
-                  />
-                </div>
-              );
-            })}
-          </div>
-
-          <div className="space-y-1">
-            <div className="flex items-center justify-between text-[11.5px] tabular-nums">
-              <span className="text-fg-muted">自动入库上限（锁格）</span>
-              <span className="font-semibold text-sky">
-                {storageAutoLimitSlots} / {storageSlotLimit} 格
-                {storageCapMetrics ? (
-                  <span className="ml-1 text-[10px] text-fg-muted">
-                    (
-                    {storageAutoLimitSlots < storageSlotLimit
-                      ? `限 ${storageCapPrefix}${storageCapMetrics.autoLimitItemCapacity.toLocaleString()}`
-                      : `共 ${storageCapPrefix}${storageCapMetrics.maxItemCapacity.toLocaleString()}`}
-                    )
-                  </span>
-                ) : null}
-              </span>
+                );
+              })}
             </div>
-            <div className="grid grid-cols-4 gap-1">
-              {STORAGE_LIMIT_PRESETS.map((preset) => (
-                <AppButton
-                  key={preset.ratio}
-                  size="xs"
-                  active={(data.storageLimitRatio ?? 1) === preset.ratio}
-                  disabled={isVisitor}
-                  onClick={() =>
-                    tryUpdateNodeConfig(nodeId, { storageLimitRatio: preset.ratio })
-                  }
-                >
-                  {preset.label}
-                </AppButton>
-              ))}
-            </div>
-          </div>
-
-          {contentsOpen ? (
-            <StorageContentsDialog
-              open={contentsOpen}
-              onOpenChange={setContentsOpen}
-              nodeId={nodeId}
-              nodeLabel={data.label}
-              onOpenTransfer={(tab) => {
-                setTransferInitialTab(tab ?? 'withdraw');
-                setTransferOpen(true);
-              }}
-            />
           ) : null}
-
-          {transferOpen ? (
-            <StorageTransferDialog
-              open={transferOpen}
-              onOpenChange={setTransferOpen}
-              nodeId={nodeId}
-              nodeLabel={data.label}
-              initialTab={transferInitialTab}
-            />
-          ) : null}
-        </div>
-      ) : null}
-
-      {data.buildingId === 'storage_mini' ? (
-        <>
-          <StorageMiniControls
-            nodeId={nodeId}
-            data={data}
-            onOpenContents={() => setContentsOpen(true)}
-            onOpenTransfer={() => {
-              setTransferInitialTab('deposit');
-              setTransferOpen(true);
-            }}
-          />
-          {contentsOpen ? (
-            <StorageContentsDialog
-              open={contentsOpen}
-              onOpenChange={setContentsOpen}
-              nodeId={nodeId}
-              nodeLabel={data.label}
-              onOpenTransfer={(tab) => {
-                setTransferInitialTab(tab ?? 'withdraw');
-                setTransferOpen(true);
-              }}
-            />
-          ) : null}
-          {transferOpen ? (
-            <StorageTransferDialog
-              open={transferOpen}
-              onOpenChange={setTransferOpen}
-              nodeId={nodeId}
-              nodeLabel={data.label}
-              initialTab={transferInitialTab}
-            />
-          ) : null}
-        </>
-      ) : null}
-
-      {/* Storage Mk.II Controls: Transfer + Dual Output Filters + Sync Materials + Slot Lock */}
-      {data.buildingId === 'storage_mk2' ? (
-        <div className="space-y-2 border-t border-subtle pt-2">
-          <div className="grid grid-cols-2 gap-1.5">
-            <AppButton
-              size="sm"
-              onClick={() => setContentsOpen(true)}
-              className="w-full"
-            >
-              <LayoutGrid className="h-3.5 w-3.5 text-sky" />
-              <span>查看仓内内容</span>
-            </AppButton>
-            <AppButton
-              size="sm"
-              variant="primary"
-              disabled={isVisitor}
-              onClick={() => {
-                setTransferInitialTab('withdraw');
-                setTransferOpen(true);
-              }}
-              className="w-full"
-            >
-              <ArrowUpFromLine className="h-3.5 w-3.5" />
-              <span>存取背包</span>
-            </AppButton>
-          </div>
-
-          <div className="space-y-1.5 rounded-[3px] border border-subtle bg-panel px-2 py-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-fg-primary">
-                  <span>仓储配送至背包</span>
-                  <HelpHint
-                    title="配送至背包"
-                    content="装填配送运输机（30/m·架，30~90 kW）后，按背包内设置的物品配额自动补给。"
-                  />
-                </div>
-              </div>
-              <AppSwitch
-                checked={data.storageSyncMaterials === true}
-                disabled={isVisitor}
-                onCheckedChange={(checked) =>
-                  tryUpdateNodeConfig(nodeId, { storageSyncMaterials: checked })
-                }
-                label={data.storageSyncMaterials ? 'SYNC' : 'OFF'}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-1.5 border-t border-subtle pt-1.5 text-[11px] tabular-nums">
-              <span className="inline-flex min-w-0 items-center gap-1.5 font-semibold text-fg-primary">
-                <GameIcon
-                  kind="item"
-                  id="logistics_bot"
-                  size={16}
-                  alt="配送运输机"
-                  fallbackCode="BOT"
-                  fallbackTone="teal"
-                />
-                <span className="truncate">配送机</span>
-                <span
-                  className={cn(
-                    'font-bold',
-                    currentBots > 0 ? 'text-teal' : 'text-fg-muted',
-                  )}
-                >
-                  {currentBots}/10
-                </span>
-              </span>
-              <span className="shrink-0 text-[10px] text-fg-muted">
-                包内 {backpackBots}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-4 gap-1">
-              <AppButton
-                size="xs"
-                disabled={isVisitor || currentBots <= 0}
-                onClick={() => trySetStorageBotCount(nodeId, 0)}
-              >
-                全撤
-              </AppButton>
-              <AppButton
-                size="xs"
-                disabled={isVisitor || currentBots <= 0}
-                onClick={() => trySetStorageBotCount(nodeId, currentBots - 1)}
-              >
-                -1
-              </AppButton>
-              <AppButton
-                size="xs"
-                disabled={isVisitor || currentBots >= 10 || backpackBots <= 0}
-                onClick={() => trySetStorageBotCount(nodeId, currentBots + 1)}
-              >
-                +1
-              </AppButton>
-              <AppButton
-                size="xs"
-                variant="primary"
-                disabled={isVisitor || currentBots >= 10 || backpackBots <= 0}
-                onClick={() => trySetStorageBotCount(nodeId, 10)}
-              >
-                满载
-              </AppButton>
-            </div>
-
-            {data.storageSyncMaterials ? (
-              currentBots > 0 ? (
-                <div className="text-[10px] text-teal tabular-nums">
-                  配送运力上限 {currentBots * 30}/m · 功耗 30~90 kW
-                </div>
-              ) : (
-                <div className="text-[10px] font-semibold text-amber">
-                  未装填配送运输机，自动补给暂停（T06 解锁制作）
-                </div>
-              )
-            ) : null}
-
-            <div className="flex items-center justify-between gap-2 border-t border-subtle pt-1.5">
-              <div className="min-w-0">
-                <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-fg-primary">
-                  <span>自动回收超额物品</span>
-                  <HelpHint
-                    title="超额自动回收"
-                    content="背包内物品超出配额，且本仓已有该物品或已配置对应输出/箱间过滤时，配送机自动将其抽回入仓（不会混入无关物品）。"
-                  />
-                </div>
-              </div>
-              <AppSwitch
-                checked={data.storageRecycleOverflow === true}
-                disabled={isVisitor}
-                onCheckedChange={(checked) =>
-                  tryUpdateNodeConfig(nodeId, { storageRecycleOverflow: checked })
-                }
-                label={data.storageRecycleOverflow ? 'REC' : 'OFF'}
-              />
-            </div>
-
-            <div className="space-y-1.5 border-t border-subtle pt-1.5">
-              <div className="flex items-center justify-between text-[10.5px]">
-                <span className="inline-flex items-center gap-1 font-semibold text-fg-primary">
-                  <span>同星箱间配送</span>
-                  <HelpHint
-                    title="箱间配送"
-                    content="同星球内供方/需方储物仓任一端装填配送运输机（30/m·架），即可自动点对点飞运指定物料。"
-                  />
-                </span>
-                <StateTag
-                  tone={
-                    data.boxLogisticsMode === 'supply'
-                      ? 'teal'
-                      : data.boxLogisticsMode === 'demand'
-                        ? 'blue'
-                        : 'muted'
-                  }
-                >
-                  {data.boxLogisticsMode === 'supply'
-                    ? 'SUPPLY'
-                    : data.boxLogisticsMode === 'demand'
-                      ? 'DEMAND'
-                      : 'OFF'}
-                </StateTag>
-              </div>
-              <div className="grid grid-cols-3 gap-1">
-                {BOX_LOGISTICS_MODE_OPTIONS.map((opt) => (
-                  <AppButton
-                    key={opt.mode}
-                    size="xs"
-                    active={(data.boxLogisticsMode ?? 'none') === opt.mode}
-                    disabled={isVisitor}
-                    onClick={() =>
-                      tryUpdateNodeConfig(nodeId, { boxLogisticsMode: opt.mode })
-                    }
-                    className="px-1 text-[10px]"
-                  >
-                    {opt.label}
-                  </AppButton>
-                ))}
-              </div>
-              {(data.boxLogisticsMode ?? 'none') !== 'none' ? (
-                <div className="space-y-1">
-                  <AppSelect
-                    value={data.boxLogisticsItem ?? '__none__'}
-                    options={storageFilterOptions}
-                    disabled={isVisitor}
-                    onValueChange={(val) =>
-                      tryUpdateNodeConfig(nodeId, {
-                        boxLogisticsItem: val === '__none__' ? null : (val as ItemId),
-                      })
-                    }
-                    ariaLabel="箱间配送指定物品"
-                    className="h-7 text-[11px]"
-                  />
-                </div>
-              ) : null}
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="text-[11px] font-semibold text-fg-muted">
-              六出口独立物品过滤 (out-0 ~ out-5)
-            </div>
-            {(
-              ['out-0', 'out-1', 'out-2', 'out-3', 'out-4', 'out-5'] as const
-            ).map((handleId, idx) => {
-              const selectedItem = data.portOutFilters?.[handleId] ?? null;
-              return (
-                <div key={handleId} className="space-y-1">
-                  <div className="flex items-center justify-between text-[10.5px]">
-                    <span className="text-fg-secondary">
-                      出仓口 #{idx + 1} [{handleId}]
-                    </span>
-                    {selectedItem ? (
-                      <StateTag tone="teal">
-                        锁: {ITEMS_BY_ID[selectedItem]?.name ?? selectedItem}
-                      </StateTag>
-                    ) : (
-                      <span className="text-[10px] text-fg-muted">自动匹配</span>
-                    )}
-                  </div>
-                  <AppSelect
-                    value={selectedItem ?? '__none__'}
-                    options={storageFilterOptions}
-                    disabled={isVisitor}
-                    onValueChange={(val) =>
-                      handlePortOutFilterChange(handleId, val)
-                    }
-                    ariaLabel={`大型储物仓 ${handleId} 出仓过滤`}
-                    className="h-7 text-[11.5px]"
-                  />
-                </div>
-              );
-            })}
-          </div>
 
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[11.5px] tabular-nums">

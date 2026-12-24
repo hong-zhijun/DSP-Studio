@@ -10,7 +10,11 @@ import {
   toast,
   type AppMenuEntry,
 } from '@/components/ui';
-import { getPrimaryStoredItemId, ITEMS_BY_ID } from '@/data/items';
+import {
+  getPrimaryStoredItemId,
+  getSingleItemStorageAssignment,
+  ITEMS_BY_ID,
+} from '@/data/items';
 import { cn } from '@/lib/cn';
 import {
   demolishNodeWithRefund,
@@ -69,10 +73,10 @@ export const StorageMiniNode = memo(function StorageMiniNode({
       contents,
       {
         id: 'sts-transfer',
-        label: '与背包存取',
+        label: '取出材料到背包 / 存取',
         icon: <ArrowUpFromLine className="h-3.5 w-3.5 text-teal" />,
         onSelect: () => {
-          setTransferTab('deposit');
+          setTransferTab('withdraw');
           setTransferOpen(true);
         },
       },
@@ -97,7 +101,7 @@ export const StorageMiniNode = memo(function StorageMiniNode({
       { type: 'separator', id: 'sts-sep' },
       {
         id: 'sts-delete',
-        label: '拆除小储仓',
+        label: '拆除设施 (100%退还建材)',
         icon: <Trash2 className="h-3.5 w-3.5" />,
         shortcut: 'Del',
         danger: true,
@@ -111,26 +115,21 @@ export const StorageMiniNode = memo(function StorageMiniNode({
   }, [data.label, id, isVisitor, rotationSpec.shortLabel]);
 
   const storedItemId = getPrimaryStoredItemId(runtime?.storageSummary);
-  const itemId = storedItemId ?? data.boxLogisticsItem ?? null;
+  const assignedItemId = getSingleItemStorageAssignment(data);
+  const itemId = storedItemId ?? assignedItemId;
   const item = itemId ? ITEMS_BY_ID[itemId] : null;
   const amount = Math.floor(
     runtime?.storageSummary?.find((e) => e.itemId === storedItemId)?.amount ?? 0,
   );
   const mode = data.boxLogisticsMode ?? 'none';
   const deliveryClass =
-    mode === 'none' || !data.boxLogisticsItem
+    !assignedItemId
       ? 'bg-fg-muted/50'
       : mode === 'demand'
-        ? 'bg-sky'
+        ? 'bg-amber'
         : 'bg-teal';
   const deliveryLabel =
-    mode === 'none'
-      ? '未开启配送'
-      : !data.boxLogisticsItem
-        ? '配送待选择物品'
-        : mode === 'demand'
-          ? '配送补货中'
-          : '对外配送中';
+    mode === 'none' ? '箱间配送关闭' : mode === 'demand' ? '箱间需求' : '箱间供应';
 
   return (
     <>

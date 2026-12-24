@@ -29,6 +29,7 @@ import {
   calcStorageCapacityMetrics,
   getItemStackSize,
   canSingleItemStorageAccept,
+  getSingleItemStorageAssignment,
   getStorageSlotsPerStack,
   isConstructionMaterial,
   type ItemDef,
@@ -282,7 +283,11 @@ export function StorageContentsDialog({
     if (isFluidTank && ITEMS_BY_ID[itemId]?.state !== 'fluid') return 0;
     if (
       buildingId === 'storage_mini' &&
-      !canSingleItemStorageAccept(storageMap, targetNode?.data.boxLogisticsItem, itemId)
+      !canSingleItemStorageAccept(
+        storageMap,
+        getSingleItemStorageAssignment(targetNode?.data),
+        itemId,
+      )
     ) {
       return 0;
     }
