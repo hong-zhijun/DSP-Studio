@@ -113,6 +113,7 @@ const SORTER_BOTH_PORTS_BUILDINGS = new Set<BuildingId>([
   'particle_collider',
   'matrix_lab',
   'matrix_lab_mk2',
+  'storage_mini',
   'storage_mk1',
   'storage_mk2',
 ]);

@@ -32,6 +32,7 @@ import {
   ITEMS_LIST,
   MINABLE_SOLID_VEIN_IDS,
   PROLIFERATOR_SPECS,
+  STORAGE_MINI_SLOTS,
   STORAGE_MK2_SLOTS_PER_STACK,
   STORAGE_SLOTS_PER_STACK,
   THERMAL_FUEL_IDS,
@@ -119,6 +120,7 @@ const CHEMICAL_CHAIN: BuildingChainStep[] = [
 ];
 
 const STORAGE_CHAIN: BuildingChainStep[] = [
+  { buildingId: 'storage_mini', metric: `${STORAGE_MINI_SLOTS}格 · 单物品` },
   { buildingId: 'storage_mk1', metric: `${STORAGE_SLOTS_PER_STACK}格/层 · 3进3出` },
   { buildingId: 'storage_mk2', metric: `${STORAGE_MK2_SLOTS_PER_STACK}格/层 · 6进6出` },
 ];
@@ -176,6 +178,7 @@ const BUILDING_FAMILY_CHAINS: Partial<Record<BuildingId, BuildingChainStep[]>> =
   assembler_mk3: ASSEMBLER_CHAIN,
   chemical_plant: CHEMICAL_CHAIN,
   chemical_plant_mk2: CHEMICAL_CHAIN,
+  storage_mini: STORAGE_CHAIN,
   storage_mk1: STORAGE_CHAIN,
   storage_mk2: STORAGE_CHAIN,
   matrix_lab: MATRIX_LAB_CHAIN,
@@ -1207,6 +1210,12 @@ export function BuildingDetailDialog({
                 />
                 <span className="font-bold text-quantum">重氢 1%×阵列</span>
               </span>
+            </div>
+          ) : building.id === 'storage_mini' ? (
+            <div className="flex flex-wrap items-center gap-1.5 rounded-[3px] border border-subtle bg-panel px-2.5 py-2 text-[11.5px] tabular-nums">
+              <StateTag tone="blue">{STORAGE_MINI_SLOTS} 格 · 只放一种</StateTag>
+              <StateTag tone="teal">1 进 1 出</StateTag>
+              <StateTag tone="purple">可接收箱间配送</StateTag>
             </div>
           ) : building.id === 'storage_mk1' || building.id === 'storage_mk2' ? (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-subtle bg-panel px-2.5 py-2 text-[11.5px] tabular-nums">

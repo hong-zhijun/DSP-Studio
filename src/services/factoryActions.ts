@@ -39,6 +39,8 @@ import {
   computeBuildingTransitionDelta,
   getBuildingPlacementCost,
   getBuildingUpgradeChain,
+  isSlotStorageBuilding,
+  isStorageBoxBuilding,
   type BuildingId,
   type MaterialCost,
 } from '@/data/buildings';
@@ -1990,12 +1992,7 @@ export function tryChangeNodeStackCount(
   const diff = clamped - (node.data.stackCount || 1);
   if (diff === 0) return true;
 
-  if (
-    diff < 0 &&
-    (node.data.buildingId === 'storage_mk1' ||
-      node.data.buildingId === 'storage_mk2' ||
-      node.data.buildingId === 'fluid_tank')
-  ) {
+  if (diff < 0 && isSlotStorageBuilding(node.data.buildingId)) {
     const usedSlots = runtimeState.nodesById[nodeId]?.storageUsedSlots ?? 0;
     const nextSlotLimit =
       getStorageSlotsPerStack(node.data.buildingId) * clamped;
@@ -4451,10 +4448,7 @@ export function sanitizeAndRecomputeBlueprint(
       Math.min(64, Math.floor(Number(cleanData.stackCount) || 1)),
     );
     cleanData.enabled = cleanData.enabled !== false;
-    if (
-      cleanData.buildingId === 'storage_mk1' ||
-      cleanData.buildingId === 'storage_mk2'
-    ) {
+    if (isStorageBoxBuilding(cleanData.buildingId)) {
       cleanData.botCount = 0;
     } else {
       delete cleanData.botCount;
@@ -4820,12 +4814,8 @@ export function trySetStorageBotCount(
   const graphState = useGraphStore.getState();
   const activeGraph = graphState.graphs[graphState.activeBoardId];
   const node = activeGraph?.nodes.find((n) => n.id === nodeId);
-  if (
-    !node ||
-    (node.data.buildingId !== 'storage_mk1' &&
-      node.data.buildingId !== 'storage_mk2')
-  ) {
-    toast.warning('仅储物仓与大型储物仓支持装填配送运输机');
+  if (!node || !isStorageBoxBuilding(node.data.buildingId)) {
+    toast.warning('仅储物仓类建筑支持装填配送运输机');
     return false;
   }
 

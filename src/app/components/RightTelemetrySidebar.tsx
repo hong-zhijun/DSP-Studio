@@ -31,6 +31,7 @@ import {
 } from '@/canvas';
 import { RecipePickerPopover } from '@/components/RecipePickerPopover';
 import { StorageContentsDialog } from './StorageContentsDialog';
+import { StorageMiniControls } from './StorageMiniControls';
 import { StorageTransferDialog } from './StorageTransferDialog';
 import {
   AppButton,
@@ -58,6 +59,7 @@ import {
   BUILDINGS_BY_ID,
   computeBuildingTransitionDelta,
   getBuildingUpgradeChain,
+  isSlotStorageBuilding,
   type BuildingId,
 } from '@/data/buildings';
 import {
@@ -339,10 +341,7 @@ function SelectedNodeInspector({
   );
   const isMatrixLab =
     data.buildingId === 'matrix_lab' || data.buildingId === 'matrix_lab_mk2';
-  const isSlotStorage =
-    data.buildingId === 'storage_mk1' ||
-    data.buildingId === 'storage_mk2' ||
-    data.buildingId === 'fluid_tank';
+  const isSlotStorage = isSlotStorageBuilding(data.buildingId);
   const storageSlotLimit = isSlotStorage
     ? getStorageSlotsPerStack(data.buildingId) * Math.max(1, data.stackCount || 1)
     : 0;
@@ -355,6 +354,7 @@ function SelectedNodeInspector({
     if (primaryStored) {
       return primaryStored;
     }
+    if (data.buildingId === 'storage_mini') return data.boxLogisticsItem ?? null;
     if (data.buildingId === 'storage_mk1') {
       for (const h of ['out-0', 'out-1', 'out-2'] as const) {
         const f = getStoragePortOutFilter(data, h);
@@ -1868,6 +1868,41 @@ function SelectedNodeInspector({
             />
           ) : null}
         </div>
+      ) : null}
+
+      {data.buildingId === 'storage_mini' ? (
+        <>
+          <StorageMiniControls
+            nodeId={nodeId}
+            data={data}
+            onOpenContents={() => setContentsOpen(true)}
+            onOpenTransfer={() => {
+              setTransferInitialTab('deposit');
+              setTransferOpen(true);
+            }}
+          />
+          {contentsOpen ? (
+            <StorageContentsDialog
+              open={contentsOpen}
+              onOpenChange={setContentsOpen}
+              nodeId={nodeId}
+              nodeLabel={data.label}
+              onOpenTransfer={(tab) => {
+                setTransferInitialTab(tab ?? 'withdraw');
+                setTransferOpen(true);
+              }}
+            />
+          ) : null}
+          {transferOpen ? (
+            <StorageTransferDialog
+              open={transferOpen}
+              onOpenChange={setTransferOpen}
+              nodeId={nodeId}
+              nodeLabel={data.label}
+              initialTab={transferInitialTab}
+            />
+          ) : null}
+        </>
       ) : null}
 
       {/* Storage Mk.II Controls: Transfer + Dual Output Filters + Sync Materials + Slot Lock */}

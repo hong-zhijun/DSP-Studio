@@ -84,6 +84,7 @@ export function getBuildingSizeTier(buildingId: BuildingId): NodeSizeTier {
     case 'underground_tunnel':
     case 'belt_junction':
     case 'spray_coater':
+    case 'storage_mini':
       return 'xs';
     case 'splitter':
     case 'traffic_monitor':

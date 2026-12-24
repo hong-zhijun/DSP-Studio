@@ -109,6 +109,7 @@ export const TECH_TREE_LIST: TechDef[] = [
       'wind_turbine',
       'splitter',
       'underground_tunnel',
+      'storage_mini',
       'storage_mk1',
       'matrix_lab',
     ],

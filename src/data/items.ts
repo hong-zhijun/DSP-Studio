@@ -113,6 +113,7 @@ export type ItemId =
   | 'automatic_piler'
   | 'traffic_monitor'
   | 'underground_tunnel'
+  | 'storage_mini'
   | 'storage_mk1'
   | 'storage_mk2'
   | 'fluid_tank'
@@ -163,11 +164,13 @@ export interface ItemDef {
 
 export const BACKPACK_SLOT_LIMIT = 20;
 export const BUILDING_BAG_SLOT_LIMIT = 24;
+export const STORAGE_MINI_SLOTS = 4;
 export const STORAGE_SLOTS_PER_STACK = 30;
 export const STORAGE_MK2_SLOTS_PER_STACK = 60;
 export const FLUID_TANK_SLOTS_PER_STACK = 50;
 
 export function getStorageSlotsPerStack(buildingId: BuildingId): number {
+  if (buildingId === 'storage_mini') return STORAGE_MINI_SLOTS;
   if (buildingId === 'storage_mk2') return STORAGE_MK2_SLOTS_PER_STACK;
   if (buildingId === 'fluid_tank') return FLUID_TANK_SLOTS_PER_STACK;
   return STORAGE_SLOTS_PER_STACK;
@@ -1216,6 +1219,16 @@ export const ITEMS_LIST: ItemDef[] = [
     iconKind: 'building',
   },
   {
+    id: 'storage_mini',
+    name: '小储仓',
+    shortCode: 'STS',
+    category: 'building',
+    state: 'solid',
+    tone: 'blue',
+    stackSize: 50,
+    iconKind: 'building',
+  },
+  {
     id: 'storage_mk1',
     name: '储物仓 / 缓冲罐',
     shortCode: 'STR',
@@ -1729,6 +1742,26 @@ export function calcPartitionedSlotHeadroom(
   return partialSpace + freeSlots * stackSize;
 }
 
+/**
+ * Single-item storage (storage_mini) intake rule: only `assignedItemId` when one is set, otherwise
+ * whichever item is already inside. Any other stored item must leave first; once an item is assigned,
+ * sub-unit belt residue of the previous one no longer blocks intake.
+ */
+export function canSingleItemStorageAccept(
+  storage: Partial<Record<ItemId, number>>,
+  assignedItemId: ItemId | null | undefined,
+  itemId: ItemId,
+): boolean {
+  if (assignedItemId && assignedItemId !== itemId) return false;
+  const residueLimit = assignedItemId ? 1 : 1e-5;
+  for (const [storedId, amount] of Object.entries(storage)) {
+    if (storedId !== itemId && typeof amount === 'number' && amount >= residueLimit) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export interface StorageCapacityMetrics {
   /** Total item count currently stored across all items in the container */
   totalStored: number;
@@ -1765,7 +1798,7 @@ export function getPrimaryStoredItemId(
 
 /**
  * Computes total stored item count and total/auto-limit item capacity for a slot-based
- * container (storage_mk1, storage_mk2, fluid_tank) taking vertical stackCount into account.
+ * container (storage_mini, storage_mk1, storage_mk2, fluid_tank) taking vertical stackCount into account.
  */
 export function calcStorageCapacityMetrics(
   storageSummary: ReadonlyArray<{ itemId: ItemId; amount: number }> | undefined,

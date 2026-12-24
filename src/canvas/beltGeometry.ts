@@ -977,7 +977,10 @@ export function resolveNodeHandlePositionFromGraph(
     return positionOnBoxEdge(bounds.x, bounds.y, bounds.width, bounds.height, pos, 0.5);
   }
 
-  if (node.data.buildingId === 'underground_tunnel') {
+  if (
+    node.data.buildingId === 'underground_tunnel' ||
+    node.data.buildingId === 'storage_mini'
+  ) {
     return positionOnBoxEdge(
       bounds.x,
       bounds.y,
@@ -1927,14 +1930,19 @@ export function resolveHandlePosition(
   const estSize = nodeData?.buildingId
     ? estimateNodeSize(nodeData)
     : { width: 220, height: 110 };
-  if (nodeData?.buildingId === 'spray_coater') {
+  if (
+    nodeData?.buildingId === 'spray_coater' ||
+    nodeData?.buildingId === 'storage_mini'
+  ) {
     // Fixed grid footprint: skip DOM handle bounds so ports stay on the exact belt lane during rotation
     return positionOnBoxEdge(
       abs.x,
       abs.y,
       estSize.width,
       estSize.height,
-      getSprayCoaterSidePosition(rotation, handleId, kind),
+      nodeData.buildingId === 'spray_coater'
+        ? getSprayCoaterSidePosition(rotation, handleId, kind)
+        : fallbackPosition,
       0.5,
     );
   }

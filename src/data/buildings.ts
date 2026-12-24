@@ -26,6 +26,7 @@ export type BuildingId =
   | 'traffic_monitor'
   | 'belt_junction'
   | 'underground_tunnel'
+  | 'storage_mini'
   | 'storage_mk1'
   | 'storage_mk2'
   | 'fluid_tank'
@@ -446,6 +447,20 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     description: '成对部署（入地口 + 出地口），跨线区段以工程虚线连接，轻松跨越挡路建筑与传送带；支持随带升级至 Mk.II / Mk.III。',
   },
   {
+    id: 'storage_mini',
+    name: '小储仓',
+    code: 'STS',
+    group: '03',
+    placeable: true,
+    destructible: true,
+    powerKw: 0,
+    speedMultiplier: 1,
+    stackKind: 'none',
+    accent: 'blue',
+    buildCost: { iron_ingot: 4, stone_brick: 4 },
+    description: '3×3 格的单物品小仓（4 格、1 进 1 出），适合贴着喷涂机存放增产剂；支持同星箱间配送自动补货，供货仓装了配送运输机时本仓无需再装。',
+  },
+  {
     id: 'storage_mk1',
     name: '储物仓 / 缓冲罐',
     code: 'STR',
@@ -796,6 +811,20 @@ export const BUILDING_UPGRADE_CHAINS: readonly (readonly BuildingId[])[] = [
   ['storage_mk1', 'storage_mk2'],
   ['matrix_lab', 'matrix_lab_mk2'],
 ];
+
+/** Solid storage boxes that accept warehouse logistics bots and box-to-box delivery. */
+export function isStorageBoxBuilding(buildingId: BuildingId | undefined): boolean {
+  return (
+    buildingId === 'storage_mini' ||
+    buildingId === 'storage_mk1' ||
+    buildingId === 'storage_mk2'
+  );
+}
+
+/** Slot-based containers: every storage box plus the fluid tank. */
+export function isSlotStorageBuilding(buildingId: BuildingId | undefined): boolean {
+  return isStorageBoxBuilding(buildingId) || buildingId === 'fluid_tank';
+}
 
 export function getBuildingUpgradeChain(
   buildingId: BuildingId,

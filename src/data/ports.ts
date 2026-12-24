@@ -367,6 +367,12 @@ function computeNodePortsUncached(data: FactoryNodeData): NodePortsResult {
         ],
       };
 
+    case 'storage_mini':
+      return {
+        inputs: [{ id: 'in-0', direction: 'in', label: '入仓入口', kind: 'any' }],
+        outputs: [{ id: 'out-0', direction: 'out', label: '出仓出口', kind: 'any' }],
+      };
+
     case 'storage_mk1': {
       return {
         inputs: [0, 1, 2].map((idx) => ({

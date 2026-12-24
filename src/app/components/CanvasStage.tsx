@@ -34,6 +34,7 @@ import {
   FactoryNode,
   ParticleFlowOverlay,
   SprayCoaterNode,
+  StorageMiniNode,
   TunnelPortalNode,
   canPlaceTunnelPairAt,
   canvasRenderBridge,
@@ -155,6 +156,7 @@ const NODE_TYPES: NodeTypes = {
   beltJunction: BeltJunctionNode,
   tunnelPortal: TunnelPortalNode,
   sprayCoater: SprayCoaterNode,
+  storageMini: StorageMiniNode,
 };
 
 const EDGE_TYPES: EdgeTypes = {

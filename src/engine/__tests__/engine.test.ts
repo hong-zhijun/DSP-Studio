@@ -25,6 +25,7 @@ import {
   SOLID_ORE_IDS,
   STORAGE_MK2_SLOTS_PER_STACK,
   calcStorageCapacityMetrics,
+  canSingleItemStorageAccept,
   getPrimaryStoredItemId,
   getStorageSlotsPerStack,
   isConstructionMaterial,
@@ -1091,8 +1092,8 @@ describe('FixedTimestepEngine (DSP-Studio V1 Industrial Core)', () => {
 describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () => {
   const allTechs: TechId[] = TECH_TREE_LIST.map((t) => t.id);
 
-  it('defines complete V2/V3/V5/V6 + manufactured building data tables (125 items, 43 buildings, 119 recipes, 42 techs, 7 planets)', () => {
-    expect(ITEMS_LIST.length).toBe(125);
+  it('defines complete V2/V3/V5/V6 + manufactured building data tables (126 items, 44 buildings, 120 recipes, 42 techs, 7 planets)', () => {
+    expect(ITEMS_LIST.length).toBe(126);
     expect(BUILDING_MATERIAL_IDS.length).toBe(16);
     expect(SOLID_ORE_IDS).toEqual(
       expect.arrayContaining([
@@ -1110,7 +1111,7 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
     expect(PUMPABLE_FLUID_VEIN_IDS).toEqual(['water', 'sulfuric_acid']);
 
     // 21 V1 + 12 V2 + 5 V3 + 2 V5 + 3 V6 buildings/terrain = 43
-    expect(BUILDINGS_LIST.length).toBe(43);
+    expect(BUILDINGS_LIST.length).toBe(44);
     expect(BUILDINGS_BY_ID.plane_smelter.speedMultiplier).toBe(2);
     expect(BUILDINGS_BY_ID.assembler_mk3.speedMultiplier).toBe(1.5);
     expect(BUILDINGS_BY_ID.chemical_plant_mk2.speedMultiplier).toBe(2);
@@ -1122,7 +1123,7 @@ describe('FixedTimestepEngine (DSP-Studio V2 Interstellar & Dyson Shell)', () =>
     expect(getFacilityForBuilding('matrix_lab_mk2')).toBe('matrix_lab');
 
     // 75 industrial/matrix recipes + 44 manufactured building/belt/sorter recipes = 119
-    expect(RECIPES_LIST.length).toBe(119);
+    expect(RECIPES_LIST.length).toBe(120);
     // 12 V1 + 12 V2 + 8 V3 + 10 V5 techs = 42
     expect(TECH_TREE_LIST.length).toBe(42);
 
@@ -4913,6 +4914,69 @@ describe('FixedTimestepEngine (DSP-Studio V6 Vanilla Parity)', () => {
     expect(tel.nodes['box-dem'].storageSummary?.find((s) => s.itemId === 'circuit_board')?.amount).toBe(
       demAmt,
     );
+  });
+
+  it('storage_mini takes proliferator by box delivery with no bots of its own and feeds a spray coater', () => {
+    const base = { boardId: 'b1', enabled: true, stackCount: 1 } as const;
+    const eng = new FixedTimestepEngine({ tickRateHz: 60 });
+    eng.initFromSnapshot(
+      {
+        activeBoardId: 'b1',
+        nodes: [
+          { ...base, id: 'pod', buildingId: 'landing_pod' },
+          {
+            ...base,
+            id: 'sup',
+            buildingId: 'storage_mk1',
+            boxLogisticsMode: 'supply',
+            boxLogisticsItem: 'proliferator_mk1',
+          },
+          {
+            ...base,
+            id: 'mini',
+            buildingId: 'storage_mini',
+            boxLogisticsMode: 'demand',
+            boxLogisticsItem: 'proliferator_mk1',
+          },
+          { ...base, id: 'coater', buildingId: 'spray_coater' },
+        ],
+        edges: [
+          { id: 'e', boardId: 'b1', source: 'mini', sourceHandle: 'out-0', target: 'coater', targetHandle: 'in-1', beltTier: 1 },
+        ],
+      },
+      makeEngineState({
+        unlockedTechIds: allNonInfiniteTechs,
+        warehouse: { iron_ingot: 50, proliferator_mk1: 2000 },
+        nodeStates: {
+          sup: { inputs: {}, outputs: {}, storage: { proliferator_mk1: 1000 }, botCount: 5 },
+        },
+      }),
+      1,
+    );
+    for (let i = 0; i < 1800; i++) eng.stepOnce(1 / 60);
+
+    const tel = eng.getTelemetrySnapshot();
+    expect(tel.nodes.coater.proliferatorTier).toBe(1);
+    expect(tel.nodes.coater.proliferatorCharges).toBeGreaterThan(0);
+    expect(tel.nodes.mini.storageSummary?.[0]?.itemId).toBe('proliferator_mk1');
+
+    // Holds one item only, and never more than 4 slots of it
+    expect(eng.transferBackpackToStorage('mini', 'iron_ingot', 10)).toBe(0);
+    eng.transferBackpackToStorage('mini', 'proliferator_mk1', 2000);
+    for (let i = 0; i < 120; i++) eng.stepOnce(1 / 60);
+    const cap = 4 * ITEMS_BY_ID.proliferator_mk1.stackSize;
+    const held = eng.exportStateSnapshot().nodeStates.mini?.storage?.proliferator_mk1 ?? 0;
+    expect(held).toBeGreaterThan(cap - 5);
+    expect(held).toBeLessThanOrEqual(cap + 0.01);
+  });
+
+  it('single-item storage locks to its first item, or to the assigned one after the old stock leaves', () => {
+    expect(canSingleItemStorageAccept({}, null, 'gear')).toBe(true);
+    expect(canSingleItemStorageAccept({ gear: 0.4 }, null, 'iron_ingot')).toBe(false);
+    expect(canSingleItemStorageAccept({ gear: 5 }, null, 'gear')).toBe(true);
+    expect(canSingleItemStorageAccept({}, 'gear', 'iron_ingot')).toBe(false);
+    expect(canSingleItemStorageAccept({ iron_ingot: 5 }, 'gear', 'gear')).toBe(false);
+    expect(canSingleItemStorageAccept({ iron_ingot: 0.4 }, 'gear', 'gear')).toBe(true);
   });
 
   it('extractEdgeToBackpack extracts all belt cargo, clears mismatch deadlock, and respects backpack headroom', () => {

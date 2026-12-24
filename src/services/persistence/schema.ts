@@ -1,6 +1,6 @@
 import type { Edge, Node, Viewport } from '@xyflow/react';
 import { computeBeltBuildCost, type BeltTier } from '@/data/belts';
-import { getBuildingPlacementCost } from '@/data/buildings';
+import { getBuildingPlacementCost, isStorageBoxBuilding } from '@/data/buildings';
 import {
   STARTER_BUILDINGS,
   isBuildingItem,
@@ -604,10 +604,7 @@ function normalizeV5WorkspacePayload(
           delete nextData.splitterInputPriority;
           changed = true;
         }
-        if (
-          data.buildingId === 'storage_mk1' ||
-          data.buildingId === 'storage_mk2'
-        ) {
+        if (isStorageBoxBuilding(data.buildingId)) {
           if (data.botCount !== undefined) {
             const clamped = Math.max(
               0,

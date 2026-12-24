@@ -35,6 +35,8 @@ import {
   BUILDINGS_BY_ID,
   getNextBuildingTier,
   getPrevBuildingTier,
+  isSlotStorageBuilding,
+  isStorageBoxBuilding,
 } from '@/data/buildings';
 import {
   ITEMS_BY_ID,
@@ -296,7 +298,7 @@ export const FactoryNode = memo(function FactoryNode({
   const canRotate = ports.inputs.length > 0 || ports.outputs.length > 0;
 
   const isStorageWithDynamicStrips =
-    data.buildingId === 'storage_mk1' || data.buildingId === 'storage_mk2';
+    isStorageBoxBuilding(data.buildingId);
   const storageDynamicStripSig = isStorageWithDynamicStrips
     ? `${(runtime?.botCount ?? data.botCount ?? 0) > 0 ? 1 : 0}|${data.storageSyncMaterials ? 1 : 0}|${data.storageRecycleOverflow ? 1 : 0}|${data.boxLogisticsMode && data.boxLogisticsMode !== 'none' && data.boxLogisticsItem ? 1 : 0}`
     : '';
@@ -423,9 +425,7 @@ export const FactoryNode = memo(function FactoryNode({
         : buildingDef.code;
 
     const canInspectStorage =
-      data.buildingId === 'storage_mk1' ||
-      data.buildingId === 'storage_mk2' ||
-      data.buildingId === 'fluid_tank' ||
+      isSlotStorageBuilding(data.buildingId) ||
       data.buildingId === 'planetary_logistics_station' ||
       data.buildingId === 'interstellar_logistics_station' ||
       data.buildingId === 'orbital_collector';
@@ -654,9 +654,7 @@ export const FactoryNode = memo(function FactoryNode({
 
   // Derived per-category telemetry
   const isSlotStorageNode =
-    data.buildingId === 'storage_mk1' ||
-    data.buildingId === 'storage_mk2' ||
-    data.buildingId === 'fluid_tank';
+    isSlotStorageBuilding(data.buildingId);
   const storageUsedSlots = runtime?.storageUsedSlots ?? 0;
   const storageSlotLimit = isSlotStorageNode
     ? getStorageSlotsPerStack(data.buildingId) * stackCount
@@ -817,9 +815,7 @@ export const FactoryNode = memo(function FactoryNode({
         : `${data.tunnelCode ?? 'TUN'} · 入地`;
     headerMetaTone = data.tunnelRole === 'exit' ? 'teal' : 'blue';
   } else if (
-    data.buildingId === 'storage_mk1' ||
-    data.buildingId === 'storage_mk2' ||
-    data.buildingId === 'fluid_tank'
+    isSlotStorageBuilding(data.buildingId)
   ) {
     headerMeta =
       storageAutoLimitRatio < 1
@@ -3458,9 +3454,7 @@ export const FactoryNode = memo(function FactoryNode({
       </AppContextMenu>
 
       {storageContentsOpen &&
-      (data.buildingId === 'storage_mk1' ||
-        data.buildingId === 'storage_mk2' ||
-        data.buildingId === 'fluid_tank' ||
+      (isSlotStorageBuilding(data.buildingId) ||
         data.buildingId === 'planetary_logistics_station' ||
         data.buildingId === 'interstellar_logistics_station' ||
         data.buildingId === 'orbital_collector') ? (
@@ -3477,9 +3471,7 @@ export const FactoryNode = memo(function FactoryNode({
       ) : null}
 
       {storageTransferOpen &&
-      (data.buildingId === 'storage_mk1' ||
-        data.buildingId === 'storage_mk2' ||
-        data.buildingId === 'fluid_tank' ||
+      (isSlotStorageBuilding(data.buildingId) ||
         data.buildingId === 'planetary_logistics_station' ||
         data.buildingId === 'interstellar_logistics_station' ||
         data.buildingId === 'orbital_collector') ? (

@@ -107,6 +107,7 @@ export type RecipeId =
   | 'build_automatic_piler'
   | 'build_traffic_monitor'
   | 'build_underground_tunnel'
+  | 'build_storage_mini'
   | 'build_storage_mk1'
   | 'build_storage_mk2'
   | 'build_fluid_tank'
@@ -1419,6 +1420,19 @@ export const RECIPES_LIST: RecipeDef[] = [
       { itemId: 'gear', amount: 8 },
     ],
     outputs: [{ itemId: 'underground_tunnel', amount: 1 }],
+    handCraftable: true,
+    speedupOnly: true,
+  },
+  {
+    id: 'build_storage_mini',
+    name: '小储仓',
+    facility: 'assembler',
+    durationSec: 1.0,
+    inputs: [
+      { itemId: 'iron_ingot', amount: 4 },
+      { itemId: 'stone_brick', amount: 4 },
+    ],
+    outputs: [{ itemId: 'storage_mini', amount: 1 }],
     handCraftable: true,
     speedupOnly: true,
   },

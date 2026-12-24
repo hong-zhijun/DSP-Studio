@@ -35,6 +35,9 @@ export const TUNNEL_SEGMENT_CLEARANCE_PX = 8;
 /** Spray coater length along its belt (3 grid cells); its width is exactly one 20px belt lane. */
 export const SPRAY_COATER_LENGTH = 60;
 
+/** storage_mini footprint: 3x3 grid cells, one port centred on each flow side. */
+export const STORAGE_MINI_SIZE = 60;
+
 export interface Point2D {
   x: number;
   y: number;
@@ -127,11 +130,19 @@ export function isCompactBeltNode(buildingId?: BuildingId): boolean {
   );
 }
 
-/** Fixed footprint of belt-mounted compact nodes (never DOM-measured; spray coaters swap axes when rotated). */
-function getCompactNodeSize(data: Pick<FactoryNodeData, 'buildingId' | 'rotation'>): {
+/** Nodes drawn at an exact grid footprint, so layout never depends on DOM measurement. */
+function hasFixedFootprint(buildingId?: BuildingId): boolean {
+  return isCompactBeltNode(buildingId) || buildingId === 'storage_mini';
+}
+
+/** Footprint of fixed-size nodes (spray coaters swap axes when rotated). */
+function getFixedNodeSize(data: Pick<FactoryNodeData, 'buildingId' | 'rotation'>): {
   width: number;
   height: number;
 } {
+  if (data.buildingId === 'storage_mini') {
+    return { width: STORAGE_MINI_SIZE, height: STORAGE_MINI_SIZE };
+  }
   if (data.buildingId === 'spray_coater') {
     const rotation = normalizeNodeRotation(data.rotation);
     return rotation === 90 || rotation === 270
@@ -145,8 +156,8 @@ export function estimateNodeSize(data: FactoryNodeData): {
   width: number;
   height: number;
 } {
-  if (isCompactBeltNode(data.buildingId)) {
-    return getCompactNodeSize(data);
+  if (hasFixedFootprint(data.buildingId)) {
+    return getFixedNodeSize(data);
   }
 
   const tier = getBuildingSizeTier(data.buildingId);
@@ -203,11 +214,11 @@ export function getNodeBounds(
   positionOverride?: Point2D,
 ): Rect2D {
   const pos = positionOverride ?? node.position;
-  if (isCompactBeltNode(node.data.buildingId)) {
+  if (hasFixedFootprint(node.data.buildingId)) {
     return {
       x: pos.x,
       y: pos.y,
-      ...getCompactNodeSize(node.data),
+      ...getFixedNodeSize(node.data),
     };
   }
   const est = estimateNodeSize(node.data);

@@ -20,6 +20,7 @@ import {
   toast,
   type AppMenuEntry,
 } from '@/components/ui';
+import { isSlotStorageBuilding } from '@/data/buildings';
 import {
   ITEMS_BY_ID,
   ITEMS_LIST,
@@ -27,6 +28,7 @@ import {
   calcSlotHeadroom,
   calcStorageCapacityMetrics,
   getItemStackSize,
+  canSingleItemStorageAccept,
   getStorageSlotsPerStack,
   isConstructionMaterial,
   type ItemDef,
@@ -125,10 +127,7 @@ export function StorageContentsDialog({
   const buildingId = targetNode?.data.buildingId;
   const isFluidTank = buildingId === 'fluid_tank';
   const isStorageMk2 = buildingId === 'storage_mk2';
-  const isSlotStorage =
-    buildingId === 'storage_mk1' ||
-    buildingId === 'storage_mk2' ||
-    buildingId === 'fluid_tank';
+  const isSlotStorage = isSlotStorageBuilding(buildingId);
   const isStation =
     buildingId === 'planetary_logistics_station' ||
     buildingId === 'interstellar_logistics_station';
@@ -136,15 +135,17 @@ export function StorageContentsDialog({
 
   const containerName = isFluidTank
     ? '储液罐'
-    : isStorageMk2
-      ? '大型储物仓'
-      : buildingId === 'interstellar_logistics_station'
-        ? '星际物流站'
-        : buildingId === 'planetary_logistics_station'
-          ? '行星内物流站'
-          : isOrbital
-            ? '轨道采集器'
-            : '储物仓';
+    : buildingId === 'storage_mini'
+      ? '小储仓'
+      : isStorageMk2
+        ? '大型储物仓'
+        : buildingId === 'interstellar_logistics_station'
+          ? '星际物流站'
+          : buildingId === 'planetary_logistics_station'
+            ? '行星内物流站'
+            : isOrbital
+              ? '轨道采集器'
+              : '储物仓';
 
   const dialogTitle = isFluidTank
     ? 'FLUID TANK'
@@ -279,6 +280,12 @@ export function StorageContentsDialog({
   const getContainerDepositHeadroom = (itemId: ItemId): number => {
     if (isOrbital) return 0;
     if (isFluidTank && ITEMS_BY_ID[itemId]?.state !== 'fluid') return 0;
+    if (
+      buildingId === 'storage_mini' &&
+      !canSingleItemStorageAccept(storageMap, targetNode?.data.boxLogisticsItem, itemId)
+    ) {
+      return 0;
+    }
     if (isSlotStorage) {
       return Math.floor(calcSlotHeadroom(storageMap, itemId, storageSlotLimit));
     }
@@ -331,7 +338,11 @@ export function StorageContentsDialog({
     const item = ITEMS_BY_ID[itemId];
     const containerHeadroom = getContainerDepositHeadroom(itemId);
     if (containerHeadroom <= 0) {
-      toast.warning(`该${containerName}已无可用存入空间`);
+      toast.warning(
+        buildingId === 'storage_mini'
+          ? '小储仓放不下：已满，或仓里放的是另一种物品'
+          : `该${containerName}已无可用存入空间`,
+      );
       return;
     }
     const have = Math.floor(warehouse[itemId] ?? 0);

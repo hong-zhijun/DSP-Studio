@@ -53,6 +53,7 @@ export {
 export { BeltJunctionNode } from './nodes/BeltJunctionNode';
 export { FactoryNode } from './nodes/FactoryNode';
 export { SprayCoaterNode } from './nodes/SprayCoaterNode';
+export { StorageMiniNode } from './nodes/StorageMiniNode';
 export { TunnelPortalNode } from './nodes/TunnelPortalNode';
 export { ParticleFlowOverlay } from './overlay/ParticleFlowOverlay';
 export {

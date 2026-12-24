@@ -22,6 +22,7 @@ import {
   calcSlotHeadroom,
   calcStorageCapacityMetrics,
   getItemStackSize,
+  canSingleItemStorageAccept,
   getStorageSlotsPerStack,
   type ItemId,
 } from '@/data/items';
@@ -80,12 +81,15 @@ export function StorageTransferDialog({
   }, [activeBoardId, graphs, nodeId]);
 
   const isFluidTank = targetNode?.data.buildingId === 'fluid_tank';
+  const isStorageMini = targetNode?.data.buildingId === 'storage_mini';
   const isStorageMk2 = targetNode?.data.buildingId === 'storage_mk2';
   const containerName = isFluidTank
     ? '储液罐'
-    : isStorageMk2
-      ? '大型储物仓'
-      : '储物仓';
+    : isStorageMini
+      ? '小储仓'
+      : isStorageMk2
+        ? '大型储物仓'
+        : '储物仓';
 
   const storageEntries = useMemo(() => {
     return (runtime?.storageSummary ?? [])
@@ -197,6 +201,15 @@ export function StorageTransferDialog({
     if (isFluidTank && item.state !== 'fluid') {
       toast.warning('储液罐仅允许存入流体物品', {
         description: `${item.name} 为固体物料，无法存入储液罐。`,
+      });
+      return;
+    }
+    if (
+      isStorageMini &&
+      !canSingleItemStorageAccept(storageMap, targetNode?.data.boxLogisticsItem, itemId)
+    ) {
+      toast.warning('小储仓只放一种物品', {
+        description: '请先取出仓内的其他物品，或在右侧面板改选存放物品。',
       });
       return;
     }

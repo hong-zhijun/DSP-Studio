@@ -38,6 +38,7 @@ import {
 import {
   BUILDINGS_BY_ID,
   getBuildingPlacementCost,
+  isStorageBoxBuilding,
   type BuildingId,
   type MaterialCost,
 } from '@/data/buildings';
@@ -802,6 +803,8 @@ function getCanvasNodeType(buildingId: BuildingId): string {
       return 'tunnelPortal';
     case 'spray_coater':
       return 'sprayCoater';
+    case 'storage_mini':
+      return 'storageMini';
     default:
       return 'factoryNode';
   }
@@ -1831,6 +1834,13 @@ export const useGraphStore = create<GraphState>((set, get) => ({
               splitterFilterItem: null,
             }
           : {}),
+        ...(buildingId === 'storage_mini'
+          ? {
+              boxLogisticsMode: 'demand' as const,
+              boxLogisticsItem: null,
+              botCount: 0,
+            }
+          : {}),
         ...(buildingId === 'storage_mk1'
           ? {
               portOutFilters: {},
@@ -2441,10 +2451,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     }
 
     const clonedData = structuredClone(original.data);
-    if (
-      clonedData.buildingId === 'storage_mk1' ||
-      clonedData.buildingId === 'storage_mk2'
-    ) {
+    if (isStorageBoxBuilding(clonedData.buildingId)) {
       clonedData.botCount = 0;
     }
     if (
@@ -2542,10 +2549,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const pastedNodes: Node<FactoryNodeData>[] = srcNodes.map((n) => {
       const freshId = idMap.get(n.id)!;
       const data = structuredClone(n.data);
-      if (
-        data.buildingId === 'storage_mk1' ||
-        data.buildingId === 'storage_mk2'
-      ) {
+      if (isStorageBoxBuilding(data.buildingId)) {
         data.botCount = 0;
       }
       if (
@@ -3967,10 +3971,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     const restoredNodes: Node<FactoryNodeData>[] = bp.internalNodes.map((inner) => {
       const freshId = idMap.get(inner.id)!;
       const data = structuredClone(inner.data);
-      if (
-        data.buildingId === 'storage_mk1' ||
-        data.buildingId === 'storage_mk2'
-      ) {
+      if (isStorageBoxBuilding(data.buildingId)) {
         data.botCount = 0;
       }
       if (

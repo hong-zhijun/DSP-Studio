@@ -59,7 +59,7 @@ function beltPoints(nodes: readonly FNode[], edge: BEdge): Point2D[] {
   ).points;
 }
 
-function place(buildingId: 'arc_smelter' | 'storage_mk1', x: number, y: number): FNode {
+function place(buildingId: 'arc_smelter' | 'storage_mini' | 'storage_mk1', x: number, y: number): FNode {
   expect(tryPlaceBuilding(buildingId, { x, y })).toBe(true);
   return graph().nodes[graph().nodes.length - 1];
 }
@@ -311,5 +311,31 @@ describe('Belt-mounted spray coater', () => {
       expect(once.internalEdges[0].waypoints?.length).toBeGreaterThan(0);
       expect(migrateLegacyCoatersInBlueprint(once)).toBe(once);
     });
+  });
+
+  it('accepts a 3x3 mini storage one cell away on either side, joined by a straight one-cell belt', () => {
+    const { mid } = straightLine(100);
+    expect(dropCoater(mid)).toBe(true);
+    const coater = coaters()[0];
+
+    for (const [handle, rotation, y] of [
+      ['in-1', 270, coater.position.y + 40],
+      ['in-2', 90, coater.position.y - 80],
+    ] as const) {
+      const mini = place('storage_mini', coater.position.x, y);
+      expect(mini.type).toBe('storageMini');
+      expect(mini.data.boxLogisticsMode).toBe('demand');
+      expect(getNodeBounds(mini)).toMatchObject({ width: 60, height: 60 });
+      while (nodeById(mini.id).data.rotation !== rotation) tryBatchRotateNodes([mini.id], true);
+      expect(
+        tryConnectBelt({ source: mini.id, sourceHandle: 'out-0', target: coater.id, targetHandle: handle }),
+      ).toBe(true);
+      const edge = graph().edges[graph().edges.length - 1];
+      const points = beltPoints(graph().nodes, edge);
+      expect(points).toHaveLength(2);
+      expect(points[0].x).toBe(points[1].x);
+      expect(Math.abs(points[0].y - points[1].y)).toBe(20);
+      if (handle === 'in-1') expect(demolishNodeWithRefund(mini.id)).toBe(true);
+    }
   });
 });

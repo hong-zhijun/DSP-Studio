@@ -4,7 +4,11 @@
  */
 
 import { BELT_SPECS } from '@/data/belts';
-import { BUILDINGS_BY_ID } from '@/data/buildings';
+import {
+  BUILDINGS_BY_ID,
+  isSlotStorageBuilding,
+  isStorageBoxBuilding,
+} from '@/data/buildings';
 import {
   BUILDING_MATERIAL_IDS,
   ITEMS_BY_ID,
@@ -20,6 +24,7 @@ import {
   calcSlotHeadroom,
   getItemStackSize,
   getProliferatorTierForItem,
+  canSingleItemStorageAccept,
   getStorageSlotsPerStack,
   isFluidItem,
   isMinableSolidVein,
@@ -856,8 +861,7 @@ function buildInitialNodeState(
   const isStation =
     node.buildingId === 'planetary_logistics_station' ||
     node.buildingId === 'interstellar_logistics_station';
-  const isStorageBox =
-    node.buildingId === 'storage_mk1' || node.buildingId === 'storage_mk2';
+  const isStorageBox = isStorageBoxBuilding(node.buildingId);
 
   const initBotCount = isStorageBox
     ? prev
@@ -1432,8 +1436,7 @@ export class FixedTimestepEngine {
           state.energyKj = Math.max(0, Math.min(cap, saved.energyKj));
         }
         if (
-          (node.buildingId === 'storage_mk1' ||
-            node.buildingId === 'storage_mk2') &&
+          isStorageBoxBuilding(node.buildingId) &&
           typeof saved.botCount === 'number' &&
           Number.isFinite(saved.botCount)
         ) {
@@ -1964,6 +1967,12 @@ export class FixedTimestepEngine {
     if (node.buildingId === 'fluid_tank' && !isFluidItem(itemId)) {
       return 0;
     }
+    if (
+      node.buildingId === 'storage_mini' &&
+      !canSingleItemStorageAccept(state.storage, node.boxLogisticsItem, itemId)
+    ) {
+      return 0;
+    }
     const limit = ignoreLock
       ? this.getStorageTotalSlots(node)
       : this.getStorageAutoLimitSlots(node);
@@ -2171,8 +2180,7 @@ export class FixedTimestepEngine {
     if (!node || !state) return 0;
 
     if (kind === 'bot') {
-      const isStorageBox =
-        node.buildingId === 'storage_mk1' || node.buildingId === 'storage_mk2';
+      const isStorageBox = isStorageBoxBuilding(node.buildingId);
       if (!isStorageBox) return 0;
       const current = state.botCount;
       if (rawDelta > 0) {
@@ -2418,9 +2426,7 @@ export class FixedTimestepEngine {
     const state = this.nodeStates.get(nodeId);
     if (!node || !state) return 0;
     const isTransferable =
-      node.buildingId === 'storage_mk1' ||
-      node.buildingId === 'storage_mk2' ||
-      node.buildingId === 'fluid_tank' ||
+      isSlotStorageBuilding(node.buildingId) ||
       node.buildingId === 'planetary_logistics_station' ||
       node.buildingId === 'interstellar_logistics_station' ||
       node.buildingId === 'orbital_collector' ||
@@ -2463,11 +2469,7 @@ export class FixedTimestepEngine {
     if (inBackpack <= 0) return 0;
 
     let headroom = 0;
-    if (
-      node.buildingId === 'storage_mk1' ||
-      node.buildingId === 'storage_mk2' ||
-      node.buildingId === 'fluid_tank'
-    ) {
+    if (isSlotStorageBuilding(node.buildingId)) {
       headroom = Math.floor(this.getStorageHeadroom(node, state, itemId, true));
     } else if (
       node.buildingId === 'planetary_logistics_station' ||
@@ -3257,6 +3259,7 @@ export class FixedTimestepEngine {
           }
           break;
         }
+        case 'storage_mini':
         case 'storage_mk1':
         case 'storage_mk2': {
           const hasBotFeature =
@@ -3924,7 +3927,7 @@ export class FixedTimestepEngine {
             available = blockedQty;
           }
         }
-      } else if (src.buildingId === 'storage_mk2' || src.buildingId === 'fluid_tank') {
+      } else if (isSlotStorageBuilding(src.buildingId)) {
         sourceUsesStorage = true;
         const filterItem = src.portOutFilters?.[srcHandle] ?? null;
         if (lockedBeltItem) {
@@ -4495,6 +4498,7 @@ export class FixedTimestepEngine {
           break;
         }
 
+        case 'storage_mini':
         case 'storage_mk1':
         case 'storage_mk2':
         case 'fluid_tank': {
@@ -5048,7 +5052,7 @@ export class FixedTimestepEngine {
         });
         directSupplyMinersByBoard.set(node.boardId, list);
       } else if (
-        (node.buildingId === 'storage_mk1' || node.buildingId === 'storage_mk2') &&
+        isStorageBoxBuilding(node.buildingId) &&
         (node.boxLogisticsMode === 'supply' || node.boxLogisticsMode === 'demand') &&
         node.boxLogisticsItem &&
         ITEMS_BY_ID[node.boxLogisticsItem]
@@ -6814,6 +6818,7 @@ export class FixedTimestepEngine {
       case 'vertical_launching_silo':
         return 'small_carrier_rocket';
       case 'landing_pod':
+      case 'storage_mini':
       case 'storage_mk1':
       case 'storage_mk2':
       case 'fluid_tank':
@@ -6833,6 +6838,8 @@ export class FixedTimestepEngine {
     itemId: ItemId,
   ): boolean {
     switch (tgt.buildingId) {
+      case 'storage_mini':
+        return canSingleItemStorageAccept(tgtState.storage, tgt.boxLogisticsItem, itemId);
       case 'landing_pod':
       case 'storage_mk1':
       case 'storage_mk2':
@@ -6915,6 +6922,7 @@ export class FixedTimestepEngine {
     switch (tgt.buildingId) {
       case 'landing_pod':
         return this.getBackpackHeadroom(itemId) > 0.001;
+      case 'storage_mini':
       case 'storage_mk1':
       case 'storage_mk2': {
         return this.getStorageHeadroom(tgt, tgtState, itemId, false) > 0.001;
@@ -7015,6 +7023,7 @@ export class FixedTimestepEngine {
     switch (tgt.buildingId) {
       case 'landing_pod':
         return this.getBackpackHeadroom(itemId);
+      case 'storage_mini':
       case 'storage_mk1':
       case 'storage_mk2': {
         return this.getStorageHeadroom(tgt, tgtState, itemId, false);
@@ -7120,9 +7129,7 @@ export class FixedTimestepEngine {
       return;
     }
     if (
-      tgt.buildingId === 'storage_mk1' ||
-      tgt.buildingId === 'storage_mk2' ||
-      tgt.buildingId === 'fluid_tank' ||
+      isSlotStorageBuilding(tgt.buildingId) ||
       tgt.buildingId === 'planetary_logistics_station' ||
       tgt.buildingId === 'interstellar_logistics_station'
     ) {
@@ -7161,11 +7168,7 @@ export class FixedTimestepEngine {
   }
 
   private computeBufferRatio(node: InternalSimNode, state: NodeSimState): number {
-    if (
-      node.buildingId === 'storage_mk1' ||
-      node.buildingId === 'storage_mk2' ||
-      node.buildingId === 'fluid_tank'
-    ) {
+    if (isSlotStorageBuilding(node.buildingId)) {
       const totalSlots = this.getStorageTotalSlots(node);
       let fractionalSlots = 0;
       for (const [id, qty] of Object.entries(state.storage)) {
@@ -7423,9 +7426,7 @@ export class FixedTimestepEngine {
 
       const bufferRatio = this.computeBufferRatio(simNode, state);
       const hasStorage =
-        node.buildingId === 'storage_mk1' ||
-        node.buildingId === 'storage_mk2' ||
-        node.buildingId === 'fluid_tank' ||
+        isSlotStorageBuilding(node.buildingId) ||
         node.buildingId === 'planetary_logistics_station' ||
         node.buildingId === 'interstellar_logistics_station' ||
         node.buildingId === 'orbital_collector' ||
@@ -7448,10 +7449,7 @@ export class FixedTimestepEngine {
         }
       }
 
-      const isSlotStorage =
-        node.buildingId === 'storage_mk1' ||
-        node.buildingId === 'storage_mk2' ||
-        node.buildingId === 'fluid_tank';
+      const isSlotStorage = isSlotStorageBuilding(node.buildingId);
       const storageUsedSlots = isSlotStorage
         ? calcInventoryUsedSlots(state.storage)
         : undefined;
@@ -7557,7 +7555,7 @@ export class FixedTimestepEngine {
               accumulatorCapacityKj: accCapKj,
             }
           : {}),
-        ...(node.buildingId === 'storage_mk1' || node.buildingId === 'storage_mk2'
+        ...(isStorageBoxBuilding(node.buildingId)
           ? { botCount: state.botCount }
           : {}),
         ...(isStation
@@ -7872,8 +7870,7 @@ export class FixedTimestepEngine {
       const hasEnergy =
         node?.buildingId === 'accumulator_node' && st.energyKj > 0.001;
       const hasBots =
-        (node?.buildingId === 'storage_mk1' ||
-          node?.buildingId === 'storage_mk2') &&
+        isStorageBoxBuilding(node?.buildingId) &&
         st.botCount > 0;
       const hasVehicles =
         (node?.buildingId === 'planetary_logistics_station' ||
