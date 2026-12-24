@@ -1432,7 +1432,11 @@ function SelectedNodeInspector({
         const charges = runtime?.proliferatorCharges ?? 0;
         const spec =
           tier === 1 || tier === 2 || tier === 3 ? PROLIFERATOR_SPECS[tier] : null;
-        const reagentBuf = runtime?.inputBuffers.find((b) => b.handleId === 'in-1');
+        const reagentBufs =
+          runtime?.inputBuffers.filter(
+            (b) => b.handleId === 'in-1' || b.handleId === 'in-2',
+          ) ?? [];
+        const reagentBuf = reagentBufs.find((b) => b.amount > 0) ?? reagentBufs[0];
         return (
           <div className="space-y-1.5 rounded-[3px] border border-amber/40 bg-panel p-2">
             <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-amber">
@@ -1441,7 +1445,7 @@ function SelectedNodeInspector({
                 <span>增产喷涂机状态</span>
                 <HelpHint
                   title="自喷涂与防堵机制"
-                  content="已喷涂的增产剂送入 [in-1] 可获最多 +25% 额外喷涂次数（如 Mk.III 60→75 次）。缺药或停电时主路货物原样直通，绝不卡带。"
+                  content="增产剂从两侧任一端口送入。已喷涂的增产剂可获最多 +25% 额外喷涂次数（如 Mk.III 60→75 次）。缺药或停电时主路货物原样直通，绝不卡带。"
                 />
               </span>
               <StateTag tone={spec ? 'orange' : 'muted'}>
@@ -1454,11 +1458,11 @@ function SelectedNodeInspector({
               tone={charges > 0 ? 'teal' : 'orange'}
             />
             <KvRow
-              label="[in-1] 药剂进料槽"
+              label="药剂进料槽"
               value={
                 reagentBuf?.itemId
                   ? `${ITEMS_BY_ID[reagentBuf.itemId].name} ${reagentBuf.amount}/${reagentBuf.capacity}`
-                  : `0/${reagentBuf?.capacity ?? 16}`
+                  : `0/${reagentBuf?.capacity ?? 20}`
               }
               tone={reagentBuf && reagentBuf.amount > 0 ? 'blue' : 'muted'}
             />

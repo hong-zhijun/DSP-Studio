@@ -154,6 +154,8 @@ export interface FactoryNodeData extends Record<string, unknown> {
   splitterMode?: SplitterMode;
   splitterInputPriority?: SplitterInputPriority;
   splitterFilterItem?: ItemId | null;
+  /** For spray_coater: false/undefined = legacy large-card layout from old saves, migrated on load */
+  coaterInline?: boolean;
   /** For traffic_monitor */
   monitorTargetRate?: number;
   monitorCondition?: MonitorCondition;

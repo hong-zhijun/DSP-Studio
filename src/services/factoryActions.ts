@@ -9,7 +9,9 @@ import {
 } from '@/canvas/beltGeometry';
 import {
   CANVAS_GRID_SIZE,
+  COMPACT_BELT_NODE_SIZE,
   DEFAULT_TUNNEL_SPAN,
+  SPRAY_COATER_LENGTH,
   canPlaceSingleNodeAt,
   canPlaceTunnelPairAt,
   findNearestFreeGroupOffset,
@@ -19,6 +21,11 @@ import {
   snapPointToBeltLane,
   snapPointToCanvasGrid,
 } from '@/canvas/layoutCollision';
+import {
+  findSprayCoaterBeltSlot,
+  migrateLegacyCoatersInBlueprint,
+  type SprayCoaterBeltSlot,
+} from '@/canvas/sprayCoater';
 import { toast } from '@/components/ui';
 import {
   BELT_SPECS,
@@ -351,7 +358,25 @@ export function tryPlaceBuilding(
   };
 
   let targetPos: { x: number; y: number };
-  if (position) {
+  let beltSlot: SprayCoaterBeltSlot | null = null;
+  if (buildingId === 'spray_coater' && position) {
+    const drop = findSprayCoaterBeltSlot({
+      nodes: activeGraph.nodes,
+      edges: activeGraph.edges,
+      center: {
+        x: position.x + SPRAY_COATER_LENGTH / 2,
+        y: position.y + COMPACT_BELT_NODE_SIZE / 2,
+      },
+    });
+    if (drop && !drop.ok) {
+      toast.warning('喷涂机装不到这里', { description: drop.reason });
+      return false;
+    }
+    beltSlot = drop;
+  }
+  if (beltSlot) {
+    targetPos = beltSlot.position;
+  } else if (position) {
     const check = canPlaceSingleNodeAt(activeGraph.nodes, previewData, position);
     if (!check.ok) {
       toast.warning('禁止放置设施', { description: check.reason });
@@ -380,6 +405,16 @@ export function tryPlaceBuilding(
       description: `缺少：${formatMaterialSummary(afford.missing)}（可在左侧建筑栏快捷手搓，或在制造台量产后用小飞机自动补货）`,
     });
     return false;
+  }
+
+  if (beltSlot) {
+    const coater = graphState.insertSprayCoaterOnEdge(beltSlot);
+    if (!coater) return false;
+    applyMaterialDelta(negateMaterialCost(placementCost, 1));
+    toast.success('喷涂机已接入传送带', {
+      description: '把增产剂接到它侧面的任一端口即可开始喷涂',
+    });
+    return true;
   }
 
   applyMaterialDelta(negateMaterialCost(placementCost, 1));
@@ -4631,7 +4666,7 @@ export function sanitizeAndRecomputeBlueprint(
 
   return {
     ok: true,
-    spec: {
+    spec: migrateLegacyCoatersInBlueprint({
       templateId,
       name: candidate.name.trim().slice(0, 40) || '导入蓝图子模块',
       code: (candidate.code.trim().toUpperCase() || 'IMP').slice(0, 4),
@@ -4641,7 +4676,7 @@ export function sanitizeAndRecomputeBlueprint(
       outputPorts: normalizePorts(candidate.outputPorts, 'out'),
       buildCost: recomputedCost,
       totalBasePowerKw: recomputedPowerKw,
-    },
+    }),
   };
 }
 

@@ -1097,10 +1097,10 @@ export function BuildingDetailDialog({
                 })}
               </div>
               <div className="flex items-center justify-between gap-2 rounded-[3px] border border-subtle bg-panel px-2.5 py-1.5 text-[11px] text-fg-secondary">
-                <span>[in-0] 主货 · [in-1] 药剂 · 支持自喷涂 (+25% 次数)</span>
+                <span>拖到传送带直线段上自动接入 · 两侧均可进药剂 · 支持自喷涂 (+25% 次数)</span>
                 <HelpHint
                   title="喷涂机机制"
-                  content="已喷涂增产剂送入 [in-1] 可获最多 +25% 额外喷涂次数；缺药或停电时主路货物原样直通不堵带。"
+                  content="已喷涂增产剂送入侧面药剂口可获最多 +25% 额外喷涂次数；缺药或停电时主路货物原样直通不堵带。"
                 />
               </div>
             </div>

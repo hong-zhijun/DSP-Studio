@@ -11,8 +11,10 @@ import {
 } from '@xyflow/react';
 import { create } from 'zustand';
 import {
+  COMPACT_BELT_NODE_SIZE,
   DEFAULT_TUNNEL_SPAN,
   MIN_TUNNEL_SPAN,
+  SPRAY_COATER_LENGTH,
   canPlaceSingleNodeAt,
   computeConvertedTunnelPlacement,
   findNearestFreeNodePosition,
@@ -23,6 +25,12 @@ import {
   snapToCanvasGrid,
   validateNodesPlacement,
 } from '@/canvas/layoutCollision';
+import {
+  joinBeltPathWaypoints,
+  migrateLegacyCoatersInBlueprint,
+  migrateLegacySprayCoaters,
+  type SprayCoaterBeltSlot,
+} from '@/canvas/sprayCoater';
 import {
   computeBeltBuildCost,
   type BeltTier,
@@ -205,6 +213,199 @@ function splitEdgeSorterPaidCost(
     if (takeTgt > 0) tgtSorterPaid[key] = takeTgt;
   }
   return { srcSorterPaid, tgtSorterPaid };
+}
+
+/** Whether two belts meeting at a removed inline node can become one belt (same belt & sorter tier). */
+function canMergePassThroughEdges(
+  up: Edge<EngineeringEdgeData>,
+  down: Edge<EngineeringEdgeData>,
+): boolean {
+  return (
+    (up.data?.beltTier ?? 1) === (down.data?.beltTier ?? 1) &&
+    !up.data?.isUnderground &&
+    !down.data?.isUnderground &&
+    ((up.data?.sorterCount ?? 0) === 0 ||
+      (down.data?.sorterCount ?? 0) === 0 ||
+      (up.data?.sorterTier ?? up.data?.beltTier ?? 1) ===
+        (down.data?.sorterTier ?? down.data?.beltTier ?? 1))
+  );
+}
+
+/** Joins the belts on both sides of a removed inline node, conserving billed length and paid materials. */
+function mergePassThroughEdges(
+  up: Edge<EngineeringEdgeData>,
+  down: Edge<EngineeringEdgeData>,
+): Edge<EngineeringEdgeData> {
+  const mergedSorterTier =
+    (up.data?.sorterCount ?? 0) > 0
+      ? up.data?.sorterTier
+      : (down.data?.sorterCount ?? 0) > 0
+        ? down.data?.sorterTier
+        : (up.data?.sorterTier ?? down.data?.sorterTier);
+  const mergedSorterPaid = mergeMaterialCosts(
+    up.data?.sorterPaidCost,
+    down.data?.sorterPaidCost,
+  );
+  return {
+    id: nextId('edge'),
+    source: up.source,
+    sourceHandle: up.sourceHandle ?? 'out-0',
+    target: down.target,
+    targetHandle: down.targetHandle ?? 'in-0',
+    type: 'engineering',
+    data: {
+      beltTier: up.data?.beltTier ?? 1,
+      ...(mergedSorterTier !== undefined
+        ? { sorterTier: mergedSorterTier }
+        : {}),
+      ...(up.data?.sorterCount !== undefined ||
+      down.data?.sorterCount !== undefined
+        ? {
+            sorterCount:
+              (up.data?.sorterCount ?? 0) + (down.data?.sorterCount ?? 0),
+          }
+        : {}),
+      ...(Object.keys(mergedSorterPaid).length > 0 ||
+      up.data?.sorterPaidCost !== undefined ||
+      down.data?.sorterPaidCost !== undefined
+        ? { sorterPaidCost: mergedSorterPaid }
+        : {}),
+      itemId: up.data?.itemId ?? down.data?.itemId,
+      isVeinCoupling: false,
+      billedSegments:
+        (up.data?.billedSegments ?? 0) + (down.data?.billedSegments ?? 0),
+      paidCost: mergeMaterialCosts(up.data?.paidCost, down.data?.paidCost),
+    },
+  };
+}
+
+/** Splits one surface belt in two around a new inline node, conserving billed length and paid materials. */
+function splitEdgeAtInlineNode(params: {
+  edge: Edge<EngineeringEdgeData>;
+  nodes: readonly Node<FactoryNodeData>[];
+  inlineNodeId: string;
+  splitRatio: number;
+  fallbackItemId?: ItemId;
+  upWaypoints?: BeltWaypoint[];
+  downWaypoints?: BeltWaypoint[];
+}): [Edge<EngineeringEdgeData>, Edge<EngineeringEdgeData>] {
+  const { edge: targetEdge, nodes, inlineNodeId } = params;
+  const tier = targetEdge.data?.beltTier ?? 1;
+  const totalSeg = Math.max(0, targetEdge.data?.billedSegments ?? 1);
+  const ratio = Math.max(0.1, Math.min(0.9, params.splitRatio));
+  const upSeg = Math.max(0, Math.round(totalSeg * ratio));
+  const downSeg = Math.max(0, totalSeg - upSeg);
+
+  const totalPaid = targetEdge.data?.paidCost ?? {};
+  const upPaid: MaterialCost = {};
+  const downPaid: MaterialCost = {};
+  const idealUp = upSeg > 0 ? computeBeltBuildCost(tier, upSeg) : {};
+  for (const [k, rawTot] of Object.entries(totalPaid)) {
+    const tot = typeof rawTot === 'number' ? rawTot : 0;
+    if (tot <= 0) continue;
+    const key = k as ItemId;
+    const takeUp = Math.min(tot, idealUp[key] ?? 0);
+    const takeDown = tot - takeUp;
+    if (takeUp > 0) upPaid[key] = takeUp;
+    if (takeDown > 0) downPaid[key] = takeDown;
+  }
+
+  const mainSrcNode = nodes.find((n) => n.id === targetEdge.source);
+  const mainTgtNode = nodes.find((n) => n.id === targetEdge.target);
+  const mainEndpoints = countEdgeSorters({
+    sourceBuildingId: mainSrcNode?.data.buildingId,
+    targetBuildingId: mainTgtNode?.data.buildingId,
+    sourceHandle: targetEdge.sourceHandle,
+    targetHandle: targetEdge.targetHandle,
+    sourceBlueprint: mainSrcNode?.data.blueprint,
+    targetBlueprint: mainTgtNode?.data.blueprint,
+  });
+  const mainSorterTier = targetEdge.data?.sorterTier;
+  const { srcSorterPaid: upSorterPaid, tgtSorterPaid: downSorterPaid } =
+    splitEdgeSorterPaidCost(
+      targetEdge.data?.sorterPaidCost,
+      mainSorterTier ?? tier,
+      mainEndpoints.srcNeedsSorter,
+      mainEndpoints.tgtNeedsSorter,
+    );
+
+  const edgeUp: Edge<EngineeringEdgeData> = {
+    id: nextId('edge'),
+    source: targetEdge.source,
+    sourceHandle: targetEdge.sourceHandle ?? 'out-0',
+    target: inlineNodeId,
+    targetHandle: 'in-0',
+    type: 'engineering',
+    data: {
+      beltTier: tier,
+      ...(mainSorterTier !== undefined ? { sorterTier: mainSorterTier } : {}),
+      sorterCount: mainEndpoints.srcNeedsSorter ? 1 : 0,
+      ...(Object.keys(upSorterPaid).length > 0
+        ? { sorterPaidCost: upSorterPaid }
+        : targetEdge.data?.sorterPaidCost !== undefined
+          ? { sorterPaidCost: {} }
+          : {}),
+      itemId: targetEdge.data?.itemId,
+      isVeinCoupling: false,
+      billedSegments: upSeg,
+      paidCost: upPaid,
+      ...(params.upWaypoints?.length ? { waypoints: params.upWaypoints } : {}),
+    },
+  };
+
+  const edgeDown: Edge<EngineeringEdgeData> = {
+    id: nextId('edge'),
+    source: inlineNodeId,
+    sourceHandle: 'out-0',
+    target: targetEdge.target,
+    targetHandle: targetEdge.targetHandle ?? 'in-0',
+    type: 'engineering',
+    data: {
+      beltTier: tier,
+      ...(mainSorterTier !== undefined ? { sorterTier: mainSorterTier } : {}),
+      sorterCount: mainEndpoints.tgtNeedsSorter ? 1 : 0,
+      ...(Object.keys(downSorterPaid).length > 0
+        ? { sorterPaidCost: downSorterPaid }
+        : targetEdge.data?.sorterPaidCost !== undefined
+          ? { sorterPaidCost: {} }
+          : {}),
+      itemId: targetEdge.data?.itemId ?? params.fallbackItemId,
+      isVeinCoupling: false,
+      billedSegments: downSeg,
+      paidCost: downPaid,
+      ...(params.downWaypoints?.length ? { waypoints: params.downWaypoints } : {}),
+    },
+  };
+  return [edgeUp, edgeDown];
+}
+
+/**
+ * Removing a spray coater leaves its belt running: for each coater about to be deleted, rejoin the cargo
+ * belts on either side. Belts that cannot be joined stay as they are and are deleted with the node.
+ */
+function rejoinBeltsAroundCoaters(
+  graph: BoardGraphState,
+  idsToDelete: ReadonlySet<string>,
+): Edge<EngineeringEdgeData>[] {
+  let edges = graph.edges;
+  const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+  for (const id of idsToDelete) {
+    if (nodeById.get(id)?.data.buildingId !== 'spray_coater') continue;
+    const up = edges.find((e) => e.target === id && (e.targetHandle ?? 'in-0') === 'in-0');
+    const down = edges.find((e) => e.source === id);
+    if (!up || !down || up.source === down.target || !canMergePassThroughEdges(up, down)) {
+      continue;
+    }
+    const waypoints = joinBeltPathWaypoints(nodeById, up, down);
+    const merged = mergePassThroughEdges(up, down);
+    edges = [
+      ...edges.filter((e) => e.id !== up.id && e.id !== down.id),
+      waypoints.length > 0
+        ? { ...merged, data: { ...merged.data!, waypoints } }
+        : merged,
+    ];
+  }
+  return edges;
 }
 
 export function computeSaveSummary(
@@ -492,6 +693,8 @@ export interface GraphState {
   convertEdgeToUndergroundTunnel: (
     edgeId: string,
   ) => { ok: true; tunnelCode: string } | { ok: false; reason: string };
+  /** Mounts a spray coater onto an existing belt, splitting it in place */
+  insertSprayCoaterOnEdge: (slot: SprayCoaterBeltSlot) => Node<FactoryNodeData> | null;
   mergeBranchOntoEdge: (
     params: MergeOntoEdgeParams,
   ) => { ok: true; junctionId: string } | { ok: false; reason: string };
@@ -591,15 +794,32 @@ export interface GraphState {
   ) => void;
 }
 
-function normalizeBoardNodeTypes(graph: BoardGraphState): BoardGraphState {
-  let changed = false;
-  const nextNodes = graph.nodes.map((n) => {
-    const desiredType =
-      n.data.buildingId === 'belt_junction'
-        ? 'beltJunction'
-        : n.data.buildingId === 'underground_tunnel'
-          ? 'tunnelPortal'
-          : 'factoryNode';
+function getCanvasNodeType(buildingId: BuildingId): string {
+  switch (buildingId) {
+    case 'belt_junction':
+      return 'beltJunction';
+    case 'underground_tunnel':
+      return 'tunnelPortal';
+    case 'spray_coater':
+      return 'sprayCoater';
+    default:
+      return 'factoryNode';
+  }
+}
+
+function normalizeBoardNodeTypes(rawGraph: BoardGraphState): BoardGraphState {
+  const graph = migrateLegacySprayCoaters(rawGraph);
+  let changed = graph !== rawGraph;
+  const nextNodes = graph.nodes.map((raw) => {
+    let n = raw;
+    if (raw.data.blueprint) {
+      const blueprint = migrateLegacyCoatersInBlueprint(raw.data.blueprint);
+      if (blueprint !== raw.data.blueprint) {
+        changed = true;
+        n = { ...raw, data: { ...raw.data, blueprint } };
+      }
+    }
+    const desiredType = getCanvasNodeType(n.data.buildingId);
     const isFixed = isFixedTerrainBuilding(n.data.buildingId);
     const needsLock = isFixed && (n.draggable !== false || n.deletable !== false);
     if (n.type !== desiredType || needsLock) {
@@ -801,7 +1021,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     for (const bp of blueprints) {
       if (!bp || !bp.templateId || existingIds.has(bp.templateId)) continue;
       existingIds.add(bp.templateId);
-      additions.push(structuredClone(bp));
+      additions.push(migrateLegacyCoatersInBlueprint(structuredClone(bp)));
     }
     if (additions.length === 0) return 0;
     set((s) => ({
@@ -1582,7 +1802,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
 
     const newNode: Node<FactoryNodeData> = {
       id: nextId('node'),
-      type: 'factoryNode',
+      type: getCanvasNodeType(buildingId),
       position: pos,
       selected: true,
       data: {
@@ -1591,6 +1811,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         enabled: true,
         stackCount: 1,
         ...(defaultRecipe ? { recipeId: defaultRecipe } : {}),
+        ...(buildingId === 'spray_coater' ? { coaterInline: true } : {}),
         ...(buildingId === 'orbital_collector' && isIceGiantBoard
           ? { veinResource: 'fire_ice' as const }
           : {}),
@@ -2031,26 +2252,6 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       return { ok: false, reason: '不能将节点并入自身相连的传送带。' };
     }
 
-    const tier = targetEdge.data?.beltTier ?? 1;
-    const totalSeg = Math.max(0, targetEdge.data?.billedSegments ?? 1);
-    const ratio = Math.max(0.1, Math.min(0.9, params.splitRatio));
-    const upSeg = Math.max(0, Math.round(totalSeg * ratio));
-    const downSeg = Math.max(0, totalSeg - upSeg);
-
-    const totalPaid = targetEdge.data?.paidCost ?? {};
-    const upPaid: MaterialCost = {};
-    const downPaid: MaterialCost = {};
-    const idealUp = upSeg > 0 ? computeBeltBuildCost(tier, upSeg) : {};
-    for (const [k, rawTot] of Object.entries(totalPaid)) {
-      const tot = typeof rawTot === 'number' ? rawTot : 0;
-      if (tot <= 0) continue;
-      const key = k as ItemId;
-      const takeUp = Math.min(tot, idealUp[key] ?? 0);
-      const takeDown = tot - takeUp;
-      if (takeUp > 0) upPaid[key] = takeUp;
-      if (takeDown > 0) downPaid[key] = takeDown;
-    }
-
     const junctionId = nextId('jnc');
     const junctionNode: Node<FactoryNodeData> = {
       id: junctionId,
@@ -2069,70 +2270,13 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       },
     };
 
-    const mainSrcNode = current.nodes.find((n) => n.id === targetEdge.source);
-    const mainTgtNode = current.nodes.find((n) => n.id === targetEdge.target);
-    const mainEndpoints = countEdgeSorters({
-      sourceBuildingId: mainSrcNode?.data.buildingId,
-      targetBuildingId: mainTgtNode?.data.buildingId,
-      sourceHandle: targetEdge.sourceHandle,
-      targetHandle: targetEdge.targetHandle,
-      sourceBlueprint: mainSrcNode?.data.blueprint,
-      targetBlueprint: mainTgtNode?.data.blueprint,
+    const [edgeUp, edgeDown] = splitEdgeAtInlineNode({
+      edge: targetEdge,
+      nodes: current.nodes,
+      inlineNodeId: junctionId,
+      splitRatio: params.splitRatio,
+      fallbackItemId: params.sideItemId,
     });
-    const mainSorterTier = targetEdge.data?.sorterTier;
-    const { srcSorterPaid: upSorterPaid, tgtSorterPaid: downSorterPaid } =
-      splitEdgeSorterPaidCost(
-        targetEdge.data?.sorterPaidCost,
-        mainSorterTier ?? tier,
-        mainEndpoints.srcNeedsSorter,
-        mainEndpoints.tgtNeedsSorter,
-      );
-
-    const edgeUp: Edge<EngineeringEdgeData> = {
-      id: nextId('edge'),
-      source: targetEdge.source,
-      sourceHandle: targetEdge.sourceHandle ?? 'out-0',
-      target: junctionId,
-      targetHandle: 'in-0',
-      type: 'engineering',
-      data: {
-        beltTier: tier,
-        ...(mainSorterTier !== undefined ? { sorterTier: mainSorterTier } : {}),
-        sorterCount: mainEndpoints.srcNeedsSorter ? 1 : 0,
-        ...(Object.keys(upSorterPaid).length > 0
-          ? { sorterPaidCost: upSorterPaid }
-          : targetEdge.data?.sorterPaidCost !== undefined
-            ? { sorterPaidCost: {} }
-            : {}),
-        itemId: targetEdge.data?.itemId,
-        isVeinCoupling: false,
-        billedSegments: upSeg,
-        paidCost: upPaid,
-      },
-    };
-
-    const edgeDown: Edge<EngineeringEdgeData> = {
-      id: nextId('edge'),
-      source: junctionId,
-      sourceHandle: 'out-0',
-      target: targetEdge.target,
-      targetHandle: targetEdge.targetHandle ?? 'in-0',
-      type: 'engineering',
-      data: {
-        beltTier: tier,
-        ...(mainSorterTier !== undefined ? { sorterTier: mainSorterTier } : {}),
-        sorterCount: mainEndpoints.tgtNeedsSorter ? 1 : 0,
-        ...(Object.keys(downSorterPaid).length > 0
-          ? { sorterPaidCost: downSorterPaid }
-          : targetEdge.data?.sorterPaidCost !== undefined
-            ? { sorterPaidCost: {} }
-            : {}),
-        itemId: targetEdge.data?.itemId ?? params.sideItemId,
-        isVeinCoupling: false,
-        billedSegments: downSeg,
-        paidCost: downPaid,
-      },
-    };
 
     const edgeSide: Edge<EngineeringEdgeData> = {
       id: nextId('edge'),
@@ -2177,6 +2321,62 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     }));
 
     return { ok: true, junctionId };
+  },
+
+  insertSprayCoaterOnEdge: (slot) => {
+    const state = get();
+    const boardId = state.activeBoardId;
+    const current = state.graphs[boardId];
+    const targetEdge = current?.edges.find((e) => e.id === slot.edgeId);
+    if (!current || !targetEdge) return null;
+
+    const seq = String(
+      current.nodes.filter((n) => n.data.buildingId === 'spray_coater').length + 1,
+    ).padStart(2, '0');
+    const coater: Node<FactoryNodeData> = {
+      id: nextId('node'),
+      type: getCanvasNodeType('spray_coater'),
+      position: slot.position,
+      selected: true,
+      data: {
+        buildingId: 'spray_coater',
+        label: `${BUILDINGS_BY_ID.spray_coater.name} #${seq}`,
+        enabled: true,
+        stackCount: 1,
+        rotation: slot.rotation,
+        coaterInline: true,
+      },
+    };
+    const [edgeUp, edgeDown] = splitEdgeAtInlineNode({
+      edge: targetEdge,
+      nodes: current.nodes,
+      inlineNodeId: coater.id,
+      splitRatio: slot.splitRatio,
+      upWaypoints: slot.upWaypoints,
+      downWaypoints: slot.downWaypoints,
+    });
+
+    set((s) => ({
+      graphs: {
+        ...s.graphs,
+        [boardId]: {
+          ...current,
+          nodes: [...current.nodes.map((n) => ({ ...n, selected: false })), coater],
+          edges: [
+            ...current.edges
+              .filter((e) => e.id !== targetEdge.id)
+              .map((e) => ({ ...e, selected: false })),
+            edgeUp,
+            edgeDown,
+          ],
+        },
+      },
+      selectedNodeId: coater.id,
+      selectedEdgeId: null,
+      revision: s.revision + 1,
+    }));
+
+    return coater;
   },
 
   addBlueprintNode: (blueprint, position) => {
@@ -2374,12 +2574,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       return {
         ...n,
         id: freshId,
-        type:
-          data.buildingId === 'belt_junction'
-            ? 'beltJunction'
-            : data.buildingId === 'underground_tunnel'
-              ? 'tunnelPortal'
-              : 'factoryNode',
+        type: getCanvasNodeType(data.buildingId),
         position: snapPointToCanvasGrid({
           x: n.position.x + offset.x,
           y: n.position.y + offset.y,
@@ -2460,7 +2655,8 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     }
 
     const removedNodes = current.nodes.filter((n) => idsToDelete.has(n.id));
-    const removedEdges = current.edges.filter(
+    const currentEdges = rejoinBeltsAroundCoaters(current, idsToDelete);
+    const removedEdges = currentEdges.filter(
       (e) => idsToDelete.has(e.source) || idsToDelete.has(e.target),
     );
 
@@ -2477,7 +2673,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         [boardId]: {
           ...current,
           nodes: current.nodes.filter((n) => !idsToDelete.has(n.id)),
-          edges: current.edges.filter(
+          edges: currentEdges.filter(
             (e) => !idsToDelete.has(e.source) && !idsToDelete.has(e.target),
           ),
         },
@@ -2487,7 +2683,8 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           ? null
           : s.selectedNodeId,
       selectedEdgeId:
-        s.selectedEdgeId && removedEdges.some((e) => e.id === s.selectedEdgeId)
+        s.selectedEdgeId &&
+        !currentEdges.some((e) => e.id === s.selectedEdgeId && !removedEdges.includes(e))
           ? null
           : s.selectedEdgeId,
       revision: s.revision + 1,
@@ -2521,7 +2718,8 @@ export const useGraphStore = create<GraphState>((set, get) => ({
     if (idsToDelete.size === 0) return {};
 
     const removedNodes = current.nodes.filter((n) => idsToDelete.has(n.id));
-    const removedEdges = current.edges.filter(
+    const currentEdges = rejoinBeltsAroundCoaters(current, idsToDelete);
+    const removedEdges = currentEdges.filter(
       (e) => idsToDelete.has(e.source) || idsToDelete.has(e.target),
     );
     const refund = mergeMaterialCosts(
@@ -2537,7 +2735,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         [boardId]: {
           ...current,
           nodes: current.nodes.filter((n) => !idsToDelete.has(n.id)),
-          edges: current.edges.filter(
+          edges: currentEdges.filter(
             (e) => !idsToDelete.has(e.source) && !idsToDelete.has(e.target),
           ),
         },
@@ -2547,7 +2745,8 @@ export const useGraphStore = create<GraphState>((set, get) => ({
           ? null
           : s.selectedNodeId,
       selectedEdgeId:
-        s.selectedEdgeId && removedEdges.some((e) => e.id === s.selectedEdgeId)
+        s.selectedEdgeId &&
+        !currentEdges.some((e) => e.id === s.selectedEdgeId && !removedEdges.includes(e))
           ? null
           : s.selectedEdgeId,
       revision: s.revision + 1,
@@ -2591,57 +2790,11 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       } else if (
         inEdges.length === 1 &&
         outEdges.length === 1 &&
-        (inEdges[0].data?.beltTier ?? 1) === (outEdges[0].data?.beltTier ?? 1) &&
-        !inEdges[0].data?.isUnderground &&
-        !outEdges[0].data?.isUnderground &&
-        ((inEdges[0].data?.sorterCount ?? 0) === 0 ||
-          (outEdges[0].data?.sorterCount ?? 0) === 0 ||
-          (inEdges[0].data?.sorterTier ?? inEdges[0].data?.beltTier ?? 1) ===
-            (outEdges[0].data?.sorterTier ?? outEdges[0].data?.beltTier ?? 1))
+        canMergePassThroughEdges(inEdges[0], outEdges[0])
       ) {
         const up = inEdges[0];
         const down = outEdges[0];
-        const mergedSorterTier =
-          (up.data?.sorterCount ?? 0) > 0
-            ? up.data?.sorterTier
-            : (down.data?.sorterCount ?? 0) > 0
-              ? down.data?.sorterTier
-              : (up.data?.sorterTier ?? down.data?.sorterTier);
-        const mergedSorterPaid = mergeMaterialCosts(
-          up.data?.sorterPaidCost,
-          down.data?.sorterPaidCost,
-        );
-        const mergedEdge: Edge<EngineeringEdgeData> = {
-          id: nextId('edge'),
-          source: up.source,
-          sourceHandle: up.sourceHandle ?? 'out-0',
-          target: down.target,
-          targetHandle: down.targetHandle ?? 'in-0',
-          type: 'engineering',
-          data: {
-            beltTier: up.data?.beltTier ?? 1,
-            ...(mergedSorterTier !== undefined
-              ? { sorterTier: mergedSorterTier }
-              : {}),
-            ...(up.data?.sorterCount !== undefined ||
-            down.data?.sorterCount !== undefined
-              ? {
-                  sorterCount:
-                    (up.data?.sorterCount ?? 0) + (down.data?.sorterCount ?? 0),
-                }
-              : {}),
-            ...(Object.keys(mergedSorterPaid).length > 0 ||
-            up.data?.sorterPaidCost !== undefined ||
-            down.data?.sorterPaidCost !== undefined
-              ? { sorterPaidCost: mergedSorterPaid }
-              : {}),
-            itemId: up.data?.itemId ?? down.data?.itemId,
-            isVeinCoupling: false,
-            billedSegments:
-              (up.data?.billedSegments ?? 0) + (down.data?.billedSegments ?? 0),
-            paidCost: mergeMaterialCosts(up.data?.paidCost, down.data?.paidCost),
-          },
-        };
+        const mergedEdge = mergePassThroughEdges(up, down);
         dissolvedNodeIds.add(jnc.id);
         dissolvedEdgeIds.add(up.id);
         dissolvedEdgeIds.add(down.id);
@@ -2733,57 +2886,11 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       } else if (
         inEdges.length === 1 &&
         outEdges.length === 1 &&
-        (inEdges[0].data?.beltTier ?? 1) === (outEdges[0].data?.beltTier ?? 1) &&
-        !inEdges[0].data?.isUnderground &&
-        !outEdges[0].data?.isUnderground &&
-        ((inEdges[0].data?.sorterCount ?? 0) === 0 ||
-          (outEdges[0].data?.sorterCount ?? 0) === 0 ||
-          (inEdges[0].data?.sorterTier ?? inEdges[0].data?.beltTier ?? 1) ===
-            (outEdges[0].data?.sorterTier ?? outEdges[0].data?.beltTier ?? 1))
+        canMergePassThroughEdges(inEdges[0], outEdges[0])
       ) {
         const up = inEdges[0];
         const down = outEdges[0];
-        const mergedSorterTier =
-          (up.data?.sorterCount ?? 0) > 0
-            ? up.data?.sorterTier
-            : (down.data?.sorterCount ?? 0) > 0
-              ? down.data?.sorterTier
-              : (up.data?.sorterTier ?? down.data?.sorterTier);
-        const mergedSorterPaid = mergeMaterialCosts(
-          up.data?.sorterPaidCost,
-          down.data?.sorterPaidCost,
-        );
-        const mergedEdge: Edge<EngineeringEdgeData> = {
-          id: nextId('edge'),
-          source: up.source,
-          sourceHandle: up.sourceHandle ?? 'out-0',
-          target: down.target,
-          targetHandle: down.targetHandle ?? 'in-0',
-          type: 'engineering',
-          data: {
-            beltTier: up.data?.beltTier ?? 1,
-            ...(mergedSorterTier !== undefined
-              ? { sorterTier: mergedSorterTier }
-              : {}),
-            ...(up.data?.sorterCount !== undefined ||
-            down.data?.sorterCount !== undefined
-              ? {
-                  sorterCount:
-                    (up.data?.sorterCount ?? 0) + (down.data?.sorterCount ?? 0),
-                }
-              : {}),
-            ...(Object.keys(mergedSorterPaid).length > 0 ||
-            up.data?.sorterPaidCost !== undefined ||
-            down.data?.sorterPaidCost !== undefined
-              ? { sorterPaidCost: mergedSorterPaid }
-              : {}),
-            itemId: up.data?.itemId ?? down.data?.itemId,
-            isVeinCoupling: false,
-            billedSegments:
-              (up.data?.billedSegments ?? 0) + (down.data?.billedSegments ?? 0),
-            paidCost: mergeMaterialCosts(up.data?.paidCost, down.data?.paidCost),
-          },
-        };
+        const mergedEdge = mergePassThroughEdges(up, down);
         ugNodeIds.add(jnc.id);
         allRemovedEdgeIds.add(up.id);
         allRemovedEdgeIds.add(down.id);
@@ -3307,8 +3414,19 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       const nextRot = ((prevRot + (stepClockwise ? 90 : 270)) %
         360) as NodeRotation;
       rotatedCount += 1;
+      // Spray coaters are 3x1: pivot around the center cell so the body stays on the same spot
+      const swing = SPRAY_COATER_LENGTH / 2 - COMPACT_BELT_NODE_SIZE / 2;
+      const toVertical = prevRot === 0 || prevRot === 180 ? 1 : -1;
       return {
         ...n,
+        ...(n.data.buildingId === 'spray_coater'
+          ? {
+              position: {
+                x: n.position.x + swing * toVertical,
+                y: n.position.y - swing * toVertical,
+              },
+            }
+          : {}),
         data: {
           ...n.data,
           rotation: nextRot,
@@ -3472,8 +3590,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         }
       }
 
-      const desiredType =
-        n.data.buildingId === 'belt_junction' ? 'beltJunction' : 'factoryNode';
+      const desiredType = getCanvasNodeType(n.data.buildingId);
       const nextNode: Node<FactoryNodeData> = {
         ...n,
         type: desiredType,
@@ -3668,9 +3785,15 @@ export const useGraphStore = create<GraphState>((set, get) => ({
 
     for (const n of selectedNodes) {
       const ports = getNodePorts(n.data);
+      const isSpareReagentPort = (portId: string): boolean => {
+        if (n.data.buildingId !== 'spray_coater' || portId === 'in-0') return false;
+        const isFed = (id: string) =>
+          current.edges.some((e) => e.target === n.id && e.targetHandle === id);
+        return !isFed(portId) && (portId === 'in-2' || isFed('in-2'));
+      };
       for (const p of ports.inputs) {
         const key = `${n.id}::${p.id}`;
-        if (!internalTargetOccupied.has(key)) {
+        if (!internalTargetOccupied.has(key) && !isSpareReagentPort(p.id)) {
           const handleId = `in-${inputPorts.length}`;
           inputPorts.push({
             handleId,
@@ -3875,12 +3998,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       }
       return {
         id: freshId,
-        type:
-          data.buildingId === 'belt_junction'
-            ? 'beltJunction'
-            : data.buildingId === 'underground_tunnel'
-              ? 'tunnelPortal'
-              : 'factoryNode',
+        type: getCanvasNodeType(data.buildingId),
         position: snapPointToCanvasGrid({
           x: bpNode.position.x + inner.position.x,
           y: bpNode.position.y + inner.position.y,
@@ -4174,7 +4292,9 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       boards: payload.boards,
       activeBoardId,
       graphs: normalizedGraphs,
-      savedBlueprints: payload.savedBlueprints ?? [],
+      savedBlueprints: (payload.savedBlueprints ?? []).map(
+        migrateLegacyCoatersInBlueprint,
+      ),
       historyByBoard: {},
       selectedNodeId: null,
       selectedEdgeId: null,

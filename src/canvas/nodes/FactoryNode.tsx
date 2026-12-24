@@ -193,23 +193,6 @@ function formatSplitterInputPriority(
   }
 }
 
-function formatSprayCoaterTier(tier?: ProliferatorTier): {
-  label: string;
-  tone: SemanticTone;
-} {
-  switch (tier) {
-    case 3:
-      return { label: 'Mk.III (+25%/+100%)', tone: 'blue' };
-    case 2:
-      return { label: 'Mk.II (+20%/+50%)', tone: 'teal' };
-    case 1:
-      return { label: 'Mk.I (+12.5%/+25%)', tone: 'orange' };
-    case 0:
-    default:
-      return { label: '未装填（直通）', tone: 'muted' };
-  }
-}
-
 function getSprayLevelDisplay(tier?: ProliferatorTier): {
   code: string;
   tone: SemanticTone;
@@ -1383,45 +1366,7 @@ export const FactoryNode = memo(function FactoryNode({
       );
     }
 
-    // 3a. Spray Coater (lg: 248px)
-    if (data.buildingId === 'spray_coater') {
-      const tierInfo = formatSprayCoaterTier(runtime?.proliferatorTier);
-      const charges = runtime?.proliferatorCharges ?? 0;
-      return (
-        <div className="flex w-full flex-col gap-1">
-          <KvRow
-            label="药剂档位"
-            value={tierInfo.label}
-            tone={tierInfo.tone}
-            className="text-[11px]"
-          />
-          <KvRow
-            label="剩余喷涂"
-            value={`${charges.toFixed(1)} 次`}
-            tone={charges > 0 ? tierInfo.tone : 'muted'}
-            className="text-[11px]"
-          />
-          <KvRow
-            label="过货吞吐"
-            value={`${throughput.toFixed(1)} /m`}
-            tone={throughput > 0 ? 'teal' : 'muted'}
-            className="text-[11px]"
-          />
-          <KvRow
-            label="节点功耗"
-            value={
-              isLowPowerStandby
-                ? `${formatPowerKw(powerKw)} · 待机5%`
-                : formatPowerKw(powerKw)
-            }
-            tone={isLowPowerStandby ? 'muted' : 'orange'}
-            className="text-[11px]"
-          />
-        </div>
-      );
-    }
-
-    // 3a2. Automatic Piler (md: 210px)
+    // 3a. Automatic Piler (md: 210px)
     if (data.buildingId === 'automatic_piler') {
       const piledLayers = runtime?.piledLayers ?? maxBeltStack;
       return (

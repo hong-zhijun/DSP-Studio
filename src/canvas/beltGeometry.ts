@@ -972,6 +972,11 @@ export function resolveNodeHandlePositionFromGraph(
     return positionOnBoxEdge(bounds.x, bounds.y, bounds.width, bounds.height, pos, 0.5);
   }
 
+  if (node.data.buildingId === 'spray_coater') {
+    const pos = getSprayCoaterSidePosition(rotation, handleId, kind);
+    return positionOnBoxEdge(bounds.x, bounds.y, bounds.width, bounds.height, pos, 0.5);
+  }
+
   if (node.data.buildingId === 'underground_tunnel') {
     return positionOnBoxEdge(
       bounds.x,
@@ -1849,6 +1854,23 @@ function getJunctionSidePosition(
   return spec.inputPosition;
 }
 
+/**
+ * Spray coater ports: cargo flows straight through along `rotation`; proliferator enters from either long side.
+ * `in-1` is the bottom/right side and `in-2` the top/left side regardless of flow direction.
+ */
+export function getSprayCoaterSidePosition(
+  rotation: NodeRotation,
+  handleId?: string | null,
+  kind: 'source' | 'target' = 'target',
+): Position {
+  const spec = getRotationSpec(rotation);
+  if (kind === 'source' || handleId === 'out-0') return spec.outputPosition;
+  const isVerticalFlow = rotation === 90 || rotation === 270;
+  if (handleId === 'in-1') return isVerticalFlow ? Position.Right : Position.Bottom;
+  if (handleId === 'in-2') return isVerticalFlow ? Position.Left : Position.Top;
+  return spec.inputPosition;
+}
+
 function positionOnBoxEdge(
   absX: number,
   absY: number,
@@ -1905,6 +1927,17 @@ export function resolveHandlePosition(
   const estSize = nodeData?.buildingId
     ? estimateNodeSize(nodeData)
     : { width: 220, height: 110 };
+  if (nodeData?.buildingId === 'spray_coater') {
+    // Fixed grid footprint: skip DOM handle bounds so ports stay on the exact belt lane during rotation
+    return positionOnBoxEdge(
+      abs.x,
+      abs.y,
+      estSize.width,
+      estSize.height,
+      getSprayCoaterSidePosition(rotation, handleId, kind),
+      0.5,
+    );
+  }
   const resolvedW =
     nodeData?.buildingId === 'belt_junction' ||
     nodeData?.buildingId === 'underground_tunnel'
@@ -2188,12 +2221,8 @@ export function findMagneticTargetPort(params: {
         ? {
             x: internal.internals.positionAbsolute.x,
             y: internal.internals.positionAbsolute.y,
-            width: entry.isCompact
-              ? (internal.measured?.width ?? 20)
-              : (internal.measured?.width ?? entry.bounds.width),
-            height: entry.isCompact
-              ? (internal.measured?.height ?? 20)
-              : (internal.measured?.height ?? entry.bounds.height),
+            width: internal.measured?.width ?? entry.bounds.width,
+            height: internal.measured?.height ?? entry.bounds.height,
           }
         : entry.bounds;
 

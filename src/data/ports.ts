@@ -306,7 +306,8 @@ function computeNodePortsUncached(data: FactoryNodeData): NodePortsResult {
       return {
         inputs: [
           { id: 'in-0', direction: 'in', label: '待喷货物', kind: 'any' },
-          { id: 'in-1', direction: 'in', label: '增产剂', kind: 'any' },
+          { id: 'in-1', direction: 'in', label: '增产剂（下/右侧）', kind: 'any' },
+          { id: 'in-2', direction: 'in', label: '增产剂（上/左侧）', kind: 'any' },
         ],
         outputs: [
           { id: 'out-0', direction: 'out', label: '已喷货物', kind: 'any' },
@@ -1056,7 +1057,7 @@ export function validateConnection(
   if (effectiveSrcItemId) {
     if (
       targetNode.data.buildingId === 'spray_coater' &&
-      tgtPort.id === 'in-1' &&
+      tgtPort.id !== 'in-0' &&
       !getProliferatorTierForItem(effectiveSrcItemId)
     ) {
       return {

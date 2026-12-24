@@ -387,7 +387,7 @@ export const BUILDINGS_LIST: BuildingDef[] = [
     stackKind: 'none',
     accent: 'orange',
     buildCost: { steel: 8, gear: 8, circuit_board: 4, glass: 4 },
-    description: '左主口进货、左药口进增产剂 Mk.I~III，为通过货物喷涂增产点数（支持自喷涂扩容；缺药或停电时原样直通不堵带）。',
+    description: '只占 3×1 格，拖到已有传送带的直线段上即可自动接入；增产剂 Mk.I~III 从两侧任一口送入，为通过货物喷涂增产点数（支持自喷涂扩容；缺药或停电时原样直通不堵带）。',
   },
   {
     id: 'automatic_piler',

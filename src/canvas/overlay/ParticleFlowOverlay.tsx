@@ -22,6 +22,7 @@ import {
   type IndexedNodeEntry,
   type NodeSpatialIndex,
 } from '@/canvas/layoutCollision';
+import { findSprayCoaterBeltSlot } from '@/canvas/sprayCoater';
 import { useCanvasInteractionStore } from '@/canvas/useCanvasInteractionStore';
 import { BELT_SPECS, type BeltTier } from '@/data/belts';
 import { BUILDINGS_BY_ID, type BuildingId } from '@/data/buildings';
@@ -620,7 +621,7 @@ function drawMacroSchematicNodes(
 
   if (visibleCards.length === 0 && visibleCompacts.length === 0) return;
 
-  // Compact 20x20 splice nodes (belt junctions & tunnel portals)
+  // Compact belt-mounted nodes (belt junctions, tunnel portals & spray coaters)
   if (visibleCompacts.length > 0) {
     ctx.fillStyle = palette.bgPanel;
     ctx.beginPath();
@@ -2625,16 +2626,25 @@ export function ParticleFlowOverlay() {
             stackCount: 1,
             blueprint: previewBp,
           };
+          const beltSlot =
+            previewBuildingId === 'spray_coater'
+              ? findSprayCoaterBeltSlot({
+                  nodes: boardNodes,
+                  edges: boardEdges,
+                  center: { x: flowX, y: flowY },
+                })
+              : null;
+          if (beltSlot?.ok) previewData.rotation = beltSlot.rotation;
           const est = estimateNodeSize(previewData);
-          const snapped = snapPointToCanvasGrid({
-            x: flowX - est.width / 2,
-            y: flowY - est.height / 2,
-          });
-          const placeOk = canPlaceSingleNodeAt(
-            boardNodes,
-            previewData,
-            snapped,
-          ).ok;
+          const snapped = beltSlot?.ok
+            ? beltSlot.position
+            : snapPointToCanvasGrid({
+                x: flowX - est.width / 2,
+                y: flowY - est.height / 2,
+              });
+          const placeOk = beltSlot
+            ? beltSlot.ok
+            : canPlaceSingleNodeAt(boardNodes, previewData, snapped).ok;
           const ghostColor = placeOk ? palette.teal : palette.red;
           const ghostFill = placeOk ? palette.tealSoft : palette.redSoft;
 

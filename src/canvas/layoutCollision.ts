@@ -32,6 +32,9 @@ export const COMPACT_NODE_CLEARANCE_PX = 4;
 /** Minimum gap between two underground tunnel segments (prevents crossing, touching, and collinear overlap). */
 export const TUNNEL_SEGMENT_CLEARANCE_PX = 8;
 
+/** Spray coater length along its belt (3 grid cells); its width is exactly one 20px belt lane. */
+export const SPRAY_COATER_LENGTH = 60;
+
 export interface Point2D {
   x: number;
   y: number;
@@ -117,7 +120,25 @@ export function getFactoryPortLaneOffsetPx(
 }
 
 export function isCompactBeltNode(buildingId?: BuildingId): boolean {
-  return buildingId === 'belt_junction' || buildingId === 'underground_tunnel';
+  return (
+    buildingId === 'belt_junction' ||
+    buildingId === 'underground_tunnel' ||
+    buildingId === 'spray_coater'
+  );
+}
+
+/** Fixed footprint of belt-mounted compact nodes (never DOM-measured; spray coaters swap axes when rotated). */
+function getCompactNodeSize(data: Pick<FactoryNodeData, 'buildingId' | 'rotation'>): {
+  width: number;
+  height: number;
+} {
+  if (data.buildingId === 'spray_coater') {
+    const rotation = normalizeNodeRotation(data.rotation);
+    return rotation === 90 || rotation === 270
+      ? { width: COMPACT_BELT_NODE_SIZE, height: SPRAY_COATER_LENGTH }
+      : { width: SPRAY_COATER_LENGTH, height: COMPACT_BELT_NODE_SIZE };
+  }
+  return { width: COMPACT_BELT_NODE_SIZE, height: COMPACT_BELT_NODE_SIZE };
 }
 
 export function estimateNodeSize(data: FactoryNodeData): {
@@ -125,7 +146,7 @@ export function estimateNodeSize(data: FactoryNodeData): {
   height: number;
 } {
   if (isCompactBeltNode(data.buildingId)) {
-    return { width: COMPACT_BELT_NODE_SIZE, height: COMPACT_BELT_NODE_SIZE };
+    return getCompactNodeSize(data);
   }
 
   const tier = getBuildingSizeTier(data.buildingId);
@@ -186,8 +207,7 @@ export function getNodeBounds(
     return {
       x: pos.x,
       y: pos.y,
-      width: COMPACT_BELT_NODE_SIZE,
-      height: COMPACT_BELT_NODE_SIZE,
+      ...getCompactNodeSize(node.data),
     };
   }
   const est = estimateNodeSize(node.data);
@@ -211,6 +231,10 @@ export function getPairClearance(
   aBuildingId?: BuildingId,
   bBuildingId?: BuildingId,
 ): number {
+  // Spray coaters occupy only their belt's own lane, so they may sit flush beside a card like a belt does.
+  if (aBuildingId === 'spray_coater' || bBuildingId === 'spray_coater') {
+    return 0;
+  }
   if (isCompactBeltNode(aBuildingId) || isCompactBeltNode(bBuildingId)) {
     return COMPACT_NODE_CLEARANCE_PX;
   }
@@ -1680,7 +1704,13 @@ export function checkBeltPolylineHitsBuildings(params: {
       const isTarget = node.id === targetNodeId;
       const compact = entry.isCompact;
 
-      if ((isSource || isTarget) && compact) return;
+      if (
+        (isSource || isTarget) &&
+        compact &&
+        node.data.buildingId !== 'spray_coater'
+      ) {
+        return;
+      }
 
       const box = entry.bounds;
       const padding =

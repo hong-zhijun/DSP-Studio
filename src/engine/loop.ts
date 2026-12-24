@@ -732,6 +732,7 @@ function buildInitialNodeState(
     case 'spray_coater': {
       inputs['in-0'] = carrySlotBuffer(prev?.inputs['in-0'], null, 64);
       inputs['in-1'] = carrySlotBuffer(prev?.inputs['in-1'], null, 20);
+      inputs['in-2'] = carrySlotBuffer(prev?.inputs['in-2'], null, 20);
       outputs['out-0'] = carrySlotBuffer(prev?.outputs['out-0'], null, 64);
       break;
     }
@@ -4813,7 +4814,6 @@ export class FixedTimestepEngine {
 
       case 'spray_coater': {
         const in0 = state.inputs['in-0'];
-        const in1 = state.inputs['in-1'];
         const out0 = state.outputs['out-0'];
         const hasCargo = Boolean(in0 && in0.itemId && in0.amount > 1e-5);
         const hasRoom = Boolean(
@@ -4823,7 +4823,10 @@ export class FixedTimestepEngine {
         );
         const hasSpray =
           state.proliferatorCharges > 1e-5 ||
-          Boolean(in1 && in1.amount > 1e-5 && getProliferatorTierForItem(in1.itemId));
+          [state.inputs['in-1'], state.inputs['in-2']].some(
+            (slot) =>
+              slot && slot.amount > 1e-5 && getProliferatorTierForItem(slot.itemId),
+          );
         return { active: hasCargo && hasRoom && hasSpray, prolifPowerMult: 1 };
       }
 
@@ -4883,7 +4886,8 @@ export class FixedTimestepEngine {
       const incoming = this.incomingEdgesByTarget.get(src.id) ?? [];
       let best: 1 | 2 | 4 = 1;
       for (const inEdge of incoming) {
-        if (src.buildingId === 'spray_coater' && inEdge.targetHandle === 'in-1') {
+        if (src.buildingId === 'spray_coater' &&
+          (inEdge.targetHandle === 'in-1' || inEdge.targetHandle === 'in-2')) {
           continue;
         }
         const layer = this.resolveEdgeStackLayers(inEdge, maxBeltStack, visited);
@@ -5746,13 +5750,13 @@ export class FixedTimestepEngine {
     recordCons: (boardId: string, itemId: ItemId, amount: number) => void,
   ): void {
     const in0 = state.inputs['in-0'];
-    const in1 = state.inputs['in-1'];
     const out0 = state.outputs['out-0'];
-    if (!in0 || !in1 || !out0) return;
+    if (!in0 || !out0) return;
 
-    // 1. Load proliferator bottles from in-1 into internal spray charge pool
-    if (in1.itemId && in1.amount > 1e-5) {
-      const bottleTier = getProliferatorTierForItem(in1.itemId);
+    // 1. Load proliferator bottles from either side port into the internal spray charge pool
+    for (const reagent of [state.inputs['in-1'], state.inputs['in-2']]) {
+      if (!reagent?.itemId || reagent.amount <= 1e-5) continue;
+      const bottleTier = getProliferatorTierForItem(reagent.itemId);
       if (bottleTier) {
         const spec = PROLIFERATOR_SPECS[bottleTier];
         const canLoad =
@@ -5760,8 +5764,12 @@ export class FixedTimestepEngine {
           (state.proliferatorTier === bottleTier &&
             state.proliferatorCharges < spec.baseCharges * 1.5);
         if (canLoad) {
-          const bottleItem = in1.itemId;
-          const { taken, avgSprayPoints } = takeFromSlot(in1, Math.min(in1.amount, 1), true);
+          const bottleItem = reagent.itemId;
+          const { taken, avgSprayPoints } = takeFromSlot(
+            reagent,
+            Math.min(reagent.amount, 1),
+            true,
+          );
           if (taken > 0) {
             const bottleSprayTier = sprayPointsToTier(avgSprayPoints);
             const selfBonus =
@@ -6849,7 +6857,7 @@ export class FixedTimestepEngine {
         return Boolean(slot && slot.itemId === itemId);
       }
       case 'spray_coater': {
-        if (tgtHandle === 'in-1' && !getProliferatorTierForItem(itemId)) {
+        if (tgtHandle !== 'in-0' && !getProliferatorTierForItem(itemId)) {
           return false;
         }
         const slot = tgtState.inputs[tgtHandle];
@@ -6935,7 +6943,7 @@ export class FixedTimestepEngine {
         return slot.itemId === itemId && slot.amount < slot.capacity - 0.001;
       }
       case 'spray_coater': {
-        if (tgtHandle === 'in-1' && !getProliferatorTierForItem(itemId)) {
+        if (tgtHandle !== 'in-0' && !getProliferatorTierForItem(itemId)) {
           return false;
         }
         const slot = tgtState.inputs[tgtHandle];
@@ -7035,7 +7043,7 @@ export class FixedTimestepEngine {
         return Math.max(0, slot.capacity - slot.amount);
       }
       case 'spray_coater': {
-        if (tgtHandle === 'in-1' && !getProliferatorTierForItem(itemId)) return 0;
+        if (tgtHandle !== 'in-0' && !getProliferatorTierForItem(itemId)) return 0;
         const slot = tgtState.inputs[tgtHandle];
         if (!slot) return 0;
         if (slot.itemId && slot.itemId !== itemId) return 0;

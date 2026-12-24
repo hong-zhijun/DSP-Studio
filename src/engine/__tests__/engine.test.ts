@@ -3455,6 +3455,28 @@ describe('FixedTimestepEngine (DSP-Studio V5 Industrial Depth & Endgame)', () =>
     expect(cTel1.nodes.coater.proliferatorCharges).toBeCloseTo(65, 0);
     expect(cTel1.nodes.coater.outputBuffers[0]?.sprayLevel).toBe(3);
 
+    // The opposite side port (in-2) feeds the same charge pool
+    const sidePortEngine = new FixedTimestepEngine({ tickRateHz: 60 });
+    sidePortEngine.initFromSnapshot(
+      selfSprayGraph,
+      makeEngineState({
+        unlockedTechIds: allNonInfiniteTechs,
+        nodeStates: {
+          star: { inputs: { 'in-0': { itemId: 'antimatter_fuel_rod', amount: 10 } }, outputs: {} },
+          coater: {
+            inputs: {
+              'in-2': { itemId: 'proliferator_mk3', amount: 1 },
+              'in-0': { itemId: 'iron_ore', amount: 10 },
+            },
+            outputs: {},
+          },
+        },
+      }),
+      1,
+    );
+    sidePortEngine.stepOnce(1 / 60);
+    expect(sidePortEngine.getTelemetrySnapshot().nodes.coater.proliferatorCharges).toBeCloseTo(50, 0);
+
     // Empty spray coater passes cargo freely without blocking
     const emptyCoaterEngine = new FixedTimestepEngine({ tickRateHz: 60 });
     emptyCoaterEngine.initFromSnapshot(
