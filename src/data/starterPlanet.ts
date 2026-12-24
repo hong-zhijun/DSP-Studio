@@ -1,4 +1,12 @@
 import type { Edge, Node, Viewport } from '@xyflow/react';
+import { getEdgeSpatialIndex } from '@/canvas/beltGeometry';
+import {
+  estimateNodeSize,
+  getNodeBounds,
+  rectsOverlap,
+  segmentIntersectsRect,
+  type Rect2D,
+} from '@/canvas/layoutCollision';
 import { computeBeltBuildCost, computeBeltSegmentsFromLength } from '@/data/belts';
 import type { BuildingId } from '@/data/buildings';
 import { isMinableSolidVein } from '@/data/items';
@@ -229,10 +237,21 @@ interface TerrainNodeBlueprint {
   data: FactoryNodeData;
 }
 
+/** Coal vein #02 added to the home planet and `[+]` expansion planets (backfilled onto legacy saves). */
+const STARTER_COAL_01_ID = 'vein-coal-01';
+const STARTER_COAL_02_ID = 'vein-coal-02';
+const STARTER_COAL_02_ANCHOR = { x: 2860, y: 1980 };
+const EXPANSION_COAL_01_SUFFIX = '-vein-coal-01';
+const EXPANSION_COAL_02_SUFFIX = '-vein-coal-02';
+const EXPANSION_COAL_02_ANCHOR = { x: 2960, y: 2000 };
+/** Coal vein #01 on home / expansion / lava planets was widened from 2 to 3 ports. */
+const COAL_VEIN_01_TARGET_PORTS = 3;
+
 /**
  * Expansive irregular planetary frontier layout (~9200×6400):
  * Starter essentials (iron #01 & copper #01) stay relatively close to the initial landing zone,
  * while stone, coal, water, secondary iron/copper, and crude oil are scattered much farther out
+ * (coal #02 sits at mid range so early thermal power + graphite are not starved by a single 2-port vein)
  * in asymmetric, non-circular geological pockets.
  */
 const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
@@ -289,7 +308,7 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
       enabled: true,
       stackCount: 1,
       veinResource: 'coal_ore',
-      veinPorts: 2,
+      veinPorts: 3,
     },
   },
   {
@@ -362,6 +381,21 @@ const STARTER_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
       veinResource: 'crude_oil',
       veinPorts: 1,
       veinYieldRate: 120,
+    },
+  },
+  // Appended last so the seeded jitter of every earlier blueprint stays unchanged.
+  {
+    id: STARTER_COAL_02_ID,
+    anchor: STARTER_COAL_02_ANCHOR,
+    jitterX: 240,
+    jitterY: 180,
+    data: {
+      buildingId: 'ore_vein',
+      label: '黑煤矿簇 #02',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'coal_ore',
+      veinPorts: 2,
     },
   },
 ];
@@ -751,7 +785,7 @@ const LAVA_ACID_TERRAIN_BLUEPRINTS: TerrainNodeBlueprint[] = [
       enabled: true,
       stackCount: 1,
       veinResource: 'coal_ore',
-      veinPorts: 2,
+      veinPorts: 3,
     },
   },
   {
@@ -1355,7 +1389,7 @@ export function ensureUnlockedPlanetBoards(
  * Generates the authoritative starter planet:
  * `[01] 地中海母星`
  * Naturally scattered infinite terrain veins (iron x2, copper x2,
- * stone x1, coal x1, water x1, crude_oil x2), all position-locked (`draggable: false`).
+ * stone x1, coal x2, water x1, crude_oil x2), all position-locked (`draggable: false`).
  */
 export function createStarterPlanetWorkspace(seed?: number): StarterWorkspaceData {
   const now = Date.now();
@@ -1438,7 +1472,7 @@ export function createExpansionPlanetGraph(
         enabled: true,
         stackCount: 1,
         veinResource: 'coal_ore',
-        veinPorts: 2,
+        veinPorts: 3,
       },
     },
     {
@@ -1482,6 +1516,21 @@ export function createExpansionPlanetGraph(
         veinResource: 'crude_oil',
         veinPorts: 1,
         veinYieldRate: 120,
+      },
+    },
+    // Appended last so the seeded jitter of every earlier blueprint stays unchanged.
+    {
+      id: `${boardId}${EXPANSION_COAL_02_SUFFIX}`,
+      anchor: EXPANSION_COAL_02_ANCHOR,
+      jitterX: 240,
+      jitterY: 180,
+      data: {
+        buildingId: 'ore_vein',
+        label: '黑煤矿簇 #02',
+        enabled: true,
+        stackCount: 1,
+        veinResource: 'coal_ore',
+        veinPorts: 2,
       },
     },
   ];
@@ -1533,11 +1582,197 @@ export function isLegacySingleColumnStarterGraph(
 }
 
 /**
+ * Free buffer a backfilled vein must keep around itself from every player building / surface belt
+ * (and other terrain), so the player has a clean patch to lay miners & belts. On legacy saves we
+ * would rather drop the vein farther away than squeeze it into an awkward gap inside a base.
+ */
+const BACKFILL_VEIN_FREE_ZONE_PX = 400;
+
+/**
+ * Finds a roomy CAD-grid spot near `anchor` for a vein backfilled onto an existing save.
+ * Uses the canvas's own collision geometry: real building bounds (measured or estimated)
+ * and resolved surface-belt polylines (incl. custom waypoints). Every candidate must keep a
+ * `BACKFILL_VEIN_FREE_ZONE_PX` buffer from the whole layout; the full terrain corridor clearance
+ * is preferred first. If no such spot exists nearby, the vein goes just outside the outer edge
+ * of everything on the board (the side closest to `anchor`), never into a cramped gap.
+ */
+function findBackfillVeinPosition(
+  anchor: { x: number; y: number },
+  veinData: FactoryNodeData,
+  nodes: readonly Node<FactoryNodeData>[],
+  edges: readonly Edge<EngineeringEdgeData>[],
+): { x: number; y: number } {
+  const est = estimateNodeSize(veinData);
+  const veinW = Math.max(est.width, TERRAIN_NODE_BOX_WIDTH);
+  const veinH = Math.max(est.height, TERRAIN_NODE_BOX_HEIGHT);
+  const zone = BACKFILL_VEIN_FREE_ZONE_PX;
+
+  const terrainOrigins: Array<{ x: number; y: number }> = [];
+  const obstacleRects: Rect2D[] = [];
+  for (const n of nodes) {
+    if (isFixedTerrainBuilding(n.data.buildingId)) terrainOrigins.push(n.position);
+    obstacleRects.push(getNodeBounds(n));
+  }
+  const beltPolylines: Array<readonly { x: number; y: number }[]> = [];
+  if (edges.length > 0) {
+    for (const entry of getEdgeSpatialIndex(nodes, edges).entries) {
+      // Underground tunnel legs run below the surface and never collide with terrain
+      if (entry.isUnderground) continue;
+      beltPolylines.push(entry.geom.points);
+    }
+  }
+
+  const hasFreeZone = (c: { x: number; y: number }) => {
+    const rect: Rect2D = { x: c.x, y: c.y, width: veinW, height: veinH };
+    for (const r of obstacleRects) {
+      if (rectsOverlap(rect, r, zone)) return false;
+    }
+    for (const pts of beltPolylines) {
+      for (let i = 1; i < pts.length; i++) {
+        if (segmentIntersectsRect(pts[i - 1], pts[i], rect, zone)) return false;
+      }
+    }
+    return true;
+  };
+
+  const passes: Array<(c: { x: number; y: number }) => boolean> = [
+    (c) => hasSufficientCorridorClearance(c, terrainOrigins) && hasFreeZone(c),
+    hasFreeZone,
+  ];
+  const STEP = 200;
+  const MAX_RING = 30;
+  for (const pass of passes) {
+    for (let ring = 0; ring <= MAX_RING; ring++) {
+      for (let i = -ring; i <= ring; i++) {
+        for (let j = -ring; j <= ring; j++) {
+          if (Math.max(Math.abs(i), Math.abs(j)) !== ring) continue;
+          const candidate = {
+            x: Math.max(80, snapToGrid(anchor.x + i * STEP)),
+            y: Math.max(80, snapToGrid(anchor.y + j * STEP)),
+          };
+          if (pass(candidate)) return candidate;
+        }
+      }
+    }
+  }
+
+  // Densely built board: place the vein just past the outer edge of the whole layout,
+  // on whichever side is closest to the intended anchor.
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const extend = (x: number, y: number) => {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  };
+  for (const r of obstacleRects) {
+    extend(r.x, r.y);
+    extend(r.x + r.width, r.y + r.height);
+  }
+  for (const pts of beltPolylines) for (const p of pts) extend(p.x, p.y);
+  if (!Number.isFinite(minX)) return { x: snapToGrid(anchor.x), y: snapToGrid(anchor.y) };
+
+  const clampX = Math.min(Math.max(anchor.x, minX), maxX);
+  const clampY = Math.min(Math.max(anchor.y, minY), maxY);
+  const outside = [
+    { x: maxX + zone + 20, y: clampY },
+    { x: clampX, y: maxY + zone + 20 },
+    { x: minX - zone - 20 - veinW, y: clampY },
+    { x: clampX, y: minY - zone - 20 - veinH },
+  ]
+    .map((c) => ({ x: snapToGrid(c.x), y: snapToGrid(c.y) }))
+    .filter((c) => c.x >= 80 && c.y >= 80 && hasFreeZone(c));
+  outside.sort(
+    (a, b) =>
+      Math.hypot(a.x - anchor.x, a.y - anchor.y) - Math.hypot(b.x - anchor.x, b.y - anchor.y),
+  );
+  return outside[0] ?? { x: snapToGrid(maxX + zone + 20), y: Math.max(80, snapToGrid(clampY)) };
+}
+
+/**
+ * Brings coal veins on existing saves up to the current terrain templates:
+ * - coal vein #01 (home / `[+]` expansion / lava planets) widened to 3 ports
+ *   (existing belts on out-0/out-1 stay attached);
+ * - coal vein #02 added to home & expansion planets next to the player's layout.
+ * Idempotent: returns the same graph reference when nothing needs backfilling.
+ */
+function backfillCoalVeins(graph: BoardGraphSnapshot): BoardGraphSnapshot {
+  const existingIds = new Set(graph.nodes.map((n) => n.id));
+  let changed = false;
+
+  const nodes = graph.nodes.map((n) => {
+    const isCoal01 =
+      n.data.buildingId === 'ore_vein' &&
+      n.data.veinResource === 'coal_ore' &&
+      (n.id === STARTER_COAL_01_ID || n.id.endsWith(EXPANSION_COAL_01_SUFFIX));
+    if (!isCoal01 || (n.data.veinPorts ?? 1) >= COAL_VEIN_01_TARGET_PORTS) return n;
+    changed = true;
+    return { ...n, data: { ...n.data, veinPorts: COAL_VEIN_01_TARGET_PORTS } };
+  });
+
+  const additions: Array<{ id: string; anchor: { x: number; y: number }; coal01: Node<FactoryNodeData> }> = [];
+  for (const n of nodes) {
+    if (n.data.buildingId !== 'ore_vein' || n.data.veinResource !== 'coal_ore') continue;
+    if (n.id === STARTER_COAL_01_ID) {
+      if (!existingIds.has(STARTER_COAL_02_ID)) {
+        additions.push({ id: STARTER_COAL_02_ID, anchor: STARTER_COAL_02_ANCHOR, coal01: n });
+      }
+    } else if (n.id.endsWith(EXPANSION_COAL_01_SUFFIX)) {
+      const prefix = n.id.slice(0, -EXPANSION_COAL_01_SUFFIX.length);
+      // Lava planet keeps a single (now 3-port) coal vein; only home-like expansion planets get #02.
+      if (prefix === LAVA_ACID_BOARD_ID) continue;
+      const id = `${prefix}${EXPANSION_COAL_02_SUFFIX}`;
+      if (!existingIds.has(id)) {
+        additions.push({ id, anchor: EXPANSION_COAL_02_ANCHOR, coal01: n });
+      }
+    }
+  }
+
+  const finalNodes = [...nodes];
+  for (const add of additions) {
+    const data: FactoryNodeData = {
+      buildingId: 'ore_vein',
+      label: '黑煤矿簇 #02',
+      enabled: true,
+      stackCount: 1,
+      veinResource: 'coal_ore',
+      veinPorts: 2,
+      ...(add.coal01.data.veinReserve !== undefined
+        ? { veinReserve: add.coal01.data.veinReserve }
+        : {}),
+    };
+    const pos = findBackfillVeinPosition(add.anchor, data, finalNodes, graph.edges);
+    finalNodes.push({
+      id: add.id,
+      type: 'factoryNode',
+      draggable: false,
+      position: pos,
+      data,
+    });
+    existingIds.add(add.id);
+    changed = true;
+  }
+
+  return changed ? { ...graph, nodes: finalNodes } : graph;
+}
+
+/**
  * Enforces `draggable: false` on all fixed terrain nodes (`ore_vein`),
  * strips legacy `landing_pod` nodes (and edges touching them),
- * and upgrades untouched legacy single-column starter boards to the organic 2D layout.
+ * upgrades untouched legacy single-column starter boards to the organic 2D layout,
+ * and backfills newer terrain-template veins (coal #02 / widened coal #01) onto old saves.
  */
 export function normalizeTerrainBoardGraph(
+  graph: BoardGraphSnapshot,
+  seed?: number,
+): BoardGraphSnapshot {
+  return backfillCoalVeins(normalizeTerrainBoardGraphBase(graph, seed));
+}
+
+function normalizeTerrainBoardGraphBase(
   graph: BoardGraphSnapshot,
   seed?: number,
 ): BoardGraphSnapshot {

@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getEdgeSpatialIndex } from '@/canvas/beltGeometry';
+import { getNodeBounds, rectsOverlap, segmentIntersectsRect } from '@/canvas/layoutCollision';
 import {
   SOLAR_SYSTEM_PLANETS,
   createExpansionPlanetGraph,
@@ -141,7 +143,7 @@ describe('Persistence SaveEnvelope & Migration Pipeline', () => {
   it('generates position-locked irregular starter & expansion terrain and migrates legacy single-column saves', () => {
     const starter = createStarterPlanetWorkspace(20260410);
     const starterGraph = starter.graphs[starter.activeBoardId];
-    expect(starterGraph.nodes.length).toBe(9);
+    expect(starterGraph.nodes.length).toBe(10);
     expect(starterGraph.nodes.every((n) => n.draggable === false)).toBe(true);
     expect(starterGraph.nodes.some((n) => n.data.buildingId === 'landing_pod')).toBe(false);
 
@@ -232,6 +234,105 @@ describe('Persistence SaveEnvelope & Migration Pipeline', () => {
     expect(exp.nodes.length).toBeGreaterThanOrEqual(6);
     expect(exp.nodes.every((n) => isFixedTerrainBuilding(n.data.buildingId) && n.draggable === false)).toBe(true);
     expect(exp.nodes.every((n) => n.id.startsWith('board-exp-2-'))).toBe(true);
+  });
+
+  it('backfills widened coal #01 and new coal #02 onto legacy saves without touching player belts', () => {
+    const coalVein = (id: string, x: number, y: number) => ({
+      id,
+      type: 'factoryNode',
+      position: { x, y },
+      draggable: false,
+      data: { buildingId: 'ore_vein' as const, label: '黑煤矿簇 #01', enabled: true, stackCount: 1, veinResource: 'coal_ore' as const, veinPorts: 2, veinReserve: 1_200_000 },
+    });
+    const miner = (id: string, x: number, y: number) => ({
+      id,
+      type: 'factoryNode',
+      position: { x, y },
+      data: { buildingId: 'miner_mk1' as const, label: '采矿机', enabled: true, stackCount: 1 },
+    });
+    const legacyHome = {
+      nodes: [
+        coalVein('vein-coal-01', 1180, 3160),
+        miner('m1', 1500, 3100),
+        miner('m2', 1500, 3300),
+        // Player factory sitting right on the new coal #02 anchor
+        miner('blocker', 2860, 1980),
+        // A long belt with custom waypoints sweeping straight through the anchor area
+        miner('belt-src', 1700, 2260),
+        miner('belt-dst', 4300, 2260),
+      ],
+      edges: [
+        { id: 'e1', source: 'vein-coal-01', sourceHandle: 'out-0', target: 'm1', targetHandle: 'in-0', data: { beltTier: 1 as const, isVeinCoupling: true, isUnderground: false, billedSegments: 0, paidCost: {} } },
+        { id: 'e2', source: 'vein-coal-01', sourceHandle: 'out-1', target: 'm2', targetHandle: 'in-0', data: { beltTier: 1 as const, isVeinCoupling: true, isUnderground: false, billedSegments: 0, paidCost: {} } },
+        { id: 'e3', source: 'belt-src', sourceHandle: 'out-0', target: 'belt-dst', targetHandle: 'in-0', data: { beltTier: 1 as const, isVeinCoupling: false, isUnderground: false, billedSegments: 20, paidCost: {}, waypoints: [{ x: 2010, y: 2050 }, { x: 3990, y: 2050 }] } },
+      ],
+    };
+
+    const migrated = normalizeTerrainBoardGraph(legacyHome, 42);
+    const coal01 = migrated.nodes.find((n) => n.id === 'vein-coal-01')!;
+    expect(coal01.data.veinPorts).toBe(3);
+    expect(coal01.position).toEqual({ x: 1180, y: 3160 });
+    const coal02 = migrated.nodes.find((n) => n.id === 'vein-coal-02')!;
+    expect(coal02).toBeDefined();
+    expect(coal02.draggable).toBe(false);
+    expect(coal02.data.veinResource).toBe('coal_ore');
+    expect(coal02.data.veinPorts).toBe(2);
+    expect(coal02.data.veinReserve).toBe(1_200_000);
+    // Keeps a roomy 400px free zone from every building (real bounds) and surface belt (resolved polyline incl. waypoints)
+    const coal02Rect = { ...getNodeBounds(coal02), width: Math.max(getNodeBounds(coal02).width, 266), height: Math.max(getNodeBounds(coal02).height, 150) };
+    for (const other of migrated.nodes.filter((n) => n.id !== 'vein-coal-02')) {
+      expect(rectsOverlap(coal02Rect, getNodeBounds(other), 399)).toBe(false);
+    }
+    const belts = getEdgeSpatialIndex(legacyHome.nodes, legacyHome.edges).entries;
+    expect(belts.find((b) => b.edge.id === 'e3')!.geom.points.some((p) => p.y === 2050)).toBe(true);
+    for (const belt of belts) {
+      const pts = belt.geom.points;
+      for (let i = 1; i < pts.length; i++) {
+        expect(segmentIntersectsRect(pts[i - 1], pts[i], coal02Rect, 399)).toBe(false);
+      }
+    }
+    expect(migrated.edges.map((e) => [e.id, e.sourceHandle])).toEqual([
+      ['e1', 'out-0'],
+      ['e2', 'out-1'],
+      ['e3', 'out-0'],
+    ]);
+    // Idempotent on re-load
+    expect(normalizeTerrainBoardGraph(migrated, 42)).toBe(migrated);
+
+    // Densely built base around the anchor: the vein goes outside the whole layout instead of into a cramped gap
+    const denseNodes = [coalVein('vein-coal-01', 200, 200)] as Array<ReturnType<typeof coalVein> | ReturnType<typeof miner>>;
+    for (let c = 0; c < 26; c++) {
+      for (let r = 0; r < 21; r++) {
+        denseNodes.push(miner(`d-${c}-${r}`, 1000 + c * 240, 600 + r * 240));
+      }
+    }
+    const dense = normalizeTerrainBoardGraph({ nodes: denseNodes, edges: [] }, 42);
+    const denseCoal02 = dense.nodes.find((n) => n.id === 'vein-coal-02')!;
+    const denseRect = { ...getNodeBounds(denseCoal02), width: 266, height: 150 };
+    for (const other of dense.nodes.filter((n) => n.id !== 'vein-coal-02')) {
+      expect(rectsOverlap(denseRect, getNodeBounds(other), 399)).toBe(false);
+    }
+    const insideX = denseRect.x + denseRect.width > 1000 && denseRect.x < 1000 + 25 * 240 + 220;
+    const insideY = denseRect.y + denseRect.height > 600 && denseRect.y < 600 + 20 * 240 + 140;
+    expect(insideX && insideY).toBe(false);
+
+    // Expansion planets get board-scoped coal #02; lava planet only widens its single coal vein
+    const legacyExpansion = { nodes: [coalVein('board-x-vein-coal-01', 1340, 3260)], edges: [] };
+    const exp = normalizeTerrainBoardGraph(legacyExpansion, 42);
+    expect(exp.nodes.find((n) => n.id === 'board-x-vein-coal-01')?.data.veinPorts).toBe(3);
+    expect(exp.nodes.some((n) => n.id === 'board-x-vein-coal-02')).toBe(true);
+
+    const legacyLava = { nodes: [coalVein('planet-5-vein-coal-01', 3420, 460)], edges: [] };
+    const lava = normalizeTerrainBoardGraph(legacyLava, 42);
+    expect(lava.nodes).toHaveLength(1);
+    expect(lava.nodes[0].data.veinPorts).toBe(3);
+
+    // Fresh templates already match, so normalizing is a no-op
+    const fresh = createStarterPlanetWorkspace(7);
+    const freshGraph = fresh.graphs[fresh.activeBoardId];
+    expect(normalizeTerrainBoardGraph(freshGraph)).toBe(freshGraph);
+    const freshExp = createExpansionPlanetGraph('board-exp-3', 3, 5);
+    expect(normalizeTerrainBoardGraph(freshExp)).toBe(freshExp);
   });
 
   it('preserves all 3-in/3-out storage_mk1 edges and only cleans out-of-range ghost handles', () => {
